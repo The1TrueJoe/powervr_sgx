@@ -24,6 +24,14 @@ static bool sgx544_write(struct sgxemu *e, unsigned int core, uint32_t off, uint
 		if (v & SGX544_CR_3D_KICK_START_FLAG)
 			sgxemu_3d_kick(e, core);
 		return true;
+	case SGX544_CR_TA_RGN_CLEAR:
+		/* each core clears its own array; a bank-0 write reaches both */
+		b->w[off / 4] = 0;
+		if (v & SGX544_TA_RGN_CLEAR_RUN_FLAG) {
+			sgxemu_ta_region_clear(e, core);
+			sgxemu_raise(e, core, SGX_CR_EVENT_STATUS2, SGX544_EVENT_STATUS2_RGN_CLEARED_FLAG);
+		}
+		return true;
 	}
 	return false;
 }

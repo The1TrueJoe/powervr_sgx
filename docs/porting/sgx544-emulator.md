@@ -109,9 +109,9 @@ Out of tree it is passed as `CONFIG_DRM_POWERVR_SGX_EMU=y` on the make command l
 |---|---|
 | `src/core.c` | The window: bank 0, the master at 0x4000, core i at (i+2)·16 KiB; bank 0's rules ("What bank 0 is"); the bus hang before the master's clock writes; the master reset pulse; the reset values; EVENT_STATUS/STATUS2, host enable/clear, b31 per bank and the line from bank 0; TI's OCP_DEBUG_CONFIG gate; the GPU timer (clock/16) and the event timer; the done bits sgxsim.py models (PDS/USE invalidates, DCU, MADD/TCU, DPM loads and ops, OTPM, TPC, DPM commit) |
 | `src/mmu.c` | The BIF's two-level MMU through each requestor's directory list (BIF_BANK0, 0x0bb4 for the 3D), faults latched in BIF_INT_STAT/BIF_FAULT, the reset's bypass |
-| `src/pds.c` | pds.py's interpreter in C (MOVS to DOUTD/DOUTA/DOUTU, the ALU, TST, BRA, shifts), both data interleaves |
-| `src/usse2.c` | The USSE2 subset the microkernel uses, decoded from sgx2.xml's fields; `make check-dis` checks the decoder's text against sgx2-disasm over the whole microkernel (identical, 2591 instructions) |
-| `src/edm.c` | Which task runs: EVENT_KICK2 and enabled events start the event PDS; emit queues a PDS that starts only after an event task that ran fa440700; without it the EDM is wedged until a reset; limited tasks stall at the 11th memory operation |
+| `src/pds.c` | pds.py's interpreter in C (MOVS to DOUTD/DOUTA/DOUTU, the ALU, TST, BRA, shifts), both data interleaves. An emitted program's data rows come from the emit's control word (b23 up), its DOUTU pair from one row (MOVS b11), and its task is limited unless b0 of DOUTU word 1 is set (sgx544-a31.md "The emit's control word") |
+| `src/usse2.c` | The USSE2 subset the microkernel uses, decoded from sgx2.xml's fields, with the hardware's ld h1 (as the plain load), `smlsi` increments on `[moe]` loads and stores, and `ldr` with a register index; `make check-dis` checks the decoder's text against sgx2-disasm over the whole microkernel (identical, 2591 instructions) |
+| `src/edm.c` | Which task runs: EVENT_KICK2 and enabled events start the event PDS; emit queues a PDS that starts only after an event task that ran fa440700; without it the EDM is wedged until a reset; limited tasks stall at the 11th memory operation. `tests/sgxemu-edm.c` runs the tablet harness's `edm_task` lines (laid out with `AREA=0x10000 PROBE=0x30000`) on the model, to compare with the tablet's report |
 | `src/pds_sgx544.c` | The SGX544's PDS: its DOUTA, DOUTD, DOUTI and DOUTT forms for the TA's, the 3D's and the pixel event's programs |
 | `src/sgx544.c`, `src/sgx544_ta.c`, `src/sgx544_3d.c` | The SGX544's kicks: the TA (VDM, state and vertex programs, clipping, viewport, binning) and the 3D (region walk, rasterizer, stencil, depth, visible bits, ZLS, pixel tasks, the end-of-tile store) |
 | `src/sgx544_tex.c` | The texture unit: our driver's texture words and layouts (twiddled, linear, strided), the 8-, 16- and 32-bit formats, wrap, nearest, bilinear, mipmaps |
@@ -127,6 +127,8 @@ Out of tree it is passed as `CONFIG_DRM_POWERVR_SGX_EMU=y` on the make command l
 |---|---|---|---|---|---|---|
 | `a31-mp2` | Allwinner A31, SGX544MP2 | 2, master | 0x01191201 / 0x00010105 | 300 MHz | 64 KiB at 0x01c40000, SPI 97 | sgx544-a31.md (C) |
 | `omap4470` | TI OMAP4470, SGX544 1.1.2 | 1, no master, OCP gate | 0x01190000 / 0x00010102 | 307.2 MHz | 64 KiB; base/IRQ not in our docs | sgx544-omap4470.md |
+| `exynos5410-mp3` | Samsung Exynos 5410, SGX544MP3 | 3, master | 0x01191301 / 0x00010105 | **guess** 300 MHz | 80 KiB (core 2 at 0x10000); base/IRQ not modeled | C on the GT-I9500 (2026-12-24, our module): the IDs, the window, the master's 0x4004/0x4008, core 2's array at 0x4514 ("Virtual parts" below) |
+| `virtual-mp1` to `virtual-mp16` | a virtual SGX544MPn, no SoC | n, master | the A31's with n in b8-11 (0 for 16) / the A31's rev | 300 MHz | (n + 2) x 16 KiB | the two- and three-core values carried on; past three cores every per-core value is an ASSUMPTION ("Virtual parts" below) |
 | `ce5300` | Intel CE5300, SGX545 1.0.14 | 1 | 0x01150000 / 0x0001000e at 0x1c/0x20 | 400 MHz | 16 KiB, PCI 8086:089b | the kernel's core table; USSE1 and the microkernel run, the TA and 3D don't yet |
 | `cedarview` | Intel Cedarview, SGX545 1.0.13 | 1 | 0x01150000 / 0x0001000d | 400 MHz | 16 KiB, behind gma500 | the kernel's core table; identity only |
 | `ce4100` | Intel CE4100, SGX535 1.2.1 | 1 | 0x01130000 / 0x00010201 at 0x10/0x14 | 400 MHz (the driver's) | 16 KiB, PCI 8086:2e5b | cores/sgx535.md; the SGX545's TA, 3D and smp model on the SGX530's register layout |
@@ -340,8 +342,9 @@ no difference on any of them or on the dEQP run.
 | (f) a live display | done: kmscube in the x86 guest through the kernel's TA path and the microkernel's render, scanned out on a virtio-gpu card (tools/sgxemu/README.md, "Seeing the frames"); about 1 FPS at 1280 x 800 |
 | (g) dEQP-GLES2 against the tablet's results | done on the tablet's own case list: with our GLES driver at the revision of the tablet's full run (2026-12-22), the emulator ended 17,108 of 17,165 cases with the tablet's status, in 30 minutes on 3 processes. With the model fixes since, the 57 differences are 20 (the 58 cases rerun; below, "Where it differs from the tablet"), one of them new: texturecubelod |
 
-The emulated PCI part runs at the A31's 300 MHz whatever the profile, so the OMAP4470
-profile's 307.2 MHz timer runs 2% off in that guest.
+`exynos5410-mp3` and the virtual parts run the driver's three-core and any-count paths
+("Virtual parts" below). The emulated PCI part runs at the A31's 300 MHz whatever the
+profile, so the OMAP4470 profile's 307.2 MHz timer runs 2% off in that guest.
 
 ### Where it differs from the tablet
 
@@ -430,10 +433,85 @@ the driver, not the model:
 
 The tablet passed `query` on 2026-12-20, before the adaptive split (#571) was merged.
 
+### Virtual parts (2026-12-25)
+
+The `virtual-mpN` profiles are SGX544MPs with 1 to 16 cores, the family's range, for
+trying the driver, the microkernel and Mesa at core counts no board has. Every per-core
+register follows the values settled on the A31's two cores and the Exynos 5410's three
+(C 2026-12-24 on the GT-I9500, our module: MASTER_CORE_ID 0x01191301, the window to
+80 KiB, 0x4004 a field per core, 0x4008 0x8 at rest, core 2's array at the master's
+0x4514); `virtual-mp2` is the A31's layout and `virtual-mp3` the Exynos 5410's. Running
+more than three cores needs a kernel and a microkernel built for the count, which this
+tree's driver does not have yet; a kernel may also run fewer cores than the part has.
+run-guest.sh's `--firmware-also FILE` puts
+the other images in the guest. `trace=32` (`SGXEMU_TRACE_RENDERS_FLAG`) logs each render's
+kicked cores and the tiles each core drew; `struct sgxemu_stats.core_tiles` counts them.
+
+What the model does for any count, with what is known and what is an ASSUMPTION:
+
+- The window is (n + 2) x 16 KiB, core c's bank at (c + 2) x 16 KiB (C on two and three).
+- MASTER_CORE_ID b8-11 holds n; sixteen reads 0 there (ASSUMPTION: the field is four
+  bits, and b12 reads 1, so it cannot grow). Every core's CORE_ID reads the same.
+- MASTER_CORE (0x4000) b0-3 is the enabled cores - 1 (b0-1 C; b2-3 an ASSUMPTION). A write
+  that enables at most the part's cores is taken as the clock write that turns them on,
+  and the cores it enables are the ones the TA marks an array for; a write past the
+  part's (any value of b0-3 >= n) leaves the clocks off.
+- 0x4004 has a 2-bit field per core (C on two and three); a core's own bank hangs the bus
+  while its field is 0 (C for core 2 on the MP3 under 0xa), the same for every core
+  (ASSUMPTION). Bank 0's broadcast writes reach every core whatever its field
+  (ASSUMPTION).
+- 0x4008 reads core c's clock state at b(c), 0 for an idle core, with b(n) to b3 reading
+  1 above an n-core part's cores: 0xc on two (C), 0x8 on three (C), 0 from four up
+  (ASSUMPTION). The model's cores are always idle between renders, as their CLKGATESTATUS
+  is.
+- 0x4020 takes the same 0x2aa for every count and nothing in the model reads it
+  (ASSUMPTION: what its five fields do is U).
+- Core c >= 1 walks the region array at the master's 0x4510 + 4 (c - 1) for cores 1 to 3
+  (cores 1 and 2 C), then from 0x4520 + 4 (c - 4), past the stride word at 0x451c
+  (ASSUMPTION).
+- Every kicked core walks its own whole array, so on N cores each tile is drawn N times
+  into the same target, as on two and three. How the hardware splits the tiles between
+  the cores is U; the model's split is "every core every tile".
+- `ldr` with its index in a register reaches every bank of the window, core 2's at word
+  0x4000 up (C 2026-12-26 on the GT-I9500 for three cores: index 0x4087 read the mark the CPU
+  wrote to core 2's 0x021c, so it does not wrap; past core 2 an ASSUMPTION). The any-count
+  microkernel does not use it.
+- Only core 0's timer counts, and only core 0's EDM starts tasks, as on two cores.
+- The master's soft reset resets every core, as on two (MASTER_SOFT_RESET's core bits for
+  more than four cores are U).
+
+On 2026-12-25 our driver, microkernel and Mesa (our working branches, with the any-count
+kernel) ran on `virtual-mp1`, `-mp2`, `-mp3`, `-mp4`, `-mp8` and `-mp16`, on `a31-mp2`
+and `exynos5410-mp3`, and on `virtual-mp8` at the default cap of three, in the x86 guest:
+powervr_sgx_test's NULL jobs, sgx_tri544 at 256 x 256 and 128 x 128, sgx_vk544's five
+cases and 44 dEQP-GLES2 cases each gave the same results on every count, the tablet's
+(its Vulkan CRCs, and the dEQP statuses of deqp-gles2-expected.csv), with no reset and
+no fault. Every kicked core drew every tile. The any-count image ran on two and three
+cores too.
+
 ### What the model assumes (not in our docs)
 
-- The PDS code starts at the first 16-byte row from which every word up to the first HALT
-  is nonzero (EVENT_PDS_DATA0/1 have no documented meaning). Only DOUTU word 0 is used.
+- The event program's code starts at word 4 x EVENT_PDS_DATA0 and its data is in 2-dword
+  rows (hardware, sgx544-a31.md "Event programs with several data rows"); the model loads
+  all its fetched words as data, as an emitted program's are (hardware for those only).
+  An event started through the master's enable has in0 b2 (EVENT_STATUS b0), b3 (b18) or
+  b4 (b13), and one through core 0's own enable in0 0 (C 2026-12-26 on the GT-I9500 and the A31,
+  round 5; b0's flag on the GT-I9500 only, as no b0 event came on the A31);
+  ASSUMPTION: events that rise together give their flags ORed in one start, and any other
+  master event gives 0. Every start has EVENT_TIMER in in4 (C on both), as written, not
+  run down.
+- A DOUTD in an emitted program with no DOUTU loads nothing (where its words go is not
+  known). A task the suspend word restarts never ends, so an event task's held emits never
+  start (not tried on the tablet).
+- ASSUMPTION (round 4's stand-ins, not settled on the tablet): before any write to the
+  index registers an indexed read gives 0 and an indexed write is dropped (the tablet read
+  0 after loading the module, so the power-on value itself is unknown); indexed r, o and pa
+  are numbered as indexed sa is, which only sa was tried with; the other group's op 5
+  (`fd200000`) goes on at once, as the model's SLC has no flush to wait for; a limited
+  suspended task's restart starts its ten memory operations afresh (on the tablet the
+  budget no longer stopped it, by what means is unknown).
+- The region-header clear (0x0380) is done at once, for the 2 x 2 grid at 1x only (a 4 x 4
+  grid's array is left as it was), and needs no BIF_BANK0 setting.
 - A write to EVENT_STATUS sets only SW_EVENT (b14), as the microkernel raises it.
 - Only core 0's EDM starts tasks, one task at a time; emits from an event task are held
   until it ends.
@@ -445,11 +523,12 @@ The tablet passed `query` on 2026-12-20, before the adaptive split (#571) was me
 - Our kernel's TA path, as the model answers it (the kernel gets each of these on the
   hardware; what raises them there is our reading): a DPM clear raises its done bits at
   once, whatever 0x0204 holds; 0x024c b0 also raises EVENT_STATUS2 b5, and b2 raises
-  EVENT_STATUS b19; the master's SLC command (0x4d34) and its command handshake
-  (0x4368, 0x436c, 0x4370) complete at once.
+  EVENT_STATUS b19 (b1 raising b21 is C, below); the master's SLC command (0x4d34) and
+  its command handshake (0x4368, 0x436c, 0x4370) complete at once.
 - Every core the TA kick was written to reports TA_FINISHED and marks its own region
-  headers; the TA ends each tile control stream whose first word is 0 (on the hardware
-  the TA writes the streams of a TA scene).
+  headers; for each inside tile without a host-written stream the TA writes word 1 (from
+  0x1000 up, see "Settled on the hardware by our own probes") and ends that stream (on the
+  hardware the TA writes the streams' objects too).
 - The master's EVENT_PDS_ENABLE (0x4a58) starts the event program for any core's
   events; a TA scene's render raises EVENT_STATUS b0 (pages freed) before its end when
   0x063c is not 0.
@@ -617,6 +696,122 @@ are numbered here as emulator probes 1 to 16; the GL ones are the programs in
   model still takes it per row and column. The other is how the pair aligns on a target
   that is not y-flipped, because the probe's even rows are even in both axes.
 
+- **Rounds 1 and 2 of the EDM questions** (C 2026-12-25, A31; sgx544-a31.md from "The
+  emit's control word" to "The region-header clear", the tests in sgxemu-test.c's round 2
+  section). The model now has: an emitted program's data rows from the emit's control
+  word (b23 up) and its code after them; the DOUTU's two words as a pair from one row;
+  the ten-operation limit lifted by b0 of DOUTU word 1, not by the control word; the event
+  program's code at word 4 x EVENT_PDS_DATA0 with its data in 2-dword rows; in0 telling a
+  KICK2 start (0x10000) from a timer start (2, with the timer in in4); DOUTA's selects; a
+  DOUTD's words to the started task's primaries; `ldr` with a register index and its
+  destination in l21-27; the core register store's four forms; `setl` and `savl` as
+  instruction indexes; ld and st with h1 as the plain forms; g21 0x1f in an event task
+  and 0x1e in an emitted one; and the region-header clear (0x0380) for the 2 x 2 grid.
+
+- **Round 3 of the EDM questions** (C 2026-12-25, A31; the facts are in
+  sgx544-a31.md under "Round 3", the tests in sgxemu-test.c's round 3
+  section). The model now has:
+  - EVENT_KICK (0x0ac8), core 0's bank or bank 0, as a doorbell: it reads the word at
+    EVENT_KICKER through the MMU with the PDS's requestor (an unmapped address faults and
+    starts nothing) and starts the event program with in0 = 0 and in2 = 0x40 | the doorbells
+    before it << 16. A KICK2 start carries the same count in in2. Core 1's doorbell is
+    ignored (logged).
+  - A DOUT MOVS's first word by b10-11 and its second (the limit's) by b8-9, for event and
+    emitted programs alike; the ten-operation limit for event tasks too.
+  - `emit.t2`'s operands as register pairs, its third word as in0 (b0-23) and in2 (b24-31),
+    and h7 sending the program's DOUTD to sa.
+  - sa writes (limm, or, testmask aside) from an event task dropped; the code cache leaves
+    such limm and bitwise writes to the interpreter.
+  - The event timer's five starts per reset: the sixth sets the EDM wedged, after which
+    0x0b10 reads without b16 and no event starts a task.
+  - 0x0b04 reading 1; the dword load's h0 accepted (DRC 1, done at once).
+  sgxemu-edm takes the harness's `wr2=` (written after the poke point) and `enable=`, and on
+  the round's door, dsel, emit6 and ldh0 lines gives the tablet's words, except
+  `ld-h0-drc0`: the model's load is done at once, so a `wdf` on the wrong counter still
+  sees it. Round 4 replaced two of these: the five starts and the dropped event-task sa
+  writes.
+
+- **Round 4 of the EDM questions** (C 2026-12-26, A31; the facts are in
+  sgx544-a31.md under "Round 4", the tests in sgxemu-test.c's round 4
+  section and in tests/edm-round4.lines, which `make test` runs through sgxemu-edm against
+  tests/edm-round4.expect). The model now has:
+  - One budget of ten memory operations for all limited tasks between resets
+    (`limited_ops`, SGXEMU_LIMITED_MEM_OPS), instead of ten per task and the timer's five
+    starts; the eleventh stalls its task and wedges the EDM, and 0x0b10 b16 reads clear
+    once an event has been refused since (`edm_refused`). The timer starts a task every
+    period.
+  - The suspend word starting its task again at its first instruction (`entry`), the
+    registers kept, the shared budget cleared for a limited task, counted in
+    `stats.suspends`. A suspended task never ends, so it runs until the run's budget and
+    stays live, as on the tablet.
+  - sa writes from EDM tasks dropped until a DOUTD has loaded the core's secondaries since
+    the reset (`sa_loaded`), for event and emitted tasks alike, in usse2.c, testmask and
+    the lowp classes.
+  - ld and st with h8 and h9 and their write-back, a repeated load without moe keeping its
+    base register and counting as one operation.
+  - The index registers (destination bank 6) per core, surviving the soft reset, and
+    indexed operands (source bank 4, destination bank 3) with the bank in b5-6 and an
+    offset in b0-4 read through index register 1. Before any write an indexed read gives
+    0 and an indexed write is dropped (the tablet read 0 after loading the module; the
+    model's power-on value is a stand-in). The code cache's probe treats an index-register
+    write as the core's, so such words run in lock step.
+  - str's predicate from h9-10 (pred2); ldr ignores h9-11.
+  - ima32's h20: src1's high half, the product shifted up 16.
+  - The other group's op 5 (`fd200000`, `fd200001`) done at once.
+  - 0x4d10 reading 5 at power-on, 0x4d2c setting its b1, 0x4d14 clearing the bits written
+    (b1, b2), 0x4d34 reading 0xf0 at power-on.
+  sgxemu-edm now keeps one device for all its lines, with `prereset=never` skipping the
+  reset pulse between runs, ticks the event timer through `wait_ms=`, and prints each
+  run's own counts and error (`sgxemu_clear_error()`). On round 4's lines it gives the
+  tablet's words except where listed at the top of tests/edm-round4.lines: the stale
+  register an ima32 h17 operand read, older sa contents the tablet held where both dropped
+  the writes, the SLC wait (done at once), the timer register's value and the time-bound
+  counts, and two stores into the program's own page that faulted on the tablet (the
+  model maps it writable).
+
+- **Round 5 of the EDM questions** (C 2026-12-26, on the GT-I9500's SGX544MP3 and then the
+  A31, which gave the same words; sgx544-a31.md "Round 5"; the EDM-task ones have cases in
+  tests/edm-round5.lines, which `make test` runs against tests/edm-round5.expect):
+  - A store without moe steps its base register and its data by the MOE's src0 and src2
+    increments, as one with moe does (smlsi src0 0 held the base, 2 stepped it by two
+    registers; src2 0 stored the first data register twice); a load without moe still
+    holds its base and steps its destination by one whatever smlsi set.
+  - The bitwise class runs with h21 (b53) set as without it.
+  - The class 0x07 word of `gl_Position = a`, `83000000 38801521`, copies pa0-pa3 to the
+    four outputs of its slot (l19-21), o(4 slot) up, reading pa as it stands (slots 0 and
+    1 ran; the word is usse2-isa.md's, class 0x07). Any other 0x07 word still stops the
+    task.
+  - The event program's in0 for the master's events, as above.
+
+- Facts from the A31 (SGX544MP2) that the model lacked until 2026-12-26, each with a test in
+  tests/sgxemu-test.c:
+  - **The state load's second event** (C 2026-12-15, A31; sgx544-a31.md "Ninth round").
+    After the load (0x0694 = 4, 0x0698 = 4, 0x024c = 2) EVENT_STATUS reads 0x00200100.
+    A write of 0x024c with b1 set now raises EVENT_STATUS b21, as b0, b2 and b3 raise
+    theirs (`test_otpm_load_event`).
+  - **The pixel control word's b13 and b14 carry address bit 31** (C 2026-12-11, A31).
+    With b13 set the PDS fetches the primary pixel program at (state word b0-26) << 4
+    with bit 31 set; with b14 set the same holds for the secondary. The 3D applies both
+    in its object path and its background path, which share one shading step
+    (sgx544_3d.c `pixel_pds_addr`; `test_pctl_addr_b31`).
+  - **The TA writes the region headers' stream offsets** (C 2026-12-15, A31;
+    sgx544-a31.md "Ninth round" and "Tenth round"). After the draw kick (state, draw and
+    terminate in one kick) word 1 of each used tile's region header holds that tile's
+    stream offset from the PB base (0x0c90): 0x1000, 0x1040, 0x1080, 0x10c0 for the
+    four tiles of a 2 x 2 scene, in region-array order, a 64-byte block a tile. The model's
+    TA now writes word 1 for each inside tile at the scene's terminate, from 0x1000 up in
+    array order, and ends each of those streams (`test_ta_stream_offsets`). Its own
+    choices:
+    - ASSUMPTION: the first stream is always at 0x1000. On the tablet the free list gave
+      the PB's pages 0 and 1 (objects, then streams); the model has no DPM allocator.
+    - ASSUMPTION: a second core's array (its own 0x021c) takes the blocks after the first
+      core's.
+    - ASSUMPTION: every inside tile is a used tile (the tablet's four were all inside).
+    - model: an inside tile whose word 1 already leads to a stream the host wrote (a
+      readable, nonzero first word, as our driver's client-written streams have) is left
+      as it is, word 1 included, since the model draws the TA's triangles from its own
+      scene and those streams carry the host's objects.
+
 ### Settled from the tablet's own results, through our driver
 
 - **The facing sense on the SGX544** (2026-12-23, no new tablet run). g16 bit 0 is set for
@@ -641,10 +836,28 @@ are numbered here as emulator probes 1 to 16; the GL ones are the programs in
 
 ### Open questions (facts our docs lack)
 
-- EVENT_PDS_DATA0/1 and the PDS data-size field: what tells the PDS where code starts.
+- EVENT_PDS_DATA1: what it means (DATA0 places the event program's code).
 - What fa440700 is, and whether a worker task needs it too.
-- Whether `ba` counts from the code window or the program; `setl`/`savl` encodings.
-- The OMAP4470's base and IRQ (omap4.dtsi has them, not our docs).
+- Whether `ba` counts from the code window or the program.
+- Round 4's open ones: who, if anyone, serves the suspend word's register-write request
+  (not the core); what the other group's op 5 waits for exactly, and why a task's own str
+  to 0x4d2c does not release it (the model does not wait at all); what h11 of str's
+  predicate field does; what index register 0 is for, the index registers' power-on value,
+  and the indexed banks other than sa (the model reads r, o and pa as testmask's
+  numbering, untried); the PDS ALU's destination and S2 numbering (no result of it was
+  seen at all; the model still writes them); h19 on loads; why a polling task saw a CPU
+  write within 110 ms in round 4 and about 1.5 s in round 1; the restart's memory-counter
+  lag.
+- Round 3's open ones: what EVENT_KICKER's word is for; core 1's doorbell (its own event
+  program, not modeled); the emit control's b8-12 and the odd result of control
+  0x00800000 with h7; DOUTU's third word and b6-7; a DOUTD-only (h7) program as the last
+  emit, which seemed to leave the next run starting nothing; the PDS ALU's S2 field and
+  DS1 mapping, and where its writes inside the program's data rows go (the model still
+  writes them); the PDS's stale program fetch (a changed event program runs the old one
+  until a reset; the model refetches).
+- Whether pa (and sa) are kept per task slot (g21).
+- The Exynos 5410's GPU clock, base and IRQ; the OMAP4470's base and IRQ (omap4.dtsi has
+  them, not our docs).
 - Lines: which pixel lights where a line's long edge, rounded to 1/16 px, passes exactly
   through a pixel center. The interpolation is settled (the tablet's colors are the
   model's), and so is the precision. On the tablet, emulator probe 12's sgx_lineedge

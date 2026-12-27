@@ -411,6 +411,17 @@
 #define   USSE2_MOVE07_SEL_VAL_Z	2
 #define   USSE2_MOVE07_SEL_VAL_W	3
 #define USSE2_MOVE07_SLOT_MASK		GENMASK(21, 19)	/* l19-21 */
+/*
+ * The class 0x07 word the hardware has run (round 5, C 2026-12-26 on the S4 and the A31,
+ * in an EDM task), its output slot (l19-21) taken out: the gl_Position = a word
+ * (usse2-isa.md, class 0x07) copies pa0-pa3 to the slot's four outputs, o(4 slot) up
+ * (slots 0 and 1 run), reading pa as it stands (pa cleared before it gave zeros). Every
+ * other 0x07 word is still not modeled.
+ */
+#define USSE2_MOVE07_LO_RAW_VEC4_COPY	0x83000000	/* the gl_Position = a move */
+#define USSE2_MOVE07_HI_RAW_VEC4_COPY	0x38801521
+#define USSE2_MOVE07_SLOT_OUTPUTS	4	/* the outputs one slot holds */
+#define USSE2_MOVE07_COPY_FIRST_PA	0	/* the copy's first source, pa0 */
 #define USSE2_MOVE07_L0_5_MASK		GENMASK(5, 0)
 #define USSE2_MOVE07_L0_5_VAL_USUAL	0
 #define USSE2_MOVE07_L7_8_MASK		GENMASK(8, 7)
@@ -3211,6 +3222,24 @@ bool sgxemu_usse2_float_decode(uint64_t w, struct sgxemu_float_form *pub)
 	return true;
 }
 
+/* the class 0x07 word the hardware has run (USSE2_MOVE07_*_RAW_VEC4_COPY); others fail */
+static int run_move07(struct sgxemu *e, struct sgxemu_task *t, uint32_t lo, uint32_t hi)
+{
+	unsigned int slot = FIELD_GET(USSE2_MOVE07_SLOT_MASK, lo);
+	uint32_t shape = lo & ~USSE2_MOVE07_SLOT_MASK;
+
+	if (shape == USSE2_MOVE07_LO_RAW_VEC4_COPY && hi == USSE2_MOVE07_HI_RAW_VEC4_COPY) {
+		uint32_t v[USSE2_MOVE07_SLOT_OUTPUTS];
+
+		for (unsigned int k = 0; k < USSE2_MOVE07_SLOT_OUTPUTS; k++)
+			v[k] = reg_get(e, t, USSE2_PAIR_BANK_VAL_PA, USSE2_MOVE07_COPY_FIRST_PA + k);
+		for (unsigned int k = 0; k < USSE2_MOVE07_SLOT_OUTPUTS; k++)
+			reg_set(t, USSE2_PAIR_BANK_VAL_O, slot * USSE2_MOVE07_SLOT_OUTPUTS + k, v[k]);
+		return SGXEMU_FLOAT_RAN;
+	}
+	return fail(e, "move: the source register is not in the word, so it is not modeled");
+}
+
 int sgxemu_usse2_float_run(struct sgxemu *e, struct sgxemu_task *t,
 			   const struct sgxemu_float_form *pub)
 {
@@ -3247,7 +3276,7 @@ int sgxemu_usse2_float_run(struct sgxemu *e, struct sgxemu_task *t,
 	case FK_SEL:
 		return fail(e, "sel: the value operands are not decoded, so it is not modeled");
 	case FK_MOVE07:
-		return fail(e, "move: the source register is not in the word, so it is not modeled");
+		return run_move07(e, t, lo, hi);
 	case FK_PCK:
 		return run_pck(e, t, &f->pck);
 	case FK_VMOV:

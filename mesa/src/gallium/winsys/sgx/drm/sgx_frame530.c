@@ -1190,7 +1190,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
    /* a primary task for each texture: DOUTU waiting on the texture (w0
     * b20), DOUTI ds1[1] sampling coordinate set 0 (2D, gouraud, the last
-    * issue; nothing to the USE), DOUTT of the SGX535's texture words, then
+    * issue; nothing to the USE), DOUTT of the texture words, then
     * `or o0, pa0, pa0` (the copy's program, 2026-12-01-1600) */
    for (unsigned k = 0; k < h->n_texs; k++) {
       const struct sgxws_ht_tex *x = &h->texs[k];
