@@ -46,6 +46,7 @@ extern const u8 pvrsgx_cmd_ext_owner[64];
 
 extern const struct pvrsgx_cmd_core pvrsgx_cmd_core_sgx545;
 extern const struct pvrsgx_cmd_core pvrsgx_cmd_core_sgx530;
+extern const struct pvrsgx_cmd_core pvrsgx_cmd_core_sgx535;
 extern const struct pvrsgx_cmd_core pvrsgx_cmd_core_sgx544;
 
 #endif /* PVRSGX_CMD_DEFS_H */

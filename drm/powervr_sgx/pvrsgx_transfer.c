@@ -123,7 +123,8 @@
  * Word 101 (+0x194), which the microkernel ORs into DMS_CTRL's partition fields
  * (b22-26). Its bits are not understood beyond the counts below: on the SGX530,
  * 7 pixel partitions stall a transfer after a few tiles, and 3 vertex and
- * 3 pixel do not.
+ * 3 pixel do not. The SGX535 takes the SGX530's: the most tiles per job of
+ * the values tried on a CE4100 (docs/porting/cores/sgx535.md).
  */
 #define XFER_UNK194_RAW_SGX530		0x06c00000
 #define XFER_UNK194_RAW_DEFAULT		0x07c00000
@@ -257,9 +258,12 @@ int pvrsgx_transfer_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	cctx.priv = vm;
 
 	err = pvrsgx_cmd_copy(def, in->cmd, &tj->xfer, &present);
-	/* Host tiling: bring-up only while SGX530 client isolation is open, or the core's. */
+	/*
+	 * Host tiling: on a single-context core only while client isolation is
+	 * open; a core with a directory per client takes it.
+	 */
 	if (!err && (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER)) &&
-	    !pvrsgx_allow_unisolated && !sdev->family->unisolated)
+	    pvrsgx_core_single_context(sdev->family) && !pvrsgx_allow_unisolated)
 		err = -EOPNOTSUPP;
 	/* ZLS needs a microkernel that programs it. */
 	if (!err && (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS)) &&
@@ -1144,7 +1148,8 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
 	/* The microkernel ORs this into DMS_CTRL's partition fields (b22-26). */
-	cmd->unk_194 = job->ctx->sdev->family->core == PVRSGX_CORE_SGX530 ?
+	cmd->unk_194 = job->ctx->sdev->family->core == PVRSGX_CORE_SGX530 ||
+		       job->ctx->sdev->family->core == PVRSGX_CORE_SGX535 ?
 			      XFER_UNK194_RAW_SGX530 : XFER_UNK194_RAW_DEFAULT;
 	/* The SGX544's field is b22-25, and a plain transfer's is b25 alone. */
 	if (job->ctx->sdev->family->core == PVRSGX_CORE_SGX544)
