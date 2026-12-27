@@ -61,7 +61,7 @@ static const struct sgx_core sgx_core_sgx535 = {
    .pbe_bgra_only = true,
    .pbe_rows_only = true,
    .pbe_words_545 = true, /* [HW] */
-   /* the sampler's linear rows: probe (SGX_HT_ROW_ALIGN) */
+   /* the sampler's linear rows: 16 and 64 misread widths 39 to 65 [HW] */
    .linear_row_align = 32,
    /* 0x04030001; 0, 1, 3, 4 and 8 stall [HW] */
    .ht_bg_pdstask = 2,
