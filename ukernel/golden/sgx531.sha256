@@ -1,0 +1,8 @@
+# SGX531 serial microkernel image, built by ukernel/build.py sgx531 (bring-up:
+# bounded waits on). Never checked in; this hash + size is the golden the
+# ukernel-golden CI enforces, so a shared change that perturbs the 531 is
+# caught. This image has only run in the emulator, not on an SGX531, so it will
+# change on purpose: regenerate with
+#   python3 ukernel/golden/check.py sgx531 --write
+sha256 20ca9bc3d4752b191cd2ebdf1df90c0af22d47ac38ddb83703224a5574138d0b
+bytes  17048

@@ -1,0 +1,55 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Per-core microkernel configuration for the SGX531 (docs/UKERNEL-TOOLING.md §3).
+;
+; Built from the fact sheet, docs/porting/cores/sgx531.md; each value carries its
+; tag from there (K: the GPL kernel register headers, C: seen on an MT8377 tablet by its
+; own kernel driver, G: a guess). This image has not run on an SGX531: it is checked in the
+; emulator only. The SGX531 has the SGX545's clock registers and the SGX530's single
+; memory context, so this starts from the SGX545. What it does not override is the
+; SGX545's value; the sheet's "Gaps" lists the ones nothing has confirmed.
+        .include "../sgx545/core.usasm"         ; the SGX545 is the base; override what differs
+
+        .core sgx531
+        MISC_CORE = 531
+
+; ---- identity (C) -----------------------------------------------------------
+        CR_CORE_ID = 0x20                ; the SGX545's CORE_REVISION offset
+        CR_CORE_REVISION = 0x24
+
+; ---- reset (K) --------------------------------------------------------------
+        SOFT_RESET_TA = 0x20000          ; b17; b2 is the DPM's here
+
+; ---- the BIF: one memory context (K) ----------------------------------------
+        MULTI_MEM_CONTEXTS = 0           ; only DIR_LIST_BASE0, no BANK registers: the PD table
+                                         ; and the firmware PD in slot 0, as on the SGX530
+        .undef CR_BIF_DIR_LIST_BASE1     ; absent; using one is a build error
+        .undef CR_BIF_BANK0
+        BIF_MEM_REQ_MASK = 0xff          ; BIF_MEM_REQ_STAT reads b0-7
+
+; ---- events and kicks -------------------------------------------------------
+        DCU_INVALID = 0                  ; EVENT_STATUS2 has b0-4 only (K)
+        IDLE_ACTIVE_POWER = 0            ; no idle notice, as on the SGX530 (G)
+; dpm_load's OTPM wait: EVENT_STATUS b20 (C). The SGX545's STATUS2 b12 has no bit here (K).
+        .table OTPM_CLEAR_WAITS
+            CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR
+        .endtable
+; The invalidate-done bits in 0x138 (C): PDS_INV0 sets b1, PDS_INV1 b2, the CSC b0.
+; The SGX530's extra b5 and b6 stay clear, so its masks would time out.
+        INV_DONE_TA = 0x3                ; PDS_INV0 + CSC
+        INV_DONE_3D = 0x5                ; PDS_INV1 + CSC
+        ISP_END_COMPLETES = 0            ; ISP_END_TILE is every tile's end (G: the SGX535's
+                                         ; result); PIXELBE_END_RENDER (b18) ends a 3D (C)
+        XFER_KICK_LAST = 1               ; as the SGX530 and SGX535 need (G)
+
+; ---- DPM --------------------------------------------------------------------
+        .undef CR_DPM_FL_MODE            ; the TA free list loads without the 0x664 selector (C)
+        .table INIT_DPM_CLEAR            ; init leaves 0x65c and 0x630 alone, as on the SGX530
+        .endtable
+
+; ---- bring-up ---------------------------------------------------------------
+        WAIT_BOUND = 0xffff              ; every wait gives up after 65535 polls and logs itself
+                                         ; in WAIT_TIMEOUT_ID/CT (the manifest's "waits" names it)
+        HEARTBEAT = 0x2a                 ; control block +0xa8: +1 per event, the watchdog's
+                                         ; progress word
+        FEATURES = 0x8                   ; PVRSGX_UKFW_SINGLE_CONTEXT. Not SECURE: the firmware
+                                         ; heaps are in every PD.

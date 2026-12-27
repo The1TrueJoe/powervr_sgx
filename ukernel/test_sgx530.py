@@ -109,6 +109,7 @@ def test_static(man):
     assert not bad, "the SGX530 image names SGX545-only registers: " + "; ".join(bad)
     assert man["core"] == "sgx530" and man["features"] == 0x28  # SINGLE_CONTEXT | SGX530_ZLS
     assert set(man["patches"]) == {"ctlblk", "pdtable"}, man["patches"]
+    assert C.SOFT_RESET_TA == 0x8                              # b3 (K)
     print(f"  static: no SGX545-only register in {man['instructions']} instructions, "
           f"{len(man['waits'])} bounded waits  OK")
 
@@ -267,17 +268,17 @@ def test_first_ta(code, man):
     u.task(man["entries"]["event"] // 8, max_steps=3000000)
     seq = [(a, v) for (op, a, v, pc) in regs.log if op == "str" and
            a in (C.CR_SOFT_RESET, C.CR_BIF_DIR_LIST_BASE0, C.CR_BIF_CTRL, C.CR_TA_KICK)]
-    assert seq == [(C.CR_SOFT_RESET, 0x8), (C.CR_SOFT_RESET, 0),
+    assert seq == [(C.CR_SOFT_RESET, C.SOFT_RESET_TA), (C.CR_SOFT_RESET, 0),
                    (C.CR_BIF_DIR_LIST_BASE0, CPD),
                    (C.CR_BIF_CTRL, C.BIF_CTRL_INVALDC), (C.CR_BIF_CTRL, 0),
                    (C.CR_TA_KICK, 1)], seq
     # BRN_28889: the BIF drains (BIF_MEM_REQ_STAT read) before the MADD invalidate
     order = [a for (op, a, v, pc) in regs.log if a in (C.CR_BIF_MEM_REQ_STAT, 0x804)]
-    assert order and order[0] == C.CR_BIF_MEM_REQ_STAT, order
+    assert order and (not C.FIX_HW_BRN_28889 or order[0] == C.CR_BIF_MEM_REQ_STAT), order
     assert mem.rd(CTLBLK + 4 * C.WAIT_TIMEOUT_CT) == 0
     check_absent(regs, "the first TA kick")
-    print("  first TA kick: TA reset b3, PD table slot -> DIR_LIST_BASE0 + INVALDC, "
-          "BIF drained before MADD, TA kicked  OK")
+    print(f"  first TA kick: TA reset {C.SOFT_RESET_TA:#x}, PD table slot -> DIR_LIST_BASE0 + INVALDC, "
+          f"{'BIF drained before MADD, ' if C.FIX_HW_BRN_28889 else ''}TA kicked  OK")
 
 
 def test_render_complete(code, man):

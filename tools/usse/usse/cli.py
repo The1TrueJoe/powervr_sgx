@@ -312,7 +312,7 @@ def cmd_emu(a):
     root = need_repo()
     if a.check:
         rc = 0
-        for t in ("test_emu.py", "test_sgx530.py"):
+        for t in ("test_emu.py", "test_sgx530.py", "test_sgx531.py"):
             rc |= subprocess.run([sys.executable, os.path.join(root, "ukernel", t)]).returncode
         return rc
     if not a.file:
@@ -632,7 +632,7 @@ def parser():
     s.add_argument("--steps", type=int, default=200000, metavar="N",
                    help="fail if the task has not ended after N instructions (default 200000)")
     s.add_argument("--check", action="store_true",
-                   help="run ukernel/test_emu.py and ukernel/test_sgx530.py")
+                   help="run ukernel/test_emu.py, test_sgx530.py and test_sgx531.py")
     s.set_defaults(fn=cmd_emu)
 
     s = sub.add_parser("golden", epilog=GOLDEN_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="rebuild the microkernel and check its golden hash",

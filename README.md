@@ -98,7 +98,7 @@ to remove it all again. To try it without installing anything, boot the
 | SGX544 (5XT) | Allwinner A31, A83T; TI OMAP4470, OMAP5, AM57xx; MediaTek MT6589, MT8125 | 🟡 **Experimental**: being ported, not in the packages yet ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/561)) |
 | SGX535 | Intel CE4100 (Logitech Revue), CE3100, CE4200; Poulsbo (GMA 500), Oak Trail (GMA 600) | 🟡 **Experimental**: off by default; OpenGL ES 2.0 on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562)) |
 | SGX540 | TI OMAP4430, OMAP4460; Samsung Exynos 3110 (S5PV210); Ingenic JZ4780; Intel Atom Z2420, Z2460 | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
-| SGX531 | MediaTek MT6513, MT6573, MT6575, MT6577 | ⚪ **Not started**: one device is tracked in [#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) |
+| SGX531 | MediaTek MT8377, MT6513, MT6573, MT6575, MT6577 | 🟠 **In bring-up**: no driver support yet; an MT8377 tablet is tracked in [#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) |
 | SGX543 (5XT) | Apple A5, A5X, A6; Sony PlayStation Vita; Renesas R-Car H1 | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
 | SGX554 (5XT) | Apple A6X | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
 | SGX520 | No widely sold chips | ⚪ **Not started** |

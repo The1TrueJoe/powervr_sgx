@@ -134,16 +134,21 @@
     {
       "id": "sgx531",
       "name": "SGX531",
-      "tier": "wanted",
+      "tier": "bring-up",
       "isa": "USSE1",
       "firmware": [],
       "kconfig": [],
       "options": [],
-      "matrix": false,
+      "platforms": "An MT8377 tablet (rev 1.1.0); MT6513, MT6573, MT6575 and MT6577 untried",
+      "kernel": "No core-table entry yet",
+      "microkernel": "Image in the same source, checked in the emulator only; not run on the hardware",
+      "mesa": "None yet",
+      "gating": "The driver doesn't bind it",
+      "tests": "`ukernel/golden/sgx531.sha256`; `ukernel/test_sgx531.py`",
       "readme": [
         {
-          "hardware": "MediaTek MT6513, MT6573, MT6575, MT6577",
-          "note": "one device is tracked in [#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)"
+          "hardware": "MediaTek MT8377, MT6513, MT6573, MT6575, MT6577",
+          "note": "no driver support yet; an MT8377 tablet is tracked in [#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)"
         }
       ]
     },
@@ -398,8 +403,15 @@
       "tested": false
     },
     {
+      "name": "MediaTek MT8377",
+      "devices": "A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): identified, not driven by this stack yet",
+      "core": "sgx531",
+      "family": null,
+      "tested": false
+    },
+    {
       "name": "MediaTek MT6513 / MT6573 / MT6575 / MT6577",
-      "devices": "Phones and tablets ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) tracks one)",
+      "devices": "Phones and tablets",
       "core": "sgx531",
       "family": null,
       "tested": false

@@ -11,6 +11,9 @@ refactors meant to preserve the image are caught automatically.
 - `sgx530.sha256` — SGX530 image (17248 B), built by
   `ukernel/build.py sgx530`. It is still being brought up, so it changes on
   purpose; the golden catches a shared change that moves it unintentionally.
+- `sgx531.sha256`: SGX531 image (17048 B), built by
+  `ukernel/build.py sgx531`. It has not run on an SGX531 yet, so it changes on
+  purpose during bring-up.
 - `sgx535.sha256`: SGX535 image (17640 B), built by
   `ukernel/build.py sgx535`: the image a CE4100 runs. Like the SGX530's, it
   changes on purpose during bring-up.
@@ -31,6 +34,7 @@ Verify locally:
 
     python3 ukernel/golden/check.py
     python3 ukernel/golden/check.py sgx530
+    python3 ukernel/golden/check.py sgx531
     python3 ukernel/golden/check.py sgx535
     python3 ukernel/golden/check.py sgx544
 
@@ -38,6 +42,7 @@ Regenerate after an intentional change:
 
     python3 ukernel/golden/check.py --write
     python3 ukernel/golden/check.py sgx530 --write
+    python3 ukernel/golden/check.py sgx531 --write
     python3 ukernel/golden/check.py sgx535 --write
 
 Debug a mismatch — build a reference from a known-good checkout, then diff:

@@ -13,6 +13,14 @@
           - 'tools/isa/hwt530*'
           - '**/*omap3*'
 
+'core: sgx531':
+  - changed-files:
+      - any-glob-to-any-file:
+          - '**/*sgx531*'
+          - '**/*sgx531*/**'
+          - '**/*531.[ch]'
+          - '**/*mt8377*'
+
 'core: sgx535':
   - changed-files:
       - any-glob-to-any-file:
@@ -79,8 +87,8 @@
           - '!**/*sgx5[0-9][0-9]*/**'
           - '!**/*5[0-9][0-9].[ch]'
           - '!**/*_5[0-9][0-9].*'
-          - '!**/*{omap3,ce4100,ce53[01]0,cedarview,clovertrail,usse2}*'
-          - '!**/*{omap3,ce4100,ce53[01]0,cedarview,clovertrail,usse2}*/**'
+          - '!**/*{omap3,mt8377,ce4100,ce53[01]0,cedarview,clovertrail,usse2}*'
+          - '!**/*{omap3,mt8377,ce4100,ce53[01]0,cedarview,clovertrail,usse2}*/**'
           - '!**/sgx2_*'
           - '!**/sgx2.xml'
           - '!**/sgx2/**'
