@@ -7470,9 +7470,10 @@ lower_npot_cube_ht(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_def *h = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
                                  .base = SGX_K_TEXSIZE + 2 * u + 1, .range = 1,
                                  .dest_type = nir_type_float32);
-   nir_def *e = nir_frcp(b, nir_fmul_imm(b, h, 2.0));
-   (void)e;
-   nir_def *t = nir_channel(b, st, 1); /* DIAG: no clamp */
+   /* half a texel of one face: h is the atlas's, six faces tall, and t is a face's */
+   nir_def *e = nir_frcp(b, nir_fmul_imm(b, h, 2.0 / 6.0));
+   nir_def *t = nir_fmin(b, nir_fmax(b, nir_channel(b, st, 1), e),
+                         nir_fsub_imm(b, 1.0, e));
    /* (32-bit: a mediump t can't tell 2048 rows apart) */
    nir_def *at = nir_vec2(b, nir_channel(b, st, 0),
                           nir_fmul_imm(b, nir_fadd(b, face, t), 1.0 / 6.0));
