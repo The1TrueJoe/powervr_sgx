@@ -124,9 +124,16 @@ are generated, not committed. Install `<core>.usse` as
 The microkernel programs the SGX core registers for one specific SGX5xx variant
 (the register-programming tables are docs/UKERNEL.md §7). Each core's
 `cores/<core>/core.usasm` names it with `.core` (`sgx545`, the GPU in the
-Intel Atom CE5300; `sgx530`, on an OMAP3630 board; `sgx544`, the SGX544MP2 of
-the Allwinner A31), and build.py names the output files and the manifest
+Intel Atom CE5300; `sgx530`, on an OMAP3630 board; `sgx535`, the GPU in the
+Intel CE4100; `sgx544`, the SGX544MP2 of the Allwinner A31), and build.py names the output files and the manifest
 `core` field from it, so builds for two cores never collide.
+
+The SGX535's core file includes the SGX545's. Its event task's `r` bank takes
+no writes, so the file sets `TEMP_BANK = "pa"` and build.py assembles the
+working registers `r<n>` as `pa<n>` (`usse asm` doesn't, so build.py is the way
+to build it); it also invalidates the data cache before it reads the kernel
+CCB's offsets outside a host kick (`KCCB_DC_INVAL`) and acknowledges the events
+left from before the start at init (`INIT_EVENT_ACK`).
 
 The SGX544 is a USSE2 core: its core file includes the SGX545's, says `.isa
 usse2` and lowers the USSE1-spelled handlers (docs/USSE-ASM.md, "Lowering"),
@@ -147,7 +154,7 @@ only what differs; the loader selects the image by core.
 The manifest's `features` word, which the `.usse` header carries, declares the
 capabilities the loader must assume. Each core's default is its `FEATURES`
 (`cores/<core>/core.usasm`, emitted with `.feature`): 0x12 (`SECURE | VIS_RESULTS`) for the SGX545, 0x28
-(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530, 0x6d2 for the SGX544 (the
+(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530, 0x2 (`SECURE`) for the SGX535, 0x6d2 for the SGX544 (the
 SGX545's and `DCU_INVAL | RENDER_3D | XR_RELEASE_BY_HOST | HOST_EVENTS`, which
 follow from its values and options); `UK_FEATURES` overrides it.
 Every bit, and the rules a loader applies to them, are in
@@ -168,8 +175,8 @@ behavior on these bits, not on the build id.
 | `bytes`, `instructions` | image size and instruction count |
 | `entries` | byte offset of each entry/label the loader points its PDS programs and host-kick table at (`worker` on the SGX544: the task its event task emits) |
 | `patches` | byte offset of each `limm` site the loader fills at load (e.g. `ctlblk`, the control-block base; `emitpds` on the SGX544) |
-| `temps` | the temporary registers the image uses (its highest `rN` plus 1) |
-| `isa` | the core whose encodings it was assembled with, when not its own (the SGX530 uses the SGX545's) |
+| `temps` | the temporary registers the image uses (its highest `rN` plus 1; 0 for the SGX535, whose working registers are `pa<n>`) |
+| `isa` | the core whose encodings it was assembled with, when not its own (the SGX530 and the SGX535 use the SGX545's) |
 | `waits` | each bounded wait's id and what it polls, on a core built with `WAIT_BOUND` |
 
 ## License
