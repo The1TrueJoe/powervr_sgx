@@ -49,16 +49,15 @@
  * (b25-29, the core's ht_obj_pdstask).  On the SGX530 at 8, an object
  * whose vertical edge is at x = 8 (mod 16) and hides part of an earlier
  * one in its tile stalls the 3D; at 16 none does, over 16 nothing renders
- * (2026-12-03).  b15, as on the stock driver's triangles: without it on
+ * (2026-12-03).  b15 on the SGX530: without it on
  * every object, the clear's included, a tile where objects split 4x4
  * blocks stalls the 3D (2026-12-04). */
-#define HT_OBJ_CTL_BITS 0x00038000u
 #define HT_PDSTASK(n) ((uint32_t)(n) << 25)
 /* the control word of an object with pixel size 0 */
 static uint32_t
 ht_obj_base(const struct sgxws_ctx *c)
 {
-   return HT_OBJ_CTL_BITS | HT_PDSTASK(c->dev->core->ht_obj_pdstask);
+   return c->dev->core->ht_obj_ctl | HT_PDSTASK(c->dev->core->ht_obj_pdstask);
 }
 /* the PDSTASK a pixel size takes: the size in fours times PDSTASK at most
  * 256.  Programs over that reset the GPU from about 290 (36 x 8; 20 x 16
@@ -66,7 +65,7 @@ ht_obj_base(const struct sgxws_ctx *c)
 static uint32_t
 ht_obj_ctl(const struct sgxws_ctx *c, unsigned psize)
 {
-   return HT_OBJ_CTL_BITS |
+   return c->dev->core->ht_obj_ctl |
           HT_PDSTASK(MIN2(c->dev->core->ht_obj_pdstask, 256u / align(psize, 4))) | psize;
 }
 
@@ -75,13 +74,17 @@ ht_obj_ctl(const struct sgxws_ctx *c, unsigned psize)
  * SGX_HT_PROG_CTL_OR (into a compiled program object's PDS control word),
  * SGX_HT_PROG_PDSTASK (that word's PDSTASK, replacing the core's), and
  * SGX_HT_DOUTU1_OR, SGX_HT_DOUTU2 (into DOUTU word 1, and word 2, of a flat
- * or compiled object's primary program). */
+ * or compiled object's primary program), SGX_HT_TEMPS_ADD (the temporaries
+ * granted: a program's own count and this many) and SGX_HT_PSIZE_ADD (as
+ * many more registers in a compiled object's pixel size). */
 enum {
    HT_HOOK_DOUTD_OR,
    HT_HOOK_PROG_CTL_OR,
    HT_HOOK_PROG_PDSTASK,
    HT_HOOK_DOUTU1_OR,
    HT_HOOK_DOUTU2,
+   HT_HOOK_TEMPS_ADD,
+   HT_HOOK_PSIZE_ADD,
    HT_HOOKS
 };
 
@@ -90,7 +93,7 @@ ht_hook(unsigned k)
 {
    static const char *const names[HT_HOOKS] = {
       "SGX_HT_DOUTD_OR", "SGX_HT_PROG_CTL_OR", "SGX_HT_PROG_PDSTASK", "SGX_HT_DOUTU1_OR",
-      "SGX_HT_DOUTU2"};
+      "SGX_HT_DOUTU2", "SGX_HT_TEMPS_ADD", "SGX_HT_PSIZE_ADD"};
    static uint32_t val[HT_HOOKS];
    static bool set[HT_HOOKS], read;
 
@@ -103,11 +106,11 @@ ht_hook(unsigned k)
       }
       read = true;
    }
-   return set[k] ? val[k] : k == HT_HOOK_PROG_PDSTASK ? UINT32_MAX : 0;
+   return set[k] ? val[k] : k == HT_HOOK_PROG_PDSTASK || k == HT_HOOK_TEMPS_ADD ? UINT32_MAX : 0;
 }
 
 /* DOUTU words 1 and 2's grant of a pixel task's temporaries, on a core
- * that grants them there (ht_doutu1_temps).  Conservative: a compiled
+ * that grants them there (ht_doutu1_temps).  On the SGX535 a compiled
  * program needs more than its own count (5 temporaries drew a quarter of
  * their pixels wrong with 8 or 9 granted, right with 10; 2026-12-26) for a
  * reason not yet known, so at least 31, else twice the count in fours.
@@ -117,7 +120,10 @@ doutu_temps(const struct sgxws_ctx *c, unsigned temps, uint32_t prim[3])
 {
    if (!c->dev->core->ht_doutu1_temps)
       return;
-   temps = MIN2(MAX2(ALIGN_POT(2 * temps, 4), 31), 63);
+   if (ht_hook(HT_HOOK_TEMPS_ADD) != UINT32_MAX)
+      temps = MIN2(temps + ht_hook(HT_HOOK_TEMPS_ADD), 63);
+   else if (!c->dev->core->ht_exact_temps)
+      temps = MIN2(MAX2(ALIGN_POT(2 * temps, 4), 31), 63);
    prim[1] |= (temps & 31u) << 27;
    prim[2] |= temps >> 5;
 }
@@ -126,7 +132,8 @@ doutu_temps(const struct sgxws_ctx *c, unsigned temps, uint32_t prim[3])
 static uint32_t
 ht_prog_ctl(const struct sgxws_ctx *c, unsigned psize)
 {
-   uint32_t ctl = ht_obj_ctl(c, psize), task = ht_hook(HT_HOOK_PROG_PDSTASK);
+   uint32_t ctl = ht_obj_ctl(c, psize + ht_hook(HT_HOOK_PSIZE_ADD));
+   uint32_t task = ht_hook(HT_HOOK_PROG_PDSTASK);
 
    if (task != UINT32_MAX)
       ctl = (ctl & ~HT_PDSTASK(0x1f)) | HT_PDSTASK(task & 0x1f);
@@ -152,19 +159,22 @@ ht_entry(uint32_t *w, uint32_t at, unsigned e)
    return w + at / 4 + e / HT_BLOCK_ENTRIES * (HT_BLOCK / 4) + e % HT_BLOCK_ENTRIES * 2;
 }
 
-/* PDS data in 8-word blocks: DS0[k] / DS1[k] of rows of DS0 DS0 DS1 DS1 */
+/* where DS0[k] / DS1[k] (reg 0x40 + k) lie in the PDS data: rows of DS0 DS0
+ * DS1 DS1, or blocks of eight words of each (pds_interleave_2dwords) */
 static uint32_t
-ds_word(unsigned reg)
+ds_word(const struct sgx_core *core, unsigned reg)
 {
    unsigned k = reg & 0x3f, ds1 = reg >= 0x40;
 
+   if (core->pds_interleave_2dwords)
+      return (k >> 1) * 4 + ds1 * 2 + (k & 1);
    return (k >> 3) * 16 + ds1 * 8 + (k & 7);
 }
 
 static uint32_t
-pds_rows(unsigned rows)
+pds_rows(const struct sgx_core *core, unsigned rows)
 {
-   return rows ? ds_word(0x40 + rows * 2 - 1) / 4 + 1 : 0;
+   return rows ? ds_word(core, 0x40 + rows * 2 - 1) / 4 + 1 : 0;
 }
 
 /* a program of `rows` rows of DS0 DS0 DS1 DS1, then its code, into the PDS
@@ -173,12 +183,13 @@ static uint32_t
 pds_put(struct sgxws_ctx *c, const uint32_t *src, unsigned rows,
         unsigned code_words, uint32_t *rows_out)
 {
-   unsigned out = pds_rows(rows);
+   const struct sgx_core *core = c->dev->core;
+   unsigned out = pds_rows(core, rows);
    uint32_t *p, va = sgxws_pds_pix_alloc(c, (out * 4 + code_words) * 4, &p);
 
    memset(p, 0, out * 16);
    for (unsigned i = 0; i < rows * 4; i++)
-      p[ds_word((i >> 2) * 2 + (i & 1) + (i & 2 ? 0x40 : 0))] = src[i];
+      p[ds_word(core, (i >> 2) * 2 + (i & 1) + (i & 2 ? 0x40 : 0))] = src[i];
    memcpy(p + out * 4, src + rows * 4, code_words * 4);
    *rows_out = out;
    return va;

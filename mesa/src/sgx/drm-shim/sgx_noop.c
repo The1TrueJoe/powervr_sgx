@@ -9,13 +9,13 @@
  * soon as it is submitted, and nothing draws.
  *
  *   SGX_CORE=core            the core the kernel says it is: sgx545 (the
- *                            default), sgx530 or sgx535
+ *                            default), sgx530, sgx531 or sgx535
  *   SGX_DUMP_JOBS=file       every job written there, with a digest of every
  *                            buffer its VM maps (mesa/tests/driver-diff)
  *
  * The answers are the kernel's for each core (drm/powervr_sgx/pvrsgx_core.c,
- * pvrsgx_drv.c), with the SGX530's transfers on as allow_unisolated=1 gives
- * (the SGX535, multi-context, has them without it).
+ * pvrsgx_drv.c), with the SGX530 and SGX531 transfers enabled as with
+ * allow_unisolated=1 (the SGX535 has them with multiple contexts).
  */
 
 #define _GNU_SOURCE
@@ -75,6 +75,29 @@ static const struct shim_core cores[] = {
       .name = "sgx530",
       .core_id = 0x01120000,
       .core_rev = 0x00010205,
+      .max_samples = 1,
+      .va_bits = 28,
+      .caps = DRM_POWERVR_SGX_CAP_BACKWARD_BLITS |
+              DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES,
+      .pb_max_pages = 0x2000,
+      .usse_window_log2 = 15,
+      .heap = {
+         [DRM_POWERVR_SGX_HEAP_GENERAL] = {0x01800000, 0x05000000},
+         [DRM_POWERVR_SGX_HEAP_PDS_PIXEL] = {0x0d800000, 0x0e000000},
+         [DRM_POWERVR_SGX_HEAP_PDS_VERTEX] = {0x0e000000, 0x0e800000},
+         [DRM_POWERVR_SGX_HEAP_USSE_PIXEL] = {0x0f400000, 0x0f900000},
+         [DRM_POWERVR_SGX_HEAP_USSE_VERTEX] = {0x0fc00000, 0x0fe00000},
+         [DRM_POWERVR_SGX_HEAP_TEXTURE] = {0x05000000, 0x08400000},
+      },
+      .render_exts = EXT(SGX545_RENDER),
+      .ta_kick_exts = EXT(SGX545_TA_KICK),
+      /* with a microkernel that programs ZLS */
+      .transfer_exts = EXT(SGX530_TRANSFER) | EXT(SGX530_ZLS),
+   },
+   {
+      .name = "sgx531",
+      .core_id = 0x01160000,
+      .core_rev = 0x00010100,
       .max_samples = 1,
       .va_bits = 28,
       .caps = DRM_POWERVR_SGX_CAP_BACKWARD_BLITS |

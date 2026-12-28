@@ -66,6 +66,7 @@ static const struct sgx_core sgx_core_sgx535 = {
    /* 0x04030001; 0, 1, 3, 4 and 8 stall [HW] */
    .ht_bg_pdstask = 2,
    /* the objects' is unmeasured: the background's [G] */
+   .ht_obj_ctl = 0x00038000,
    .ht_obj_pdstask = 2,
    /* b9 does nothing here: BGRA8888 alone [HW] */
    .ht_pbe_side = 0x004,

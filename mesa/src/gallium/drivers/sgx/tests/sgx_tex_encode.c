@@ -225,6 +225,17 @@ check_direct(bool host_tiled, enum pipe_format format, unsigned w, unsigned h,
 int
 main(void)
 {
+   /* The measured revision must select the same host-tiled entry by
+    * name and by the kernel's ID. Adjacent revisions are untested. */
+   const struct sgx_core *c = sgx_core_lookup(0x01160000, 0x00010100);
+
+   if (!c || c != sgx_core_by_name("sgx531") || !c->host_tiled ||
+       !c->pds_interleave_2dwords || c->ht_obj_ctl != 0x00030000 ||
+       sgx_core_lookup(0x01160000, 0x00010100 + 1)) {
+      fprintf(stderr, "SGX531 core selection failed\n");
+      return 1;
+   }
+
    static const enum pipe_format formats[] = {
       PIPE_FORMAT_R8G8B8A8_UNORM, PIPE_FORMAT_B8G8R8A8_UNORM,
       PIPE_FORMAT_R8G8B8X8_UNORM, PIPE_FORMAT_R8G8B8A8_SNORM,
