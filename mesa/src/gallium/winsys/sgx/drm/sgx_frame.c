@@ -607,6 +607,17 @@ code_chunk_size(const struct sgxws_dev *d, uint32_t need)
 /* a wait for a kick whose code's place is needed */
 #define CODE_WAIT_MS 2000
 
+/* the last kick that may run a chunk's programs: one freed while no frame is open, or the SGX544's
+ * open frame has no draw yet, ran only in the kicks made */
+static uint32_t
+code_last_seq(const struct sgxws_ctx *c, const struct sgxws_code_chunk *k)
+{
+   if (k->free_seq == sgxws_next_seq(c) &&
+       (!c->rt || (c->s544 && !sgxws_544_has_draws(c))))
+      return c->kicks;
+   return k->free_seq;
+}
+
 /* give the heap back every chunk no program lives in and no kick still
  * runs from: a chunk sized for a big program, emptied, holds the heap's
  * space that a new chunk of another size needs.  The number given back. */
@@ -618,8 +629,7 @@ code_release_idle(struct sgxws_ctx *c, struct sgxws_code *code)
    for (unsigned i = 0; i < code->n; i++) {
       struct sgxws_code_chunk *k = code->chunk[i];
 
-      if (!k->live && !sgxws_seq_after(k->free_seq, c->done_seq) &&
-          k->free_seq != sgxws_next_seq(c)) {
+      if (!k->live && !sgxws_seq_after(code_last_seq(c, k), c->done_seq)) {
          sgxws_bo_free(c->dev, &k->r.bo);
          free(k);
          released++;
@@ -651,11 +661,8 @@ code_room(struct sgxws_ctx *c, struct sgxws_code *code, uint32_t size)
          k = code->chunk[i];
          if (k->live || k->r.size - 0x100 < need)
             continue;
-         uint32_t seq = k->free_seq;
+         uint32_t seq = code_last_seq(c, k);
 
-         /* freed with no draw in the frame yet: the kick before is the last that runs it */
-         if (seq == sgxws_next_seq(c) && c->s544 && !sgxws_544_has_draws(c))
-            seq = c->kicks;
          if (sgxws_seq_after(seq, c->done_seq)) {
             /* the second pass waits, the heap being full, for a kick that
              * was made (not the frame being recorded) */
