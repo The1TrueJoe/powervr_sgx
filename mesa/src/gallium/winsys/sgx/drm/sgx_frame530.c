@@ -859,6 +859,27 @@ pixel_event(struct sgxws_ctx *c, uint32_t pbe_va, bool one_tile, uint32_t *rows)
    return pds_put(c, p, 4, 28, rows);
 }
 
+/* A parameter buffer belongs to its slot up to the kick's completion.
+ * Dense renders can leave most of the general heap in these idle buffers,
+ * even after the rendering context has moved to small draws. The current
+ * slot has no published addresses while its parameter buffer is growing. */
+bool
+sgxws_ht_trim(struct sgxws_ctx *c)
+{
+   if (!c || !c->ht || sgxws_wait_idle(c, 2000))
+      return false;
+
+   bool freed = false;
+   for (unsigned i = 0; i < SGXWS_MAX_SLOTS; i++) {
+      if (c->ht->pb_size[i]) {
+         sgxws_bo_free(c->dev, &c->ht->pb[i]);
+         c->ht->pb_size[i] = 0;
+         freed = true;
+      }
+   }
+   return freed;
+}
+
 static int
 pb_room(struct sgxws_ctx *c, uint32_t size)
 {
@@ -873,19 +894,10 @@ pb_room(struct sgxws_ctx *c, uint32_t size)
    h->pb_size[s] = 0;
    size = (size + 0xfff) & ~0xfffu;
    e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL,
-                           0x1 | SGXWS_ALLOC_RECOVERS, size, HT_PB_ALIGN);
-   /* each slot keeps its largest buffer, and dense frames' (vertex texture
-    * grids, 100k+ objects) in every slot overflow the general heap: the
-    * other slots' go once the GPU is idle */
-   if (e == -ENOMEM && !sgxws_wait_idle(c, 2000)) {
-      for (unsigned i = 0; i < SGXWS_MAX_SLOTS; i++) {
-         if (i != s && h->pb_size[i]) {
-            sgxws_bo_free(c->dev, &h->pb[i]);
-            h->pb_size[i] = 0;
-         }
-      }
-      e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL, 0x1, size,
-                              HT_PB_ALIGN);
+                           0x1 | SGXWS_ALLOC_HIGH | SGXWS_ALLOC_RECOVERS, size, HT_PB_ALIGN);
+   if (e == -ENOMEM && sgxws_ht_trim(c)) {
+      e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL,
+                              0x1 | SGXWS_ALLOC_HIGH, size, HT_PB_ALIGN);
    }
    if (e)
       return e;

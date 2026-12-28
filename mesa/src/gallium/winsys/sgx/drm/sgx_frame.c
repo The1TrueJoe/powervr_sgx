@@ -136,9 +136,33 @@ texture_heap_full(void)
    }
 }
 
-int
-sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
-               uint32_t size, uint32_t align)
+/* Color, texture and depth buffers compete with the host tiler's
+ * parameter buffers for the same virtual addresses. On allocation
+ * pressure reclaim those buffers through the context's idle wait. */
+static int
+general_alloc(struct sgxws_dev *d, struct sgxws_ctx *c, struct sgxws_bo *bo,
+              uint32_t flags, uint32_t size, uint32_t align)
+{
+   if (c && c->ht) {
+      int e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, flags | SGXWS_ALLOC_RECOVERS,
+                                   size, align);
+
+      if (e != -ENOMEM)
+         return e;
+      if (!sgxws_ht_trim(c)) {
+         if (d->verbose)
+            mesa_logi("sgx: no idle parameter buffers to release for %#x bytes", size);
+         return e;
+      }
+      if (d->verbose)
+         mesa_logi("sgx: trimmed idle parameter buffers for %#x bytes", size);
+   }
+   return sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, flags, size, align);
+}
+
+static int
+bo_alloc(struct sgxws_dev *d, struct sgxws_ctx *c, struct sgxws_bo *bo,
+         enum sgxws_mem mem, uint32_t size, uint32_t align)
 {
    /* a color buffer's attributes; a scanout one's memory contiguous */
    const uint32_t color = SGXWS_ATTRIBS_COLOR |
@@ -173,7 +197,7 @@ sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
             texture_heap_full();
       }
       if (e)
-         e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, color, size, align);
+         e = general_alloc(d, c, bo, color, size, align);
       if (!e)
          sgxws_bo_prepare_target(d, bo);
       return e;
@@ -181,15 +205,29 @@ sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
       e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_TEXTURE, 0x3, size, align);
       if (e) {
          texture_heap_full();
-         e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, 0x3, size, align);
+         e = general_alloc(d, c, bo, 0x3, size, align);
       }
       return e;
    case SGXWS_MEM_VERTEX:
-      return sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, 0x1, size, align);
+      return general_alloc(d, c, bo, 0x1, size, align);
    case SGXWS_MEM_ZLS: /* the 3D writes it: read and write */
-      return sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, 0x3, size, align);
+      return general_alloc(d, c, bo, 0x3, size, align);
    }
    return -EINVAL;
+}
+
+int
+sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
+               uint32_t size, uint32_t align)
+{
+   return bo_alloc(d, NULL, bo, mem, size, align);
+}
+
+int
+sgxws_resource_alloc(struct sgxws_dev *d, struct sgxws_ctx *c, struct sgxws_bo *bo,
+                     enum sgxws_mem mem, uint32_t size, uint32_t align)
+{
+   return bo_alloc(d, c, bo, mem, size, align);
 }
 
 int

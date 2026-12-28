@@ -692,7 +692,13 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
       goto fail_bo;
 
    simple_mtx_lock(&dd->lock);
+   /* Keep aligned per-slot scratch out of the middle of the resource
+    * range. The heap lock covers placement as well as the allocation. */
+   const bool high = dd->vma[heap].alloc_high;
+   if (attribs & SGXWS_ALLOC_HIGH)
+      dd->vma[heap].alloc_high = true;
    va = va_alloc(dd, heap, bytes, align > 0x1000 ? align : 0x1000);
+   dd->vma[heap].alloc_high = high;
    simple_mtx_unlock(&dd->lock);
    if (!va) {
       /* (a full texture heap is the caller's to fall back from, and a full code heap to empty) */
