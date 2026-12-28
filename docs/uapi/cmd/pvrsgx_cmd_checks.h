@@ -14,7 +14,7 @@ int pvrsgx_check_transfer(const struct pvrsgx_cmd_core *core,
 /*
  * Host-tiled ZLS: BIF_ZLS_REQ_BASE holds a 1 MiB-aligned base (bits 27:20 on
  * the SGX530, 31:20 on the SGX535), and the load and store bases are 26-bit
- * offsets from it. The checker refuses an address past the core's VAs.
+ * offsets from it. The checker refuses an address past the core's virtual addresses.
  */
 #define PVRSGX_ZLS530_BASE_MASK		0xfff00000U
 #define PVRSGX_ZLS530_OFFSET_LIMIT	BIT_ULL(26)

@@ -607,7 +607,7 @@ static void test_sgx530_zls(void)
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "ZLS buffers at or above 256 MiB");
 	z.depth_addr = 0x0f100000;
 	EXPECT_EQ(submit_transfer(c530, &t), -EINVAL, "stencil at or above 256 MiB");
-	/* the SGX535's VAs are 32-bit: its BIF_ZLS_REQ_BASE takes bits 31:20 */
+	/* the SGX535's virtual addresses are 32-bit: its BIF_ZLS_REQ_BASE takes bits 31:20 */
 	z.depth_addr = 0x3e100000;
 	z.stencil_addr = 0x3e108000;
 	e.region_headers_addr = 0x3e000400;

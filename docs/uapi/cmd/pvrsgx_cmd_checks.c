@@ -56,7 +56,7 @@ int pvrsgx_check_render(const struct pvrsgx_cmd_core *core, const struct pvrsgx_
 }
 
 /*
- * Host-tiled ZLS: both buffers inside the core's VAs and reachable from one
+ * Host-tiled ZLS: both buffers inside the core's virtual addresses and reachable from one
  * BIF_ZLS_REQ_BASE (pvrsgx_zls530_base, as the kernel programs it).
  */
 static int check_transfer_zls(const struct pvrsgx_cmd_core *core,
