@@ -1061,7 +1061,11 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
     * object samples the target, a texture of linear rows (each tile its own
     * pixels, before the PBE stores the tile) */
    if (!h->clear) {
-      if (t->t1_layout != 3 || t->stride % 8 || h->n_texs == HT_MAX_TEXS) {
+      /* A strided scanout can use the same linear sampler state when
+       * its full pitch is representable as a texture width. The UVs below
+       * address just the visible columns. */
+      if ((t->t1_layout != 3 && t->t1_layout != 6) || t->stride % 8 ||
+          t->stride > 4096 || h->n_texs == HT_MAX_TEXS) {
          mesa_logw("sgx: a frame without a clear of this target isn't rendered on this "
                    "core yet");
          return -ENOTSUP;
