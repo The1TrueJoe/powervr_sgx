@@ -7495,6 +7495,25 @@ lower_npot_cube_ht(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_def *at = nir_vec2(b, nir_channel(b, st, 0),
                           nir_fmul_imm(b, nir_fadd(b, face, t), 1.0 / 6.0));
 
+   /* The LOD from the face coordinates' derivatives, explicit: the TPU's own
+    * takes the min filter at an image's first and last rows (the quads its
+    * viewport edge cuts), where the sample magnifies */
+   if (tex->op != nir_texop_txl) {
+      nir_def *w = nir_load_uniform(b, 1, 32, nir_imm_int(b, 0),
+                                    .base = SGX_K_TEXSIZE + 2 * u, .range = 1,
+                                    .dest_type = nir_type_float32);
+      nir_def *dx = nir_ddx_coarse(b, st), *dy = nir_ddy_coarse(b, st);
+      nir_def *rho = nir_fmax(b, nir_fdot(b, dx, dx), nir_fdot(b, dy, dy));
+      nir_def *lod = nir_fmul_imm(b, nir_flog2(b, nir_fmul(b, rho, nir_fmul(b, w, w))), 0.5);
+      int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
+
+      if (bi >= 0) {
+         lod = nir_fadd(b, lod, nir_f2f32(b, tex->src[bi].src.ssa));
+         nir_tex_instr_remove_src(tex, bi);
+      }
+      tex->op = nir_texop_txl;
+      nir_tex_instr_add_src(tex, nir_tex_src_lod, lod);
+   }
    nir_src_rewrite(&tex->src[ci].src, at);
    tex->coord_components = 2;
    tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
@@ -8193,11 +8212,6 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_npot_cube_ht,
                nir_metadata_control_flow, (void *)so);
    }
-   /* an NPOT cube's atlas sample reads a computed coordinate, so the TPU has
-    * no gradient of its own at an image's first and last rows and picks the
-    * wrong filter there when MIN and MAG differ: it takes the program's */
-   if (so->npot_cube && !vertex && screen->core->host_tiled)
-      dep_mip |= so->npot_cube;
    dep_mip &= ~lod_ctl;
    if (dep_mip && !vertex) {
       nir_lower_tex_options txd = {.lower_txd_cb = sgx_txd_lowered,
