@@ -33,6 +33,7 @@
 #include "util/u_prim.h"
 
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_csb.h"
 #include "sgx_program.h"
 #include "sgx_resource.h"
