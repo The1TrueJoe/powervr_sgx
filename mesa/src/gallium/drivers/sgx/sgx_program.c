@@ -8193,6 +8193,11 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_npot_cube_ht,
                nir_metadata_control_flow, (void *)so);
    }
+   /* an NPOT cube's atlas sample reads a computed coordinate, so the TPU has
+    * no gradient of its own at an image's first and last rows and picks the
+    * wrong filter there when MIN and MAG differ: it takes the program's */
+   if (so->npot_cube && !vertex && screen->core->host_tiled)
+      dep_mip |= so->npot_cube;
    dep_mip &= ~lod_ctl;
    if (dep_mip && !vertex) {
       nir_lower_tex_options txd = {.lower_txd_cb = sgx_txd_lowered,
