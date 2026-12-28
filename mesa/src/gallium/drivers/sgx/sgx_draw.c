@@ -2212,6 +2212,10 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       if (so->gs_pass && k->k >= so->gs_ubase && k->k < SGX_K_COVERAGE)
          v = gcb && k->k - so->gs_ubase < gavail ? gcb[k->k - so->gs_ubase]
                                                  : 0.0f;
+      /* the shader's own uniforms (under the driver's constants) skip the
+       * driver's: a draw fills every one of them */
+      if (k->k < SGX_K_COVERAGE)
+         goto uniform;
 
       /* a texture's size (sgx_program.c lower_txs) */
       if (k->k >= SGX_K_TEXSIZE &&
@@ -2279,6 +2283,7 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
            v = sc != 0.0f ? (((k->k - SGX_K_LINE) & 1 ? 0.5f : 0.0f) - tr) / sc
                           : 0.0f;
         }
+uniform:;
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
@@ -2298,6 +2303,8 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
            v = k->int_word == 2 ? (word ? 1.0f : 0.0f) : (float)(int32_t)word;
            raw = false;
         }
+        if (k->k < SGX_K_COVERAGE)
+           goto pack;
 
         /* uniform block n's address: the winsys's copy of it, written in
          * where the constant lives (sgxws_ubo); 0 until then */
@@ -2518,6 +2525,7 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          word = ctx->xfb_base[k->k - SGX_K_XFB] - 4;
          raw = true;
       }
+pack:;
       uint32_t bits,
          *at[2] = {k->slot != 0xffff ? &block[base + k->slot] : NULL,
                    k->mem && mem ? &mem[k->mem] : NULL};
