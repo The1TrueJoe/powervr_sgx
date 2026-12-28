@@ -11,7 +11,7 @@ import types
 
 import test_sgx530 as t
 
-P = t.PROGRAM = t.build.program("sgx531")
+P = t.build.program("sgx531")
 C = t.C = types.SimpleNamespace(**P.symbols)
 # EVENT_KICK1/2/3 are at 0xab0, 0xac0 and 0xad8 here (docs/porting/cores/sgx531.md)
 t.STAGE1_NAMED = {0x0020: "CORE_ID", 0x0024: "CORE_REVISION",
@@ -27,23 +27,9 @@ def test_static(man):
     assert set(man["patches"]) == {"ctlblk", "pdtable"}, man["patches"]
     assert C.SOFT_RESET_TA == 0x20000
     waits = {(int(w["poll"], 16), int(w["mask"], 16)) for w in man["waits"].values()}
-    assert {(0x138, 0x3), (0x138, 0x5)} <= waits, "the invalidate-done masks (C)"
-    assert {m for (a, m) in waits if a == 0x138} == {0x3, 0x5}
+    assert {m for (a, m) in waits if a == 0x138} == {0x3, 0x5}, "the invalidate-done masks (C)"
     print(f"  static: no absent register in {man['instructions']} instructions, "
           f"{len(man['waits'])} bounded waits  OK")
-
-
-def test_getmiscinfo(code, man):
-    u, mem, regs = t.machine(code)
-    regs.v[C.CR_CORE_ID], regs.v[C.CR_CORE_REVISION] = 0x01160000, 0x00010100  # read on the board
-    t.queue(mem, C.CMD_GETMISCINFO, data1=t.MISC)
-    t.event(u, man, regs)
-    assert mem.rd(t.MISC + 4) == 0x00010100, "misc[1] must be CORE_REVISION (0x24)"
-    assert mem.rd(t.MISC + 8) == 0x01160000, "misc[2] must be CORE_ID (0x20)"
-    assert mem.rd(t.MISC + 20) == 531 and mem.rd(t.MISC) & C.MISC_READY
-    assert not t.touched(regs, {0x10, 0x14, 0x1c}), "read another core's identity registers"
-    assert mem.rd(t.KCCBCTL + 4) == 1, "the command must be consumed"
-    print("  getmiscinfo: CORE_ID/REVISION from 0x20/0x24, core 531, consumed  OK")
 
 
 def main():
@@ -52,7 +38,7 @@ def main():
     test_static(man)
     t.test_init(code, man)
     t.test_stage1_named(code, man)
-    test_getmiscinfo(code, man)
+    t.test_getmiscinfo(code, man, 531, 0x01160000, 0x00010100, (0x10, 0x14, 0x1c))
     t.test_restore_pd(code, man)
     t.test_bounded_wait(code, man)
     t.test_first_ta(code, man)

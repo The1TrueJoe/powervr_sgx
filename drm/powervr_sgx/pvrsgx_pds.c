@@ -111,38 +111,30 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 				 sdev->fw.addr[PVRSGX_FW_UKERNEL] + e);
 
 	if (b == PVRSGX_FW_PDS0 && pvrsgx_core_edm_launch(sdev->family)) {
+		bool il = sdev->family->features & PVRSGX_FEATURE_PDS_DATA_INTERLEAVE_2DWORDS;
+
 		/*
 		 * EDM launch (edm-path.md §2): the §9 bare-DOUTU event program — the
-		 * three fixed DOUTU words in an 8-word data interleave (code base 15 |
+		 * three fixed DOUTU words in the core's data interleave (code base 15 |
 		 * bit 21, so the task runs with data-master 3 as the EDM requestor;
 		 * offset 0), one MOVS->DOUTU, HALT. This is the launch that makes the
 		 * microkernel's stores commit under EDMPROTECT; it starts the
 		 * init/event entry at offset 0.
 		 */
-		if (sdev->family->event_pds_data[0] == 1) {
-			/* One data row, as the SGX531 ran it: the three words in a row. */
-			p.w[0] = PDS_EDM_LAUNCH_DOUTU0_VAL;
-			p.w[1] = PDS_EDM_LAUNCH_DOUTU1_VAL;
-			p.w[2] = PDS_EDM_LAUNCH_DOUTU2_VAL;
-			pvrsgx_pds_movs(&p, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0),
-					PDS_D0(0));
-			pvrsgx_pds_halt(&p);
-			return;
-		}
-		p = pvrsgx_pds_prog(sdev, b, 12);
+		p = pvrsgx_pds_prog(sdev, b, il ? 4 : 12);
 		/*
-		 * 8-word interleave (not a 2-dword core): DS0[0] = code base 15 |
-		 * bit 21, DS0[1], DS1[0] = DOUTU word 2. DS1[0] lands at word 8.
+		 * DS0[0] = code base 15 | bit 21, DS0[1], DS1[0] = DOUTU word 2.
+		 * DS1[0] lands at word 8, or at word 2 on a 2-dword core.
 		 */
-		p.w[pvrsgx_pds_ds_word(PDS_D0(0), 0)] = PDS_EDM_LAUNCH_DOUTU0_VAL;
-		p.w[pvrsgx_pds_ds_word(PDS_D0(1), 0)] = PDS_EDM_LAUNCH_DOUTU1_VAL;
-		p.w[pvrsgx_pds_ds_word(PDS_D1(0), 0)] = PDS_EDM_LAUNCH_DOUTU2_VAL;
+		p.w[pvrsgx_pds_ds_word(PDS_D0(0), il)] = PDS_EDM_LAUNCH_DOUTU0_VAL;
+		p.w[pvrsgx_pds_ds_word(PDS_D0(1), il)] = PDS_EDM_LAUNCH_DOUTU1_VAL;
+		p.w[pvrsgx_pds_ds_word(PDS_D1(0), il)] = PDS_EDM_LAUNCH_DOUTU2_VAL;
 		for (int i = 0; sdev->family->core == PVRSGX_CORE_SGX530 &&
 		     i < probe_edm_doutu_n; i++) {
 			static const unsigned int r[3] = { PDS_D0(0), PDS_D0(1), PDS_D1(0) };
 
 			if (probe_edm_doutu[i])
-				p.w[pvrsgx_pds_ds_word(r[i], 0)] = probe_edm_doutu[i];
+				p.w[pvrsgx_pds_ds_word(r[i], il)] = probe_edm_doutu[i];
 		}
 		pvrsgx_pds_movs(&p, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));
 		pvrsgx_pds_halt(&p);

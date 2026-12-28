@@ -234,8 +234,8 @@ module_param(probe_edm_info, uint, 0444);
 MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, edm_init): event PDS info word instead of 0x13d01 (default 0, off)");
 
 /*
- * Bring-up probe (SGX530, SGX544): extra init writes, reg,value pairs, after the
- * core's script.
+ * Bring-up probe (SGX530, SGX531, SGX544): extra init writes, reg,value pairs,
+ * after the core's script.
  */
 /* A reg,value pair is two words; the parameter takes 256 of them, 128 pairs. */
 #define PROBE_INIT_PAIR_WORDS		2
@@ -248,7 +248,7 @@ MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, edm_init): event PDS info wo
 static unsigned int probe_init[PROBE_INIT_REGS_WORDS];
 static int probe_init_n;
 module_param_array(probe_init, uint, &probe_init_n, 0444);
-MODULE_PARM_DESC(probe_init, "Bring-up (SGX530, SGX544): reg,value pairs (up to 128) written after the init script, at every start (default none)");
+MODULE_PARM_DESC(probe_init, "Bring-up (SGX530, SGX531, SGX544): reg,value pairs (up to 128) written after the init script, at every start (default none)");
 
 /*
  * The SGX544's cache units (docs/porting/cores/sgx544-a31.md, "Cache units";
@@ -303,7 +303,7 @@ MODULE_PARM_DESC(probe_init_late, "Bring-up: write probe_init when the first job
 static const bool probe_init_late;
 #endif
 
-/* The bring-up init writes: probe_init's pairs (SGX530, SGX544). */
+/* The bring-up init writes: probe_init's pairs (SGX530, SGX531, SGX544). */
 static void probe_init_write(struct pvrsgx_device *sdev, const char *when)
 {
 	u32 core = sdev->family->core;

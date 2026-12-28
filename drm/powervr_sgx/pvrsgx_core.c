@@ -204,10 +204,10 @@ static const struct pvrsgx_core_regs sgx531_regs = {
 	.clkgatestatus_dpm = BIT(3),
 	.clkgatectlovr = 0x000c,
 	.pds_inv3 = 0x0adc,
-	.soft_reset_bif = BIT(0),
+	.soft_reset_bif = SGX_CR_SOFT_RESET_BIF_RESET,
 	.soft_reset_cores = GENMASK(17, 1),
 	.event_kick2 = 0x0ac0,
-	.event_kick2_now = BIT(0),
+	.event_kick2_now = SGX_CR_EVENT_KICK2_NOW,
 	.use_code_base0 = SGX_CR_USE_CODE_BASE_0,
 	.pds_exec_base = SGX_CR_PDS_EXEC_BASE,
 	.bif_int_stat_fault_req = GENMASK(13, 0),
@@ -479,6 +479,7 @@ static const struct pvrsgx_core_family families[] = {
 		.te_aa = 0x20000000,
 		.vdm_ctl = 0xa2,
 		.pixel_event_cfg = 1,
+		.xfer_dms_ctl = 0x07c00000,
 		.cmds = &pvrsgx_cmd_core_sgx545,
 		.init_regs = sgx545_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx545_init_regs),
@@ -523,6 +524,7 @@ static const struct pvrsgx_core_family families[] = {
 		.te_aa = 0,
 		.vdm_ctl = 0x1a2,
 		.pixel_event_cfg = 0x100ffe,
+		.xfer_dms_ctl = 0x06c00000,
 		.cmds = &pvrsgx_cmd_core_sgx530,
 		.init_regs = sgx530_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx530_init_regs),
@@ -556,6 +558,7 @@ static const struct pvrsgx_core_family families[] = {
 		 * completes with on this core (docs/porting/cores/sgx544-a31.md).
 		 */
 		.pixel_event_cfg = 0x4000,
+		.xfer_dms_ctl = 0x02000000,
 		/* 32-pixel-wide tiles, as the TA's: what sizes its RT datasets. */
 		.tile_w_log2 = 5,
 		/* Transfers, and renders run as a transfer with a TA pass (stage 7). */
@@ -600,6 +603,7 @@ static const struct pvrsgx_core_family families[] = {
 		 * (docs/porting/cores/sgx535.md, 2026-12-26).
 		 */
 		.pixel_event_cfg = 0x4fff,
+		.xfer_dms_ctl = 0x06c00000,
 		.cmds = &pvrsgx_cmd_core_sgx535,
 		.init_regs = sgx535_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx535_init_regs),
@@ -638,6 +642,7 @@ static const struct pvrsgx_core_family families[] = {
 		.vdm_ctl = 0x1a2,
 		/* Attribute size 2, as the SGX535 (sgx535.md, 2026-12-26). */
 		.pixel_event_cfg = 0x4ffe,
+		.xfer_dms_ctl = 0x06c00000,
 		.cmds = &pvrsgx_cmd_core_sgx531,
 		.init_regs = sgx531_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx531_init_regs),

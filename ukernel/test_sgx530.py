@@ -147,20 +147,22 @@ def test_stage1_named(code, man):
           "EVENT_HOST_ENABLE/ENABLE2  OK")
 
 
-def test_getmiscinfo(code, man):
+def test_getmiscinfo(code, man, core=530, core_id=0x01120000, rev=0x00010205,
+                     others=(0x1c, 0x20)):
     u, mem, regs = machine(code)
-    regs.v[C.CR_CORE_ID] = 0x01120000   # read on the board
-    regs.v[C.CR_CORE_REVISION] = 0x00010205
+    regs.v[C.CR_CORE_ID] = core_id      # read on the board
+    regs.v[C.CR_CORE_REVISION] = rev
     queue(mem, C.CMD_GETMISCINFO, data1=MISC)
     event(u, man, regs)
-    assert mem.rd(MISC + 4) == 0x00010205, "misc[1] must be CORE_REVISION (0x14)"
-    assert mem.rd(MISC + 8) == 0x01120000, "misc[2] must be CORE_ID (0x10)"
-    assert mem.rd(MISC + 20) == 530, "misc[5] must name the core"
+    assert mem.rd(MISC + 4) == rev, "misc[1] must be CORE_REVISION"
+    assert mem.rd(MISC + 8) == core_id, "misc[2] must be CORE_ID"
+    assert mem.rd(MISC + 20) == core, "misc[5] must name the core"
     assert mem.rd(MISC) & C.MISC_READY
-    assert not touched(regs, {0x1c, 0x20}), "read the SGX545's CORE_ID/REVISION offsets"
+    assert not touched(regs, others), "read another core's identity registers"
     assert mem.rd(KCCBCTL + 4) == 1, "the command must be consumed"
     check_absent(regs, "getmiscinfo")
-    print("  getmiscinfo: CORE_ID/REVISION from 0x10/0x14, core 530, consumed  OK")
+    print(f"  getmiscinfo: CORE_ID/REVISION from {C.CR_CORE_ID:#x}/{C.CR_CORE_REVISION:#x}, "
+          f"core {core}, consumed  OK")
 
 
 def test_restore_pd(code, man):

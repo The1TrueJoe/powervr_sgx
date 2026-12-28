@@ -204,14 +204,14 @@ struct pvrsgx_device {
 	struct pvrsgx_soc_power {
 		/** @soc.clks: The clocks, in the order they are enabled. */
 		struct clk_bulk_data *clks;
-		/** @soc.num_clks: How many. */
+		/** @soc.num_clks: How many; 0 when there is nothing to switch. */
 		int num_clks;
 		/**
 		 * @soc.core_clk: The core clock, whose rate the microkernel's timer
 		 * follows (pvrsgx_clock_read()), or NULL when there is none to read.
 		 */
 		struct clk *core_clk;
-		/** @soc.rst: The GPU's reset, or NULL when there is nothing to switch. */
+		/** @soc.rst: The GPU's reset, or NULL for none. */
 		struct reset_control *rst;
 		/** @soc.settle_us: Wait after the power domain is up, before the reset. */
 		u32 settle_us;

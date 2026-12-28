@@ -823,7 +823,8 @@ static uint32_t clear_color(uint32_t x, uint32_t y)
  * The core's words for sgxtex: an SGX530 (core id 0x0112) has 8-word PDS data,
  * 16-pixel-wide tiles, and the DOUTU form and code window DEV_QUERY reports.
  * An SGX535 (0x0113): 8-word PDS data, 16-wide tiles, the SGX530's transfer with
- * the SGX545's PBE word form.
+ * the SGX545's PBE word form. An SGX531 (0x0116): the SGX545's 2-dword PDS
+ * data, 16-wide tiles and the SGX530's transfer.
  */
 static void set_core(const struct drm_powervr_sgx_heap *use)
 {

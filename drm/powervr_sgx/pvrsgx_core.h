@@ -380,8 +380,7 @@ struct pvrsgx_core_family {
 	bool edm_launch;
 	/**
 	 * @event_pds_data: EVENT_PDS_DATA0 and 1 for @edm_launch, or 0 for the
-	 * SGX530's. DATA0 is the event program's data rows: 1 puts the launch's
-	 * words in one row (pvrsgx_pds.c).
+	 * SGX530's. DATA0 is the event program's data rows.
 	 */
 	u32 event_pds_data[2];
 	/** @tile_w_log2: log2 of a tile's width in pixels (tiles are 16 high). */
@@ -399,6 +398,17 @@ struct pvrsgx_core_family {
 	 * DMA'd PBE words (docs/porting/cores/sgx530.md).
 	 */
 	u32 pixel_event_cfg;
+	/**
+	 * @xfer_dms_ctl: Transfer command word 101 (+0x194), which the
+	 * microkernel ORs into DMS_CTRL's partition fields (b22-26). Its bits
+	 * are not understood beyond the counts here: on the SGX530, 7 pixel
+	 * partitions stall a transfer after a few tiles, and 3 vertex and
+	 * 3 pixel do not. The SGX535 takes the SGX530's: the most tiles per job
+	 * of the values tried on a CE4100 (docs/porting/cores/sgx535.md). The
+	 * SGX544's field is b22-25, and a plain transfer's is b25 alone, which
+	 * starts the pixel side's PDS fetch (sgx544-a31.md, "Cache units").
+	 */
+	u32 xfer_dms_ctl;
 	/** @cmds: What its client commands are checked against (pvrsgx_cmd_defs.c). */
 	const struct pvrsgx_cmd_core *cmds;
 	/** @init_regs: Init script part 2's register writes, in order. */
