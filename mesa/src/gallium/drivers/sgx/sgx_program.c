@@ -7495,6 +7495,22 @@ lower_npot_cube_ht(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_def *at = nir_vec2(b, nir_channel(b, st, 0),
                           nir_fmul_imm(b, nir_fadd(b, face, t), 1.0 / 6.0));
 
+   /* The LOD is explicit, from the direction's derivatives (cube_lod), not
+    * the TPU's from the atlas coordinate: at an image's first or last line
+    * the quad's helper pixel lies past the face's edge, on another face, and
+    * its jump in (face, s, t) tips a magnified sample to the min filter */
+   if (tex->op != nir_texop_txl) {
+      nir_def *lod = cube_lod(b, tex, dir, nir_ddx_coarse(b, dir),
+                              nir_ddy_coarse(b, dir), false);
+      int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
+
+      if (bi >= 0) {
+         lod = nir_fadd(b, lod, nir_f2f32(b, tex->src[bi].src.ssa));
+         nir_tex_instr_remove_src(tex, bi);
+      }
+      tex->op = nir_texop_txl;
+      nir_tex_instr_add_src(tex, nir_tex_src_lod, lod);
+   }
    nir_src_rewrite(&tex->src[ci].src, at);
    tex->coord_components = 2;
    tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
