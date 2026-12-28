@@ -632,9 +632,9 @@ int pvrsgx_transfer_sgx544_render_init(struct drm_file *file, struct pvrsgx_job 
 }
 
 /*
- * Bring-up (SGX530, SGX531 and SGX544, default off): idx,value pairs that replace words
- * 0-16 of every transfer command, the ones the microkernel programs into the
- * 3D, word 101 (+0x194), the partition bits it ORs into 0xa74, or words 43 and
+ * Bring-up (SGX530, SGX531 and SGX544, default off): idx,value pairs that
+ * replace words 0-16 of every transfer command, the ones the microkernel
+ * programs into the 3D, word 101 (+0x194), the partition bits it ORs into 0xa74, or words 43 and
  * 44 (+0xac, +0xb0), values to test on the SGX544 that no microkernel reads yet.
  * Words 43 and 44 are the SGX544's only, word 101 the SGX531's and SGX544's.
  */
@@ -658,16 +658,17 @@ static void probe_xfer_words(struct pvrsgx_device *sdev, struct pvrsgx_fw_transf
 	u32 core = sdev->family->core;
 	int n = READ_ONCE(probe_xfer_n);
 
-	for (int i = 0;
-	     (core == PVRSGX_CORE_SGX530 || core == PVRSGX_CORE_SGX531 ||
-	      core == PVRSGX_CORE_SGX544) &&
-	     i + PROBE_XFER_PAIR_WORDS <= n; i += PROBE_XFER_PAIR_WORDS) {
-		u32 w = probe_xfer[i];
-		bool sgx544_word = w == PROBE_XFER_DMS || w == PROBE_XFER_AC ||
-				   w == PROBE_XFER_AC + 1;
+	if (core != PVRSGX_CORE_SGX530 && core != PVRSGX_CORE_SGX531 &&
+	    core != PVRSGX_CORE_SGX544)
+		return;
 
-		if (w < PROBE_XFER_WORDS_3D || (core == PVRSGX_CORE_SGX544 && sgx544_word) ||
-		    (core == PVRSGX_CORE_SGX531 && w == PROBE_XFER_DMS))
+	for (int i = 0; i + PROBE_XFER_PAIR_WORDS <= n; i += PROBE_XFER_PAIR_WORDS) {
+		u32 w = probe_xfer[i];
+
+		if (w < PROBE_XFER_WORDS_3D ||
+		    (w == PROBE_XFER_DMS && core != PVRSGX_CORE_SGX530) ||
+		    (core == PVRSGX_CORE_SGX544 &&
+		     (w == PROBE_XFER_AC || w == PROBE_XFER_AC + 1)))
 			((u32 *)cmd)[w] = probe_xfer[i + 1];
 	}
 }
@@ -1134,7 +1135,6 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	}
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
-	/* The microkernel ORs this into DMS_CTRL's partition fields (b22-26). */
 	cmd->unk_194 = job->ctx->sdev->family->xfer_dms_ctl;
 	probe_xfer_words(job->ctx->sdev, cmd);
 

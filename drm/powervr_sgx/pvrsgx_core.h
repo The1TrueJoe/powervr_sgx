@@ -379,8 +379,8 @@ struct pvrsgx_core_family {
 	 */
 	bool edm_launch;
 	/**
-	 * @event_pds_data: EVENT_PDS_DATA0 and 1 for @edm_launch, or 0 for the
-	 * SGX530's. DATA0 is the event program's data rows.
+	 * @event_pds_data: EVENT_PDS_DATA0 and 1 for the EDM launch
+	 * (pvrsgx_core_edm_launch()). DATA0 is the event program's data rows.
 	 */
 	u32 event_pds_data[2];
 	/** @tile_w_log2: log2 of a tile's width in pixels (tiles are 16 high). */

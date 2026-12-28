@@ -312,10 +312,11 @@ static void probe_init_write(struct pvrsgx_device *sdev, const char *when)
 	if (core == PVRSGX_CORE_SGX544)
 		limit = PROBE_INIT_REG_MAX_SGX544;
 
-	for (int i = 0;
-	     (core == PVRSGX_CORE_SGX530 || core == PVRSGX_CORE_SGX531 ||
-	      core == PVRSGX_CORE_SGX544) &&
-	     i + PROBE_INIT_PAIR_WORDS <= probe_init_n; i += PROBE_INIT_PAIR_WORDS) {
+	if (core != PVRSGX_CORE_SGX530 && core != PVRSGX_CORE_SGX531 &&
+	    core != PVRSGX_CORE_SGX544)
+		return;
+
+	for (int i = 0; i + PROBE_INIT_PAIR_WORDS <= probe_init_n; i += PROBE_INIT_PAIR_WORDS) {
 		if (probe_init[i] >= limit || probe_init[i] & PROBE_INIT_REG_ALIGN_MASK)
 			continue;
 		drm_warn(&sdev->base, "probe: init 0x%04x = 0x%08x%s\n",
@@ -466,8 +467,7 @@ static_assert(MP_EMIT_PDS_OFF + 4 * MP_EMIT_PDS_WORDS <= PDS_BYTES);
 static void fw_build_mp(struct pvrsgx_device *sdev, u32 event, s64 worker)
 {
 	const struct pvrsgx_core_edm_task *et = sdev->family->edm_task;
-	unsigned int ndata = ALIGN(max(pvrsgx_pds_ds_word(PDS_D0(1), false),
-				       pvrsgx_pds_ds_word(PDS_D1(0), false)) + 1, 4);
+	unsigned int ndata = pvrsgx_pds_doutu_data(sdev);
 	struct pvrsgx_pds p = pvrsgx_pds_prog(sdev, PVRSGX_FW_PDS0, ndata);
 	struct pvrsgx_fw *f = &sdev->fw;
 	u32 *emit;
@@ -1078,12 +1078,10 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 		/* §9 event-control words for the EDM launch (edm-path.md §2). */
 		sgx_wr(sdev, cr->event_pds_data0,
 		       probe_530(sdev,
-				 probe_edm_data) ? probe_edm_data :
-		       fam->event_pds_data[0] ?: SGX530_CR_EVENT_PDS_DATA0_INIT);
+				 probe_edm_data) ? probe_edm_data : fam->event_pds_data[0]);
 		sgx_wr(sdev, cr->event_pds_data1,
 		       probe_530(sdev,
-				 probe_edm_info) ? probe_edm_info :
-		       fam->event_pds_data[1] ?: SGX530_CR_EVENT_PDS_DATA1_INIT);
+				 probe_edm_info) ? probe_edm_info : fam->event_pds_data[1]);
 	} else if (et) {
 		/* The SGX544's, in core 0's bank: the values the stage-4 task ran with. */
 		sgx_wr(sdev, ev + cr->event_pds_data0, et->event_pds_data0);

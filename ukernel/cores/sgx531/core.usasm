@@ -50,18 +50,7 @@
 ; ---- host-tiled depth and stencil across transfers (ZLS) --------------------
 ; Transfer command words 17-22, as on the SGX530: ISP_ZLSCTL, the depth and stencil load
 ; and store bases, and BIF_ZLS_REQ_BASE (0xcb0, K).
-        .table T3_CMD, append
-            0x480, 17
-            0x484, 18
-            0x488, 19
-            0x48c, 20
-            0x490, 21
-            0xcb0, 22
-        .endtable
-        .table T3_CONST
-            0x63c, 0
-            0x43c, 1
-        .endtable
+        .include "../../host_zls.usasm"
 
 ; ---- bring-up ---------------------------------------------------------------
         WAIT_BOUND = 0xffff              ; every wait gives up after 65535 polls and logs itself

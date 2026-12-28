@@ -19,7 +19,7 @@
 bool pvrsgx_allow_unisolated;
 module_param_named(allow_unisolated, pvrsgx_allow_unisolated, bool, 0444);
 MODULE_PARM_DESC(allow_unisolated,
-		 "Run a single-context core (SGX530), where clients can reach the firmware and each other's commands (default off)");
+		 "Run a single-context core (SGX530, SGX531), where clients can reach the firmware and each other's commands (default off)");
 
 /*
  * The experimental SGX544 (docs/CORES.md, the gating): off by default, so the
@@ -514,6 +514,8 @@ static const struct pvrsgx_core_family families[] = {
 		.event_pds_guessed = true,
 		/* Its task's stores to EDMPROTECT pages fault. */
 		.data_no_edmprotect = true,
+		/* With edm_init. */
+		.event_pds_data = { SGX530_CR_EVENT_PDS_DATA0_INIT, SGX530_CR_EVENT_PDS_DATA1_INIT },
 		/*
 		 * The vendor stack's TA command for a 64x64 target on an OMAP3630
 		 * board: 4x4 tiles, so 16x16 ones; screen (h-1)<<12 | (w-1); TE AA 0;
@@ -591,6 +593,7 @@ static const struct pvrsgx_core_family families[] = {
 			  PVRSGX_QUIRK_CLOCKS_ON,
 		.event_pds_guessed = true,
 		.edm_launch = true,
+		.event_pds_data = { SGX530_CR_EVENT_PDS_DATA0_INIT, SGX530_CR_EVENT_PDS_DATA1_INIT },
 		.tile_w_log2 = 5,
 		.rtds_line = 64,
 		.screen_y_shift = 16,
