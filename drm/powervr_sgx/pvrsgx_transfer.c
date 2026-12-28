@@ -646,7 +646,7 @@ int pvrsgx_transfer_sgx544_render_init(struct drm_file *file, struct pvrsgx_job 
 
 static unsigned int probe_xfer[PROBE_XFER_WORDS];
 static int probe_xfer_n;
-module_param_array(probe_xfer, uint, &probe_xfer_n, 0644);
+module_param_array(probe_xfer, uint, &probe_xfer_n, 0444);
 MODULE_PARM_DESC(probe_xfer, "Bring-up (SGX530, SGX531, SGX544): idx,value pairs for transfer command words 0-16, 43, 44 and 101 (default none)");
 
 #define PROBE_XFER_DMS	(offsetof(struct pvrsgx_fw_transfer_cmd, unk_194) / sizeof(u32))
