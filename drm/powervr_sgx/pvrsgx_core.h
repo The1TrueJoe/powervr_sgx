@@ -15,6 +15,7 @@ struct pvrsgx_cmd_core;
  * tree's binding). The SGX545's revs (1014, 10131) are a different field.
  */
 #define PVRSGX_CORE_SGX530	530	/* TI OMAP3630, single context */
+#define PVRSGX_CORE_SGX531	531	/* MediaTek MT8377, single context */
 #define PVRSGX_CORE_SGX535	535	/* Intel CE4100 */
 #define PVRSGX_CORE_SGX544	544	/* Allwinner A31's SGX544MP2, two cores */
 #define PVRSGX_CORE_SGX545	545	/* Intel CE5300, Cedarview, Clover Trail */
@@ -377,6 +378,12 @@ struct pvrsgx_core_family {
 	 * whatever edm_init says: what started the SGX535's microkernel.
 	 */
 	bool edm_launch;
+	/**
+	 * @event_pds_data: EVENT_PDS_DATA0 and 1 for @edm_launch, or 0 for the
+	 * SGX530's. DATA0 is the event program's data rows: 1 puts the launch's
+	 * words in one row (pvrsgx_pds.c).
+	 */
+	u32 event_pds_data[2];
 	/** @tile_w_log2: log2 of a tile's width in pixels (tiles are 16 high). */
 	u32 tile_w_log2;
 	/** @screen_y_shift: Where the TA command's screen size word puts h - 1. */

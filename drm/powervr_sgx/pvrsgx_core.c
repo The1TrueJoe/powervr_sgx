@@ -37,6 +37,12 @@ module_param_named(sgx535, pvrsgx_enable_sgx535, bool, 0444);
 MODULE_PARM_DESC(sgx535,
 		 "Run the experimental SGX535 (Intel CE4100; needs DRM_POWERVR_SGX_SGX535) (default off)");
 
+/* The SGX531 in bring-up (docs/CORES.md, the gating), as the SGX544. */
+static bool pvrsgx_enable_sgx531;
+module_param_named(sgx531, pvrsgx_enable_sgx531, bool, 0444);
+MODULE_PARM_DESC(sgx531,
+		 "Run the SGX531 in bring-up (MediaTek MT8377; needs allow_unisolated=1) (default off)");
+
 static const struct pvrsgx_core_regs sgx545_regs = {
 	.core_id = SGX_CR_CORE_ID,
 	.core_revision = SGX_CR_CORE_REVISION,
@@ -178,6 +184,52 @@ static const struct pvrsgx_heap_layout sgx530_heaps = {
 	.pb_max_pages = 0x2000,
 	/* 32 KiB: a DOUTU reaches no further on this core (docs/PDS.md, SGX530). */
 	.usse_window_log2 = 15,
+};
+
+/*
+ * SGX531 (MediaTek MT8377), from the GPL sgx531defs.h: the SGX545's clock
+ * registers, a soft reset of its own, the SGX530's one directory list and code
+ * bases. The event PDS registers were read back, and the clock gating and the
+ * event enable were run, on the board (docs/porting/cores/sgx531.md).
+ */
+static const struct pvrsgx_core_regs sgx531_regs = {
+	.core_id = 0x0020,
+	.core_revision = 0x0024,
+	/* Ten units, b0-19. The one kept on here is the TE (b6-7), not the DPM. */
+	.clkgatectl_units = GENMASK(19, 0),
+	.clkgatectl_dpm = GENMASK(7, 6),
+	.clkgatectl2 = SGX_CR_CLKGATECTL2,
+	.clkgatectl2_units = GENMASK(21, 0),
+	.clkgatestatus = SGX_CR_CLKGATESTATUS,
+	.clkgatestatus_dpm = BIT(3),
+	.clkgatectlovr = 0x000c,
+	.pds_inv3 = 0x0adc,
+	.soft_reset_bif = BIT(0),
+	.soft_reset_cores = GENMASK(17, 1),
+	.event_kick2 = 0x0ac0,
+	.event_kick2_now = BIT(0),
+	.use_code_base0 = SGX_CR_USE_CODE_BASE_0,
+	.pds_exec_base = SGX_CR_PDS_EXEC_BASE,
+	.bif_int_stat_fault_req = GENMASK(13, 0),
+	.bif_int_stat_fault_type = BIT(14),	/* read or write */
+	.bif_fault_addr = GENMASK(27, 12),
+	.bif_mem_req_stat = SGX_CR_BIF_MEM_REQ_STAT,
+	.bif_mem_req_stat_reads = GENMASK(7, 0),
+	.use_code_base_dm_shift = 24,
+	.use_code_base_addr_shift = 8,
+	.event_pds_enable = SGX545_CR_EVENT_PDS_ENABLE,
+	/* b14 reads back 0. */
+	.event_pds_enable_all = SGX545_CR_EVENT_PDS_ENABLE_ALL | BIT(14),
+	.event_pds_base = SGX545_CR_EVENT_PDS_BASE,
+	.event_pds_data0 = SGX545_CR_EVENT_PDS_DATA0,
+	.event_pds_data1 = SGX545_CR_EVENT_PDS_DATA1,
+};
+
+/* Init script part 2 for the SGX531: the host's interrupt, and the SGX545's 0xa74. */
+static const struct pvrsgx_core_init_reg sgx531_init_regs[] = {
+	{ SGX_CR_EVENT_HOST_ENABLE, SGX_CR_EVENT_STATUS_SW_EVENT },
+	{ SGX_CR_EVENT_HOST_ENABLE2, 0 },
+	{ 0xa74, 0x208200 },
 };
 
 /*
@@ -552,6 +604,44 @@ static const struct pvrsgx_core_family families[] = {
 		.init_regs = sgx535_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx535_init_regs),
 	},
+	{
+		/*
+		 * In bring-up: gated (sgx531), and behind allow_unisolated as
+		 * every single-context core. Its microkernel runs 3D transfers
+		 * on the MT8377. TA and native renders are untested.
+		 */
+		.name = "SGX531",
+		.core = PVRSGX_CORE_SGX531,
+		/* Read on an MT8377 tablet. */
+		.core_id = 0x01160000,
+		.regs = &sgx531_regs,
+		.features = PVRSGX_FEATURE_MULTI_EVENT_KICK |
+			    /* C: every SGX531 PDS program that ran had 16-byte rows. */
+			    PVRSGX_FEATURE_PDS_DATA_INTERLEAVE_2DWORDS |
+			    PVRSGX_FEATURE_DOUTU_OFFSET_BYTES |
+			    PVRSGX_FEATURE_PDS_EVENT_OFFSET |
+			    PVRSGX_FEATURE_IMPORT_DMA_SYNC,
+		.isa = PVRSGX_ISA_SGX545,
+		.num_dir_lists = 1,
+		.va_bits = 28,
+		.heaps = &sgx530_heaps,
+		.unisolated = true,
+		/* Checked before every start, as a wrong one starts nothing. */
+		.event_pds_guessed = true,
+		/* As the SGX530: EDMPROTECT with edm_init only, which the start here ran with. */
+		.data_no_edmprotect = true,
+		.edm_launch = true,
+		.event_pds_data = { 1, 0x00013c01 },
+		.tile_w_log2 = 4,
+		.screen_y_shift = 12,
+		.te_aa = 0,
+		.vdm_ctl = 0x1a2,
+		/* Attribute size 2, as the SGX535 (sgx535.md, 2026-12-26). */
+		.pixel_event_cfg = 0x4ffe,
+		.cmds = &pvrsgx_cmd_core_sgx531,
+		.init_regs = sgx531_init_regs,
+		.num_init_regs = ARRAY_SIZE(sgx531_init_regs),
+	},
 };
 
 static const struct pvrsgx_core_info cores[] = {
@@ -623,6 +713,18 @@ static const struct pvrsgx_core_info cores[] = {
 		.core_rev = 0x00010201,
 		.clock_hz = 400000000,
 		.fw_name = "powervr_sgx/sgx535.usse",
+	},
+	{
+		/*
+		 * Revision read on an MT8377 tablet. The clock is the rate the
+		 * microkernel's timer agreed with there. In bring-up, so no
+		 * MODULE_FIRMWARE().
+		 */
+		.family = &families[4],
+		.name = "MediaTek MT8377 (SGX531 1.1.0)",
+		.core_rev = 0x00010100,
+		.clock_hz = 260000000,
+		.fw_name = "powervr_sgx/sgx531.usse",
 	},
 };
 
@@ -704,6 +806,10 @@ bool pvrsgx_core_enabled(unsigned int core, const char **param)
 	if (core == PVRSGX_CORE_SGX544) {
 		*param = "sgx544";
 		return pvrsgx_enable_sgx544;
+	}
+	if (core == PVRSGX_CORE_SGX531) {
+		*param = "sgx531";
+		return pvrsgx_enable_sgx531;
 	}
 	if (core == PVRSGX_CORE_SGX535) {
 		*param = "sgx535";

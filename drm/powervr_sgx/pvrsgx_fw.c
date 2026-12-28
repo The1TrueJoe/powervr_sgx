@@ -313,7 +313,8 @@ static void probe_init_write(struct pvrsgx_device *sdev, const char *when)
 		limit = PROBE_INIT_REG_MAX_SGX544;
 
 	for (int i = 0;
-	     (core == PVRSGX_CORE_SGX530 || core == PVRSGX_CORE_SGX544) &&
+	     (core == PVRSGX_CORE_SGX530 || core == PVRSGX_CORE_SGX531 ||
+	      core == PVRSGX_CORE_SGX544) &&
 	     i + PROBE_INIT_PAIR_WORDS <= probe_init_n; i += PROBE_INIT_PAIR_WORDS) {
 		if (probe_init[i] >= limit || probe_init[i] & PROBE_INIT_REG_ALIGN_MASK)
 			continue;
@@ -1077,10 +1078,12 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 		/* §9 event-control words for the EDM launch (edm-path.md §2). */
 		sgx_wr(sdev, cr->event_pds_data0,
 		       probe_530(sdev,
-				 probe_edm_data) ? probe_edm_data : SGX530_CR_EVENT_PDS_DATA0_INIT);
+				 probe_edm_data) ? probe_edm_data :
+		       fam->event_pds_data[0] ?: SGX530_CR_EVENT_PDS_DATA0_INIT);
 		sgx_wr(sdev, cr->event_pds_data1,
 		       probe_530(sdev,
-				 probe_edm_info) ? probe_edm_info : SGX530_CR_EVENT_PDS_DATA1_INIT);
+				 probe_edm_info) ? probe_edm_info :
+		       fam->event_pds_data[1] ?: SGX530_CR_EVENT_PDS_DATA1_INIT);
 	} else if (et) {
 		/* The SGX544's, in core 0's bank: the values the stage-4 task ran with. */
 		sgx_wr(sdev, ev + cr->event_pds_data0, et->event_pds_data0);

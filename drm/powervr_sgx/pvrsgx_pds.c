@@ -119,6 +119,16 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 		 * microkernel's stores commit under EDMPROTECT; it starts the
 		 * init/event entry at offset 0.
 		 */
+		if (sdev->family->event_pds_data[0] == 1) {
+			/* One data row, as the SGX531 ran it: the three words in a row. */
+			p.w[0] = PDS_EDM_LAUNCH_DOUTU0_VAL;
+			p.w[1] = PDS_EDM_LAUNCH_DOUTU1_VAL;
+			p.w[2] = PDS_EDM_LAUNCH_DOUTU2_VAL;
+			pvrsgx_pds_movs(&p, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0),
+					PDS_D0(0));
+			pvrsgx_pds_halt(&p);
+			return;
+		}
 		p = pvrsgx_pds_prog(sdev, b, 12);
 		/*
 		 * 8-word interleave (not a 2-dword core): DS0[0] = code base 15 |
