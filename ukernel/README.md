@@ -154,7 +154,7 @@ only what differs; the loader selects the image by core.
 The manifest's `features` word, which the `.usse` header carries, declares the
 capabilities the loader must assume. Each core's default is its `FEATURES`
 (`cores/<core>/core.usasm`, emitted with `.feature`): 0x12 (`SECURE | VIS_RESULTS`) for the SGX545, 0x28
-(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530, 0x2 (`SECURE`) for the SGX535, 0x6d2 for the SGX544 (the
+(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530, 0x22 (`SECURE | SGX530_ZLS`) for the SGX535, 0x6d2 for the SGX544 (the
 SGX545's and `DCU_INVAL | RENDER_3D | XR_RELEASE_BY_HOST | HOST_EVENTS`, which
 follow from its values and options); `UK_FEATURES` overrides it.
 Every bit, and the rules a loader applies to them, are in
