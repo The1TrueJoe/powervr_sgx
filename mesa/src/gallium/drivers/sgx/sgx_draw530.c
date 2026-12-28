@@ -1084,6 +1084,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (base && !sgx_tex_twiddled(view->texture, w, h))
       return false;
    memset(t, 0, sizeof(*t));
+   t->lod_down = sgx_screen(ctx->base.screen)->core->ht_lod_down;
    t->mips = mips;
    t->mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
    t->w = w, t->h = h;
