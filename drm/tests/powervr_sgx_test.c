@@ -265,7 +265,8 @@ static const struct core_expect core_expects[] = {
 	  /* 28 bits (sgx530_heaps): the kernel's code and data are one range */
 	  28, 0x01800000, 0x0f400000, { { 0x0ec00000, 0x0f400000 }, { 0, 0 } } },
 	{ "SGX531", 0x0116, { 0x10100 },		/* 1.1.0 (MT8377), the SGX530's layout */
-	  15, EXT_BIT(SGX545_RENDER), EXT_BIT(SGX545_TA_KICK), EXT_BIT(SGX530_TRANSFER),
+	  15, EXT_BIT(SGX545_RENDER), EXT_BIT(SGX545_TA_KICK),
+	  EXT_BIT(SGX530_TRANSFER) | EXT_BIT(SGX530_ZLS),
 	  28, 0x01800000, 0x0f400000, { { 0x0ec00000, 0x0f400000 }, { 0, 0 } } },
 	{ "SGX544", 0x0119, { 0x10105 },		/* 1.1.5 (A31 MP2) */
 	  23, EXT_BIT(VIS_RESULTS) | EXT_BIT(SGX544_RENDER) | EXT_BIT(SGX544_ZLS), 0,

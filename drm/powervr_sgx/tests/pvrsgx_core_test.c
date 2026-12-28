@@ -3,6 +3,8 @@
 
 /* KUnit tests of the core table, included from pvrsgx_core.c. */
 
+#include <linux/bitfield.h>
+
 #include <kunit/test.h>
 
 static void core_test_lookup(struct kunit *test)
