@@ -56,7 +56,7 @@ Rules (rev3-commands.md section 3):
 
   <core name="sgx545" va_bits="32" pds_row_bytes="16" max_samples="4"/>
   <core name="sgx530" va_bits="28" pds_row_bytes="16" max_samples="1"/>
-  <!-- In bring-up (MediaTek MT8377): the SGX530's commands, none run on it yet. -->
+  <!-- In bring-up (MediaTek MT8377): the SGX530's commands. -->
   <core name="sgx531" va_bits="28" pds_row_bytes="16" max_samples="1"/>
   <!-- Experimental (Intel CE4100): the SGX545's render, the SGX530's host-tiled
        transfer. -->

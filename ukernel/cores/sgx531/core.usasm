@@ -3,8 +3,9 @@
 ;
 ; Built from the fact sheet, docs/porting/cores/sgx531.md; each value carries its
 ; tag from there (K: the GPL kernel register headers, C: seen on an MT8377 tablet by its
-; own kernel driver, G: a guess). This image boots on the tablet and serves
-; commands; its transfer, TA and 3D paths have run in the emulator only. The SGX531 has the SGX545's clock registers and the SGX530's single
+; own kernel driver, G: a guess). This image boots and serves 3D transfers on
+; the tablet. TA and native renders have run in the emulator only. The SGX531
+; has the SGX545's clock registers and the SGX530's single
 ; memory context, so this starts from the SGX545. What it does not override is the
 ; SGX545's value; the sheet's "Gaps" lists the ones nothing has confirmed.
         .include "../sgx545/core.usasm"         ; the SGX545 is the base; override what differs
@@ -46,10 +47,27 @@
         .table INIT_DPM_CLEAR            ; init leaves 0x65c and 0x630 alone, as on the SGX530
         .endtable
 
+; ---- host-tiled depth and stencil across transfers (ZLS) --------------------
+; Transfer command words 17-22, as on the SGX530: ISP_ZLSCTL, the depth and stencil load
+; and store bases, and BIF_ZLS_REQ_BASE (0xcb0, K).
+        .table T3_CMD, append
+            0x480, 17
+            0x484, 18
+            0x488, 19
+            0x48c, 20
+            0x490, 21
+            0xcb0, 22
+        .endtable
+        .table T3_CONST
+            0x63c, 0
+            0x43c, 1
+        .endtable
+
 ; ---- bring-up ---------------------------------------------------------------
         WAIT_BOUND = 0xffff              ; every wait gives up after 65535 polls and logs itself
                                          ; in WAIT_TIMEOUT_ID/CT (the manifest's "waits" names it)
         HEARTBEAT = 0x2a                 ; control block +0xa8: +1 per event, the watchdog's
                                          ; progress word
-        FEATURES = 0x8                   ; PVRSGX_UKFW_SINGLE_CONTEXT. Not SECURE: the firmware
-                                         ; heaps are in every PD.
+        FEATURES = 0x28                  ; PVRSGX_UKFW_SINGLE_CONTEXT and PVRSGX_UKFW_SGX530_ZLS
+                                         ; (T3_CMD above). Not SECURE: the firmware heaps are
+                                         ; in every PD.

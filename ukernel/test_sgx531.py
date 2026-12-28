@@ -23,7 +23,7 @@ def test_static(man):
             (re.match(r"(?:\(!?p\d\)\s*)?(str|ldr)\s.*#(\d+)", x) for x in P.text() if x) if m}
     assert not regs & set(t.ABSENT), [t.ABSENT[a] for a in regs & set(t.ABSENT)]
     assert 0x664 not in regs, "the DPM free-list selector is not used here"
-    assert man["core"] == "sgx531" and man["features"] == 0x8   # SINGLE_CONTEXT
+    assert man["core"] == "sgx531" and man["features"] == 0x28   # SINGLE_CONTEXT, SGX530_ZLS
     assert set(man["patches"]) == {"ctlblk", "pdtable"}, man["patches"]
     assert C.SOFT_RESET_TA == 0x20000
     waits = {(int(w["poll"], 16), int(w["mask"], 16)) for w in man["waits"].values()}

@@ -130,8 +130,9 @@ Intel CE4100; `sgx544`, the SGX544MP2 of the Allwinner A31), and build.py names 
 `core` field from it, so builds for two cores never collide.
 
 The SGX531's core file includes the SGX545's and takes the SGX530's one memory context.
-Its image is checked in the emulator only (`python3 ukernel/test_sgx531.py`); it has not
-run on an SGX531 ([fact sheet](../docs/porting/cores/sgx531.md)).
+It boots on an MT8377 and runs 3D transfers with depth and stencil
+([measurements](../docs/porting/cores/sgx531.md)). The emulator also checks
+the TA and native render paths (`python3 ukernel/test_sgx531.py`).
 
 The SGX535's core file includes the SGX545's. Its event task's `r` bank takes
 no writes, so the file sets `TEMP_BANK = "pa"` and build.py assembles the
@@ -159,7 +160,7 @@ only what differs; the loader selects the image by core.
 The manifest's `features` word, which the `.usse` header carries, declares the
 capabilities the loader must assume. Each core's default is its `FEATURES`
 (`cores/<core>/core.usasm`, emitted with `.feature`): 0x12 (`SECURE | VIS_RESULTS`) for the SGX545, 0x28
-(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530, 0x8 (`SINGLE_CONTEXT`) for the SGX531, 0x22 (`SECURE | SGX530_ZLS`) for the SGX535, 0x6d2 for the SGX544 (the
+(`SINGLE_CONTEXT | SGX530_ZLS`) for the SGX530 and SGX531, 0x22 (`SECURE | SGX530_ZLS`) for the SGX535, 0x6d2 for the SGX544 (the
 SGX545's and `DCU_INVAL | RENDER_3D | XR_RELEASE_BY_HOST | HOST_EVENTS`, which
 follow from its values and options); `UK_FEATURES` overrides it.
 Every bit, and the rules a loader applies to them, are in

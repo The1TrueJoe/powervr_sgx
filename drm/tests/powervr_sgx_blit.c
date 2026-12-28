@@ -862,6 +862,11 @@ static void set_core(const struct drm_powervr_sgx_heap *use)
 		c.sgx530 = 1;
 		c.pbe_words_545 = 1;
 	}
+	/* An SGX531 (0x0116): the SGX530's transfer, the SGX545's 2-dword PDS data */
+	if (gi.core_id >> 16 == 0x0116) {
+		c.tile_w_log2 = 4;
+		c.sgx530 = 1;
+	}
 	if (doutu_bytes)
 		c.doutu_offset_bytes = 1;
 	if (as_sgx530) {

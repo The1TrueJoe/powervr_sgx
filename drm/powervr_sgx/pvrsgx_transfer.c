@@ -661,7 +661,7 @@ int pvrsgx_transfer_sgx544_render_init(struct drm_file *file, struct pvrsgx_job 
 
 static unsigned int probe_xfer[PROBE_XFER_WORDS];
 static int probe_xfer_n;
-module_param_array(probe_xfer, uint, &probe_xfer_n, 0444);
+module_param_array(probe_xfer, uint, &probe_xfer_n, 0644);
 MODULE_PARM_DESC(probe_xfer, "Bring-up (SGX530, SGX544): idx,value pairs for transfer command words 0-16, 43, 44 and 101 (default none)");
 
 #define PROBE_XFER_DMS	(offsetof(struct pvrsgx_fw_transfer_cmd, unk_194) / sizeof(u32))
@@ -674,13 +674,15 @@ static void probe_xfer_words(struct pvrsgx_device *sdev, struct pvrsgx_fw_transf
 	int n = READ_ONCE(probe_xfer_n);
 
 	for (int i = 0;
-	     (core == PVRSGX_CORE_SGX530 || core == PVRSGX_CORE_SGX544) &&
+	     (core == PVRSGX_CORE_SGX530 || core == PVRSGX_CORE_SGX531 ||
+	      core == PVRSGX_CORE_SGX544) &&
 	     i + PROBE_XFER_PAIR_WORDS <= n; i += PROBE_XFER_PAIR_WORDS) {
 		u32 w = probe_xfer[i];
 		bool sgx544_word = w == PROBE_XFER_DMS || w == PROBE_XFER_AC ||
 				   w == PROBE_XFER_AC + 1;
 
-		if (w < PROBE_XFER_WORDS_3D || (core == PVRSGX_CORE_SGX544 && sgx544_word))
+		if (w < PROBE_XFER_WORDS_3D || (core == PVRSGX_CORE_SGX544 && sgx544_word) ||
+		    (core == PVRSGX_CORE_SGX531 && w == PROBE_XFER_DMS))
 			((u32 *)cmd)[w] = probe_xfer[i + 1];
 	}
 }
@@ -1149,6 +1151,7 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
 	/* The microkernel ORs this into DMS_CTRL's partition fields (b22-26). */
 	cmd->unk_194 = job->ctx->sdev->family->core == PVRSGX_CORE_SGX530 ||
+		       job->ctx->sdev->family->core == PVRSGX_CORE_SGX531 ||
 		       job->ctx->sdev->family->core == PVRSGX_CORE_SGX535 ?
 			      XFER_UNK194_RAW_SGX530 : XFER_UNK194_RAW_DEFAULT;
 	/* The SGX544's field is b22-25, and a plain transfer's is b25 alone. */
