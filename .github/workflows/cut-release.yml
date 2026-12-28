@@ -2,12 +2,13 @@
 #
 #   gh workflow run cut-release.yml -f version=0.3.2 -f branch=release/v0.3
 #
-# It checks the branch head has docs/releases/v<version>.md with no TODO left and a
-# row in docs/data/releases.json, rehearses the release there (release.yml with
-# <version>~rc0), tags that same commit once the rehearsal passes, waits for the
-# release run, and waits for release-status to confirm the draft's files against
-# SHA256SUMS. A patch release (x.y.Z, Z above 0) is then published, which starts
-# apt-repo; a minor or major release (x.y.0) stays a draft for a person to publish.
+# It checks the branch head has docs/releases/v<version>.md with no TODO left and dev
+# has the v<version> row in docs/data/releases.json (only dev keeps it), rehearses
+# the release on the branch (release.yml with <version>~rc0), tags that same commit
+# once the rehearsal passes, waits for the release run, and waits for release-status
+# to confirm the draft's files against SHA256SUMS. A patch release (x.y.Z, Z above 0)
+# is then published, which starts apt-repo; a minor or major release (x.y.0) stays a
+# draft for a person to publish.
 #
 # The tag and the publish use AUTOMERGE_TOKEN, a maintainer's token: a tag or a
 # release made with Actions' own token starts no workflows. Run it from the
@@ -59,7 +60,8 @@ jobs:
           raw() { gh api "repos/$GITHUB_REPOSITORY/contents/$1?ref=$sha" -H 'Accept: application/vnd.github.raw'; }
           raw "docs/releases/$tag.md" > notes.md || fail "docs/releases/$tag.md is not on $BRANCH"
           if grep -n 'TODO' notes.md; then fail "the notes still have TODO lines (docs/RELEASING.md, step 0)"; fi
-          raw docs/data/releases.json | grep -q "\"$VERSION\"" || fail "docs/data/releases.json has no row for $VERSION"
+          gh api "repos/$GITHUB_REPOSITORY/contents/docs/data/releases.json?ref=dev" -H 'Accept: application/vnd.github.raw' \
+            | grep -q "\"v$VERSION\"" || fail "docs/data/releases.json on dev has no row for v$VERSION"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           [ "${VERSION##*.}" != 0 ] && echo "patch=true" >> "$GITHUB_OUTPUT" || echo "patch=false" >> "$GITHUB_OUTPUT"
           echo "$tag from $BRANCH at ${sha:0:12}" | tee -a "$GITHUB_STEP_SUMMARY"
