@@ -141,7 +141,7 @@
       "options": [],
       "platforms": "An MT8377 tablet (rev 1.1.0); MT6513, MT6573, MT6575 and MT6577 untried",
       "kernel": "No core-table entry yet",
-      "microkernel": "Image in the same source, checked in the emulator only; not run on the hardware",
+      "microkernel": "Image in the same source, boots on the hardware and serves the commands that need no client memory; its transfer, TA and 3D paths are checked in the emulator only",
       "mesa": "None yet",
       "gating": "The driver doesn't bind it",
       "tests": "`ukernel/golden/sgx531.sha256`; `ukernel/test_sgx531.py`",

@@ -3,8 +3,8 @@
 ;
 ; Built from the fact sheet, docs/porting/cores/sgx531.md; each value carries its
 ; tag from there (K: the GPL kernel register headers, C: seen on an MT8377 tablet by its
-; own kernel driver, G: a guess). This image has not run on an SGX531: it is checked in the
-; emulator only. The SGX531 has the SGX545's clock registers and the SGX530's single
+; own kernel driver, G: a guess). This image boots on the tablet and serves
+; commands; its transfer, TA and 3D paths have run in the emulator only. The SGX531 has the SGX545's clock registers and the SGX530's single
 ; memory context, so this starts from the SGX545. What it does not override is the
 ; SGX545's value; the sheet's "Gaps" lists the ones nothing has confirmed.
         .include "../sgx545/core.usasm"         ; the SGX545 is the base; override what differs
