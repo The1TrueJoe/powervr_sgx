@@ -2563,6 +2563,11 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
             st &= ref_next(&s[j][k - 1], &s[j][k]);
             hd &= ref_same(&s[j][k - 1], &s[j][k]);
          }
+         /* A dot accumulates across its repeat, so it cannot be split
+          * into scalar instructions. Materialize a splat as a run just
+          * like any other swizzle when every operand must advance. */
+         if (c->core->rpt_steps_all)
+            hd = false;
          /* constants: a run of literals in SA */
          bool kk = c->opts->driver_consts && !st && !hd &&
                    !sgx_debug(c, SGX_DBG_NO_LIT32);
