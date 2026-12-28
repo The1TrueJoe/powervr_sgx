@@ -278,8 +278,12 @@ sgx_create_blend_state(struct pipe_context *pctx,
 static void
 sgx_bind_blend_state(struct pipe_context *pctx, void *hwcso)
 {
-   sgx_context(pctx)->blend = hwcso;
-   sgx_context(pctx)->fs_gen++;
+   struct sgx_context *ctx = sgx_context(pctx);
+
+   /* (a bind of the state already bound ends no memoized lookup) */
+   if (ctx->blend != hwcso)
+      ctx->fs_gen++;
+   ctx->blend = hwcso;
 }
 
 static void *
@@ -319,6 +323,12 @@ sgx_bind_dsa_state(struct pipe_context *pctx, void *hwcso)
 static void
 sgx_delete_state(struct pipe_context *pctx, void *hwcso)
 {
+   struct sgx_context *ctx = sgx_context(pctx);
+
+   /* (a state made at its address ends the lookups memoized before it: the
+    * binds above compare addresses) */
+   ctx->fs_gen++;
+   ctx->vs_gen++;
    FREE(hwcso);
 }
 
@@ -546,8 +556,11 @@ static void
 sgx_set_blend_color(struct pipe_context *pctx,
                     const struct pipe_blend_color *color)
 {
-   sgx_context(pctx)->blend_color = *color;
-   sgx_context(pctx)->fs_gen++;
+   struct sgx_context *ctx = sgx_context(pctx);
+
+   if (memcmp(&ctx->blend_color, color, sizeof(*color)))
+      ctx->fs_gen++;
+   ctx->blend_color = *color;
 }
 
 static void
@@ -608,12 +621,22 @@ sgx_bind_sampler_states(struct pipe_context *pctx, mesa_shader_stage shader,
 
    if (!s)
       return;
-   if (shader == MESA_SHADER_FRAGMENT)
-      ctx->fs_gen++;
-   else
-      ctx->vs_gen++;
-   for (unsigned i = 0; i < nr && start + i < PIPE_MAX_SAMPLERS; i++)
-      s[start + i] = hwcso ? hwcso[i] : NULL;
+   bool changed = false;
+
+   for (unsigned i = 0; i < nr && start + i < PIPE_MAX_SAMPLERS; i++) {
+      void *n = hwcso ? hwcso[i] : NULL;
+
+      changed |= s[start + i] != n;
+      s[start + i] = n;
+   }
+   /* (a bind of what is bound ends no memoized lookup: an SDL renderer
+    * rebinds its texture and sampler on every draw) */
+   if (changed) {
+      if (shader == MESA_SHADER_FRAGMENT)
+         ctx->fs_gen++;
+      else
+         ctx->vs_gen++;
+   }
 }
 
 static struct pipe_sampler_view *
@@ -655,16 +678,25 @@ sgx_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
 
    if (!v)
       return;
-   if (shader == MESA_SHADER_FRAGMENT)
-      ctx->fs_gen++;
-   else
-      ctx->vs_gen++;
+   bool changed = false;
+
    for (unsigned i = 0; i < nr + unbind_num_trailing_slots; i++) {
       unsigned s = start + i;
 
-      if (s < PIPE_MAX_SHADER_SAMPLER_VIEWS)
-         pipe_sampler_view_reference(
-            &v[s], rt8_view(pctx, i < nr && views ? views[i] : NULL));
+      if (s < PIPE_MAX_SHADER_SAMPLER_VIEWS) {
+         struct pipe_sampler_view *nv =
+            rt8_view(pctx, i < nr && views ? views[i] : NULL);
+
+         changed |= v[s] != nv;
+         pipe_sampler_view_reference(&v[s], nv);
+      }
+   }
+   /* (the same views again ends no memoized lookup, as for the samplers) */
+   if (changed) {
+      if (shader == MESA_SHADER_FRAGMENT)
+         ctx->fs_gen++;
+      else
+         ctx->vs_gen++;
    }
    /* one past the highest bound (what a draw looks through) */
    unsigned *n = shader == MESA_SHADER_FRAGMENT ? &ctx->n_views : &ctx->n_vs_views;
