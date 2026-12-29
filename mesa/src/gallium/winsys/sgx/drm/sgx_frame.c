@@ -335,6 +335,55 @@ ring_chunk(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t bytes)
    return 0;
 }
 
+/* A ring's chunks in all slots together: past this, a slot that needs a chunk
+ * waits for the oldest render that holds one and takes it over, rather than
+ * make another (a chunk new to the process costs ~5 ms a MB to map
+ * write-combined, again to free).  Only frames over ~5 MB meet it: two of
+ * those in flight keep the GPU busy, as each takes it tens of ms. */
+#define RING_SLOTS_CAP_BYTES 0x2000000u
+
+static int slot_wait(struct sgxws_ctx *c, unsigned i, unsigned ms);
+
+static void
+ring_slot_free(struct sgxws_ctx *c, struct sgxws_ring_slot *s)
+{
+   for (unsigned i = 0; i < s->n; i++)
+      sgxws_bo_free(c->dev, &s->bo[i]);
+   s->n = 0;
+   s->bytes = 0;
+}
+
+/* the current slot (empty) under the cap with a chunk of r->want: the oldest
+ * slots' chunks, once their renders are done, its own or freed */
+static void
+ring_slot_cap(struct sgxws_ctx *c, struct sgxws_ring *r)
+{
+   struct sgxws_ring_slot *s = &r->slot[c->slot];
+   uint32_t held = 0;
+
+   if (c->dev->no_ring_cap)
+      return;
+   for (unsigned i = 0; i < c->slots; i++)
+      held += r->slot[i].bytes;
+   /* oldest first: the slot after this one was kicked longest ago */
+   for (unsigned n = 1; n < c->slots && held + r->want > RING_SLOTS_CAP_BYTES; n++) {
+      unsigned j = (c->slot + n) % c->slots;
+      struct sgxws_ring_slot *o = &r->slot[j];
+
+      if (!o->n || slot_wait(c, j, 2000))
+         continue;
+      held -= o->bytes;
+      if (!s->n && o->n == 1 && o->bytes >= r->want) {
+         struct sgxws_ring_slot t = *s;
+
+         *s = *o;
+         *o = t;
+      } else {
+         ring_slot_free(c, o);
+      }
+   }
+}
+
 /* the slot's render is done: its chunks, as one */
 static int
 ring_slot_reset(struct sgxws_ctx *c, struct sgxws_ring *r)
@@ -349,10 +398,14 @@ ring_slot_reset(struct sgxws_ctx *c, struct sgxws_ring *r)
       r->used = 0x100;
       return 0;
    }
-   for (unsigned i = 0; i < s->n; i++)
-      sgxws_bo_free(c->dev, &s->bo[i]);
-   s->n = 0;
-   s->bytes = 0;
+   ring_slot_free(c, s);
+   ring_slot_cap(c, r);
+   if (s->n) {
+      r->bo = s->bo[0];
+      r->size = r->hi = s->bytes;
+      r->used = 0x100;
+      return 0;
+   }
    /* the other slots at the size a large frame grew to may leave the heap without room for this one
     * at it: a smaller one then, for the slots after it too, and a frame past it takes more chunks or
     * is split */
@@ -1133,6 +1186,7 @@ sgxws_dev_create(int fd, const struct sgxws_dev_options *opts)
    d->frame_gap_us = opts->frame_gap_us;
    d->state_always = opts->state_always;
    d->grow_rings = opts->grow_rings;
+   d->no_ring_cap = opts->no_ring_cap;
    /* six: the next frame records while this one renders when a frame is
     * up to four renders (a game's two or three, plus a recorder's blit and
     * pack: Minecraft with capture went from 13 to 17 fps against four).
