@@ -86,8 +86,8 @@ static_assert(SGX544_TA_SCENE_DPM_HIGH_OFF +
 #define SGX544_TA_EVENT_STATUS2_HANDOVER_DONE_SHIFT	1
 #define SGX544_TA_EVENT_STATUS2_HANDOVER_DONE_FLAG BIT(SGX544_TA_EVENT_STATUS2_HANDOVER_DONE_SHIFT)
 /* EVENT_STATUS: the TA finished */
-#define SGX544_TA_EVENT_STATUS_TA_FINISHED_SHIFT	13
-#define SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG BIT(SGX544_TA_EVENT_STATUS_TA_FINISHED_SHIFT)
+#define SGX544_TA_EVENT_STATUS_TA_FINISHED_SHIFT	SGX_CR_EVENT_STATUS_TA_FINISHED_SHIFT
+#define SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG	SGX_CR_EVENT_STATUS_TA_FINISHED
 /* EVENT_STATUS: b6 and b9, the state and control cleared (b8 is not part of it) */
 #define SGX544_TA_EVENT_STATUS_CLEARED_SHIFT	6
 #define SGX544_TA_EVENT_STATUS_CTL_CLEARED_SHIFT	9	/* the clear's second bit */
@@ -149,6 +149,79 @@ static_assert(SGX544_TA_SCENE_DPM_HIGH_OFF +
 	}											\
 	__ret;											\
 })
+
+/*
+ * A TA finish wait that sleeps on the TA finish's host interrupt
+ * (ta_irq_wait): it re-reads the registers at least this often, so a finish
+ * that raises no interrupt (a per-core scene's master bit late, an OOM bit)
+ * costs a tick, not the job.
+ */
+#define SGX544_TA_IRQ_SLICE_JIFFIES	1
+
+/*
+ * 0: a TA finish wait spins SGX544_TA_SPIN_US, then polls every
+ * SGX544_TA_FINISH_POLL_US. N: it spins N microseconds, then sleeps until the
+ * TA finish interrupt (pvrsgx_ta_irq_arm()). The poll costs the CPU the whole
+ * TA's run; the interrupt one wake-up.
+ */
+static unsigned int ta_irq_wait;
+module_param(ta_irq_wait, uint, 0644);
+MODULE_PARM_DESC(ta_irq_wait,
+		 "TA finish waits: 0 poll (default); N spin N us, then sleep until the TA finish interrupt");
+
+/* What a TA finish wait waits for, in the EVENT_STATUS it read (@st) and the cores' banks. */
+typedef bool (*ta_finish_done_fn)(struct pvrsgx_device *sdev, u32 st, const void *arg);
+
+/*
+ * The TA finish wait: ta_read_poll() of EVENT_STATUS until @done, or with
+ * ta_irq_wait its short spin and then the interrupt's sleep. @stp gets what
+ * was read, with TA_FINISHED set once the interrupt has cleared it.
+ * 0 or -ETIMEDOUT. Process context (pvrsgx_run_job()).
+ */
+static int ta_finish_wait(struct pvrsgx_device *sdev, ta_finish_done_fn done, const void *arg,
+			  u32 *stp, u64 timeout_us)
+{
+	unsigned int spin = READ_ONCE(ta_irq_wait);
+	u64 end;
+	u32 st;
+	int ret;
+
+	if (!spin)
+		ret = ta_read_poll(sgx_rd, st, done(sdev, st, arg), SGX544_TA_FINISH_POLL_US,
+				   timeout_us, false, sdev, SGX_CR_EVENT_STATUS);
+	else
+		ret = read_poll_timeout_atomic(sgx_rd, st, done(sdev, st, arg),
+					       SGX544_TA_SPIN_STEP_US, spin, false, sdev,
+					       SGX_CR_EVENT_STATUS);
+	if (spin && ret) {
+		end = ktime_get_ns() + timeout_us * NSEC_PER_USEC;
+		pvrsgx_ta_irq_arm(sdev, true);
+		for (;;) {
+			st = sgx_rd(sdev, SGX_CR_EVENT_STATUS);
+			if (READ_ONCE(sdev->ta_irq.hit))
+				st |= SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG;
+			if (done(sdev, st, arg)) {
+				ret = 0;
+				break;
+			}
+			if (ktime_get_ns() > end)
+				break;
+			wait_event_timeout(sdev->ta_irq.wq, READ_ONCE(sdev->ta_irq.hit),
+					   SGX544_TA_IRQ_SLICE_JIFFIES);
+		}
+		pvrsgx_ta_irq_arm(sdev, false);
+	}
+	*stp = st;
+	return ret;
+}
+
+/* ta_wait_mask()'s: every bit of the mask at @arg. */
+static bool ta_finish_mask_done(struct pvrsgx_device *sdev, u32 st, const void *arg)
+{
+	u32 mask = *(const u32 *)arg;
+
+	return (st & mask) == mask;
+}
 
 /* The waits' names, for the log when one never arrives. */
 #define SGX544_TA_WAIT_FREE_LIST	"free list load"
@@ -895,9 +968,8 @@ static u64 ta_finish_timeout_us(void)
  * Wait for every bit of @mask in @reg, then clear them through the register's
  * own host clear, and return what was read. Every caller runs in
  * pvrsgx_run_job(), the scheduler's run_job work: process context with no
- * spinlock held, so the poll sleeps between reads. The IRQ path only reports
- * the microkernel's SW_EVENT (pvrsgx_irq()), not the TA's finish bit, so
- * there is no interrupt to wait on.
+ * spinlock held, so the poll sleeps between reads. A TA finish wait may
+ * sleep on the TA finish's interrupt instead (ta_finish_wait()).
  */
 static u32 ta_wait_mask(struct pvrsgx_device *sdev, u32 reg, u32 mask, unsigned long poll_us,
 			u64 timeout_us)
@@ -905,8 +977,12 @@ static u32 ta_wait_mask(struct pvrsgx_device *sdev, u32 reg, u32 mask, unsigned 
 	u32 clr = reg == SGX_CR_EVENT_STATUS2 ? SGX_CR_EVENT_HOST_CLEAR2 : SGX_CR_EVENT_HOST_CLEAR;
 	u32 st;
 
-	ta_read_poll(sgx_rd, st, (st & mask) == mask, poll_us, timeout_us, false,
-		     sdev, reg);
+	if (reg == SGX_CR_EVENT_STATUS && mask == SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG &&
+	    poll_us == SGX544_TA_FINISH_POLL_US)
+		ta_finish_wait(sdev, ta_finish_mask_done, &mask, &st, timeout_us);
+	else
+		ta_read_poll(sgx_rd, st, (st & mask) == mask, poll_us, timeout_us, false,
+			     sdev, reg);
 	sgx_wr(sdev, clr, st & mask);
 	return st;
 }
@@ -2365,6 +2441,17 @@ static int scene_oom_wait(struct pvrsgx_device *sdev, const struct pvrsgx_ta_ctx
 }
 
 /*
+ * scene_kick_wait()'s: the master's TA_FINISHED or OOM bits (at @arg), or every
+ * core's TA_FINISHED.
+ */
+static bool scene_finish_done(struct pvrsgx_device *sdev, u32 st, const void *arg)
+{
+	u32 oom = *(const u32 *)arg;
+
+	return (st & (SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG | oom)) || scene_cores_finished(sdev);
+}
+
+/*
  * The TA's finish wait for a per-core scene. Like ta_wait_mask()'s callers it
  * runs in pvrsgx_run_job()'s process context, so the poll sleeps between reads.
  */
@@ -2376,11 +2463,7 @@ static int scene_kick_wait(struct pvrsgx_device *sdev, const struct pvrsgx_ta_ct
 	int err;
 
 again:
-	err = ta_read_poll(sgx_rd, st,
-			   (st & (SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG | oom)) ||
-			   scene_cores_finished(sdev),
-			   SGX544_TA_FINISH_POLL_US, ta_finish_timeout_us(), false,
-			   sdev, SGX_CR_EVENT_STATUS);
+	err = ta_finish_wait(sdev, scene_finish_done, &oom, &st, ta_finish_timeout_us());
 	if (!err && (st & oom) && !(st & SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG)) {
 		err = scene_oom_wait(sdev, ta, pd);
 		/* (too large: the finish wait alone from here, so that one time-out ends it) */
