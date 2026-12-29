@@ -66,8 +66,8 @@ replaces all of it with open code, written from scratch:
   our own assembler. No Imagination firmware is loaded.
 - **Packages that just work.** Signed Debian 13 packages in an apt repository, updated with
   `apt upgrade`, with Debian's own kernel and Mesa kept as a way back.
-- **One stack for every SGX core.** The SGX545 is supported. The SGX530, SGX535 and SGX544 are
-  being brought up in the same tree, by the same driver, as data, not as copies.
+- **One stack for every SGX core.** The SGX545 is supported. The SGX530, SGX531, SGX535 and
+  SGX544 are being brought up in the same tree, by the same driver, as data, not as copies.
 
 ## Quick start
 
@@ -244,6 +244,7 @@ how to start:
 | SGX530 | TI OMAP3, AM335x, AM3517 | Experimental | [#560](https://github.com/The1TrueJoe/powervr_sgx/issues/560) |
 | SGX544 | Allwinner A31 and A83T, TI OMAP5 and AM57xx | Experimental | [#561](https://github.com/The1TrueJoe/powervr_sgx/issues/561) |
 | SGX535 | Intel CE4100, Poulsbo (GMA 500) | Experimental | [#562](https://github.com/The1TrueJoe/powervr_sgx/issues/562) |
+| SGX531 | MediaTek MT8377, MT6573, MT6575, MT6577 | Bring-up | [notes](docs/porting/cores/sgx531.md) |
 
 No driver experience is needed to help. Running the test stick, trying a game, or testing a
 board nobody has tried is just as useful as code.
