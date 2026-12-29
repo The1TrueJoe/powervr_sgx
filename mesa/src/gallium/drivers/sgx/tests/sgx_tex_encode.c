@@ -229,7 +229,8 @@ main(void)
     * name and by the kernel's ID. Adjacent revisions are untested. */
    const struct sgx_core *c = sgx_core_lookup(0x01160000, 0x00010100);
 
-   if (!c || c != sgx_core_by_name("sgx531") || !c->host_tiled ||
+   if (!c || c != sgx_core_by_name("sgx531") ||
+       c->tier != SGX_TIER_BRINGUP || !c->host_tiled ||
        !c->pds_interleave_2dwords || c->ht_obj_ctl != 0x00030000 ||
        sgx_core_lookup(0x01160000, 0x00010100 + 1)) {
       fprintf(stderr, "SGX531 core selection failed\n");

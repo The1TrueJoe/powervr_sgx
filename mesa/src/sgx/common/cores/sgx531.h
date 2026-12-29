@@ -21,7 +21,7 @@ static const struct sgx_core sgx_core_sgx531 = {
    .rev_min = 0x00010100,
    .rev_max = 0x00010100,
    .usse = SGX_USSE1,
-   .tier = SGX_TIER_EXPERIMENTAL,
+   .tier = SGX_TIER_BRINGUP,
    .verified_on = NULL,
 
    .max_texture_size = 2048,
