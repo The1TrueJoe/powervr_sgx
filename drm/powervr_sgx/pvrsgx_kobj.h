@@ -79,6 +79,7 @@ struct pvrsgx_kobj *pvrsgx_kobj_create(struct pvrsgx_device *sdev, enum pvrsgx_k
 void pvrsgx_kobj_release(struct pvrsgx_device *sdev, struct pvrsgx_kobj *o);
 void pvrsgx_kobj_free_unused(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o);
 void pvrsgx_kobj_reap(struct pvrsgx_device *sdev, u64 renders_done, u64 transfers_done);
+bool pvrsgx_kobj_reap_pending(struct pvrsgx_device *sdev);
 
 /* Objects and pages waiting in the graveyard, and unmapped ones waiting for the invalidate. */
 struct pvrsgx_kobj_counts {
