@@ -154,20 +154,34 @@ static void pool_put_locked(vxdu_bo *bo)
 	memset(bo, 0, sizeof(*bo));
 }
 
+/* Unmap a BO and close its handle, without going through the cache. */
+static void bo_destroy(vxdu_bo *bo)
+{
+	double t0 = want_stats() ? now_ms() : 0;
+
+	if (bo->cpu)
+		munmap(bo->cpu, bo->size);
+	if (bo->handle && fd >= 0) {
+		struct drm_gem_close gc = { .handle = bo->handle };
+
+		ioctl(fd, DRM_IOCTL_GEM_CLOSE, &gc);
+	}
+	st.n_free++;
+	st.t_free += (unsigned long long)((now_ms() - t0) * 1000);
+	memset(bo, 0, sizeof(*bo));
+}
+
+/*
+ * Not vxdu_bo_free(): it would put idle BOs straight back into the cache, and
+ * after the next vxdu_open() their handles can name other BOs.
+ */
 void vxdk_pool_drain(void)
 {
-	vxdu_bo tmp[POOL_MAX];
-	int n, i;
-
 	pthread_mutex_lock(&pool.lock);
-	n = pool.n;
-	for (i = 0; i < n; i++)
-		tmp[i] = pool.slot[i];
-	pool.n = 0;
+	while (pool.n > 0)
+		bo_destroy(&pool.slot[--pool.n]);
 	pool.bytes = 0;
 	pthread_mutex_unlock(&pool.lock);
-	for (i = 0; i < n; i++)
-		vxdu_bo_free(&tmp[i]);
 }
 
 int vxdu_bo_alloc(vxdu_bo *bo, uint32_t size)
@@ -244,20 +258,7 @@ void vxdu_bo_free(vxdu_bo *bo)
 		}
 		pthread_mutex_unlock(&pool.lock);
 	}
-	{
-		double t0 = want_stats() ? now_ms() : 0;
-
-		if (bo->cpu)
-			munmap(bo->cpu, bo->size);
-		if (bo->handle && fd >= 0) {
-			struct drm_gem_close gc = { .handle = bo->handle };
-
-			ioctl(fd, DRM_IOCTL_GEM_CLOSE, &gc);
-		}
-		st.n_free++;
-		st.t_free += (unsigned long long)((now_ms() - t0) * 1000);
-	}
-	memset(bo, 0, sizeof(*bo));
+	bo_destroy(bo);
 }
 
 void vxdu_flush(const void *p, size_t n)
