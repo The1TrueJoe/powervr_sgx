@@ -97,6 +97,7 @@ struct sgxemu_ta_scene {
 
 /* sgx544_ta.c */
 void sgxemu_ta_kick(struct sgxemu *e, unsigned int core);
+void sgxemu_ta_region_clear(struct sgxemu *e, unsigned int core);
 bool sgxemu_ta_pending(const struct sgxemu *e);
 void sgxemu_ta_run(struct sgxemu *e);
 const struct sgxemu_ta_scene *sgxemu_ta_scene(const struct sgxemu *e);

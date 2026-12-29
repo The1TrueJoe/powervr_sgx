@@ -8,7 +8,7 @@
 
 ## Cores
 
-- **Touched:** <!-- SGX530 / SGX535 / SGX544 / SGX545 / shared code. The "core:" labels follow from the paths. -->
+- **Touched:** <!-- SGX530 / SGX531 / SGX535 / SGX544 / SGX545 / shared code. The "core:" labels follow from the paths. -->
 - **Tested:** <!-- each core, the board or machine, and what you ran (dEQP, piglit, a test program, a frame). "Not tested" is a fine answer; say why. -->
 
 ## Output and gates

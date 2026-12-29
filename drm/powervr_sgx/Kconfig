@@ -66,7 +66,23 @@ config DRM_POWERVR_SGX_OF
 	  from a program written to it (edm_task, edm_code). =0 identifies
 	  the core and refuses it.
 
+	  The SGX531 of the MediaTek MT8377 is in bring-up and left alone
+	  unless powervr_sgx.sgx531=1 and powervr_sgx.allow_unisolated=1
+	  ask for it.
+
 	  Say N unless this kernel is for such an SoC.
+
+config DRM_POWERVR_SGX_SGX535
+	bool "Intel CE4100 SGX535 (experimental)"
+	depends on DRM_POWERVR_SGX && PCI
+	help
+	  Bind to the SGX535 of the Intel CE4100 media processor, its own
+	  PCI function (8086:2e5b). The core is experimental: the driver
+	  leaves it alone, without enabling the function, unless the module
+	  is loaded with powervr_sgx.sgx535=1. The microkernel then runs
+	  transfers; see docs/CORES.md for what works.
+
+	  Say N unless this kernel is for a CE4100.
 
 config DRM_POWERVR_SGX_EMU
 	bool "Emulated SGX544 and SGX530 (QEMU sgxemu, tools/sgxemu)"

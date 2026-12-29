@@ -862,6 +862,7 @@ struct sgxws_ht_tex {
     * levels blended */
    bool mips, mip_linear;
    uint8_t wrap_s, wrap_t;
+   uint8_t lod_down; /* eighths of a level below the TPU's LOD (T0 b21-26) */
 };
 /* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */
 void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);
@@ -878,6 +879,8 @@ int sgxws_ht_tri_tex(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3]
 struct sgxws_ht_prog {
    uint32_t code;
    uint8_t psize, n_sets, n_iters;
+   /* its temporaries (r0 on), the color out's included */
+   uint8_t temps;
    /* the secondary attributes' first register: SGXWS_HT_SA_BASE, or
     * SGXWS_BLEND_CONST_SA for a constant-color blend (the color, then the
     * program's constants from SGXWS_HT_SA_BASE) */

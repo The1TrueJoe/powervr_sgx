@@ -63,9 +63,10 @@ void pvrsgx_power_init(struct pvrsgx_device *sdev)
 		 * so on these parts runtime PM stays forbidden, as the PCI core
 		 * left it: no idle stop, no microkernel stop, and power/control
 		 * reads "on" for userspace to see. pvrsgx_runtime_suspend()
-		 * still refuses if it is allowed by hand.
+		 * still refuses if it is allowed by hand. The SGX535 stays
+		 * awake too: its power-off and resume are untried.
 		 */
-		if (!island_always_on(sdev))
+		if (!island_always_on(sdev) && sdev->family->core != PVRSGX_CORE_SGX535)
 			pm_runtime_allow(dev);
 	} else {
 		pm_runtime_set_active(dev);
