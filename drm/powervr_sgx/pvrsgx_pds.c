@@ -103,16 +103,32 @@ MODULE_PARM_DESC(probe_edm_doutu, "Bring-up (SGX530, edm_init): EDM launch DOUTU
 /* A DOUTU word 1 of 2: microkernel tasks (docs/PDS.md, "DOUT word layouts"). */
 #define PDS_DOUTU_WORD1_TASK		2
 
+bool pvrsgx_pds_interleave(const struct pvrsgx_device *sdev)
+{
+	return sdev->family->features & PVRSGX_FEATURE_PDS_DATA_INTERLEAVE_2DWORDS;
+}
+
+/*
+ * The smallest data segment, in words, that holds a DOUTU's (DS0[0], DS0[1],
+ * DS1[0]), in whole 16-byte rows.
+ */
+unsigned int pvrsgx_pds_doutu_data(const struct pvrsgx_device *sdev)
+{
+	bool il = pvrsgx_pds_interleave(sdev);
+
+	return ALIGN(max(pvrsgx_pds_ds_word(PDS_D0(1), il),
+			 pvrsgx_pds_ds_word(PDS_D1(0), il)) + 1, 4);
+}
+
 /* Start the microkernel at offset e: DOUTU with word 1 = 2. */
 void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 {
 	struct pvrsgx_pds p = pvrsgx_pds_prog(sdev, b, 4);
 	u32 doutu = pvrsgx_doutu(sdev, pvrsgx_heaps(sdev)->kernel_code.base,
 				 sdev->fw.addr[PVRSGX_FW_UKERNEL] + e);
+	bool il = pvrsgx_pds_interleave(sdev);
 
 	if (b == PVRSGX_FW_PDS0 && pvrsgx_core_edm_launch(sdev->family)) {
-		bool il = sdev->family->features & PVRSGX_FEATURE_PDS_DATA_INTERLEAVE_2DWORDS;
-
 		/*
 		 * EDM launch (edm-path.md §2): the §9 bare-DOUTU event program — the
 		 * three fixed DOUTU words in the core's data interleave (code base 15 |
@@ -121,11 +137,8 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 		 * microkernel's stores commit under EDMPROTECT; it starts the
 		 * init/event entry at offset 0.
 		 */
-		p = pvrsgx_pds_prog(sdev, b, il ? 4 : 12);
-		/*
-		 * DS0[0] = code base 15 | bit 21, DS0[1], DS1[0] = DOUTU word 2.
-		 * DS1[0] lands at word 8, or at word 2 on a 2-dword core.
-		 */
+		p = pvrsgx_pds_prog(sdev, b, pvrsgx_pds_doutu_data(sdev));
+		/* DS1[0] lands at word 8, or at word 2 on a 2-dword core. */
 		p.w[pvrsgx_pds_ds_word(PDS_D0(0), il)] = PDS_EDM_LAUNCH_DOUTU0_VAL;
 		p.w[pvrsgx_pds_ds_word(PDS_D0(1), il)] = PDS_EDM_LAUNCH_DOUTU1_VAL;
 		p.w[pvrsgx_pds_ds_word(PDS_D1(0), il)] = PDS_EDM_LAUNCH_DOUTU2_VAL;
@@ -141,7 +154,7 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 		return;
 	}
 
-	if (sdev->family->features & PVRSGX_FEATURE_PDS_DATA_INTERLEAVE_2DWORDS) {
+	if (il) {
 		pvrsgx_pds_ds(&p, PDS_D0(0), doutu);
 		pvrsgx_pds_ds(&p, PDS_D0(1), PDS_DOUTU_WORD1_TASK);
 		pvrsgx_pds_movs(&p, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));

@@ -97,20 +97,20 @@ def event(u, man, regs, status=0, steps=200000):
     u.task(man["entries"]["event"] // 8, max_steps=steps)
 
 
-def test_static(man):
-    """no instruction of the image addresses a register the SGX530 lacks"""
+def test_static(man, core="sgx530", ta_reset=0x8):          # b3 (K)
+    """no instruction of the image addresses a register the core lacks"""
     import re
-    assert PROGRAM.core == "sgx530"
+    assert PROGRAM.core == core
     bad = []
     for text in PROGRAM.text():
         m = text and re.match(r"(?:\(!?p\d\)\s*)?(str|ldr)\s.*#(\d+)", text)
         if m and int(m.group(2)) * 4 in ABSENT:
             bad.append(f"{text} ({ABSENT[int(m.group(2)) * 4]})")
-    assert not bad, "the SGX530 image names SGX545-only registers: " + "; ".join(bad)
-    assert man["core"] == "sgx530" and man["features"] == 0x28  # SINGLE_CONTEXT | SGX530_ZLS
+    assert not bad, f"the {core} image names absent registers: " + "; ".join(bad)
+    assert man["core"] == core and man["features"] == 0x28  # SINGLE_CONTEXT | SGX530_ZLS
     assert set(man["patches"]) == {"ctlblk", "pdtable"}, man["patches"]
-    assert C.SOFT_RESET_TA == 0x8                              # b3 (K)
-    print(f"  static: no SGX545-only register in {man['instructions']} instructions, "
+    assert C.SOFT_RESET_TA == ta_reset
+    print(f"  static: no absent register in {man['instructions']} instructions, "
           f"{len(man['waits'])} bounded waits  OK")
 
 

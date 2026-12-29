@@ -112,6 +112,14 @@ probe SCHED_JOB_CLIENT_ID 'int drm_sched_job_init\([^;]*u64 drm_client_id\);' dr
 probe SCHED_START_ERRNO 'void drm_sched_start\(struct drm_gpu_scheduler \*sched, int errno\);' drm/gpu_scheduler.h
 probe SCHED_INIT_ARGS 'int drm_sched_init\(struct drm_gpu_scheduler \*sched, const struct drm_sched_init_args \*args\);' drm/gpu_scheduler.h
 probe SCHED_STAT_NO_HANG 'DRM_GPU_SCHED_STAT_NO_HANG' drm/gpu_scheduler.h
+# Declared before modules could call it, so the exports say. A tree not built
+# yet has no list; built in, the driver needs no export.
+if [ -f "$K/Module.symvers" ] && ! grep -qw device_is_bound "$K/Module.symvers"; then
+	echo ">> compat: no DEVICE_IS_BOUND"
+	need=1
+else
+	echo "#define PVRSGX_HAVE_DEVICE_IS_BOUND 1" >> "$P"
+fi
 # which old drm_sched_start(): 6.12's takes no flag
 if has 'void drm_sched_start\(struct drm_gpu_scheduler \*sched, bool full_recovery\);' drm/gpu_scheduler.h; then
 	echo "#define PVRSGX_HAVE_SCHED_START_RECOVERY 1" >> "$P"

@@ -420,13 +420,38 @@ out_power:
 	return err ?: -ENODEV;
 }
 
+/* The interrupt, the DMA limits and the device, for a probe to map registers into. */
+static struct pvrsgx_device *pvrsgx_of_alloc(struct platform_device *pdev,
+					     const struct pvrsgx_of_soc *soc)
+{
+	struct device *dev = &pdev->dev;
+	struct pvrsgx_device *sdev;
+	int err, irq;
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return ERR_PTR(irq);
+	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (err)
+		return ERR_PTR(err);
+	dma_set_max_seg_size(dev, UINT_MAX);
+
+	sdev = pvrsgx_alloc(dev);
+	if (IS_ERR(sdev))
+		return sdev;
+	sdev->family = pvrsgx_core_family_get(soc->core);
+	sdev->irq = irq;
+	platform_set_drvdata(pdev, sdev);
+	return sdev;
+}
+
 static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 			      const struct pvrsgx_of_soc *soc)
 {
 	struct device *dev = &pdev->dev;
 	struct pvrsgx_device *sdev;
 	struct resource *res, win;
-	int err, irq;
+	int err;
 
 	/* Clocks and resets on the GPU node itself (non-TI parts) aren't handled yet. */
 	if (of_property_present(dev->of_node, "clocks") ||
@@ -442,23 +467,11 @@ static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!res || resource_size(res) < PVRSGX_REGS_MIN)
 		return -ENODEV;
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
-
-	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
-	if (err)
-		return err;
-	dma_set_max_seg_size(dev, UINT_MAX);
-
-	sdev = pvrsgx_alloc(dev);
+	sdev = pvrsgx_of_alloc(pdev, soc);
 	if (IS_ERR(sdev))
 		return PTR_ERR(sdev);
-	sdev->family = pvrsgx_core_family_get(soc->core);
 	if (sdev->family)
 		probe_heaps(sdev);
-	sdev->irq = irq;
-	platform_set_drvdata(pdev, sdev);
 
 	/* Map only the registers: nothing past them is named (OMAP3 maps 32 MiB). */
 	win = DEFINE_RES_MEM_NAMED(res->start, PVRSGX_REGS_MIN,
@@ -489,7 +502,7 @@ static int pvrsgx_of_probe_mt8377(struct platform_device *pdev,
 	struct pvrsgx_device *sdev;
 	struct device_node *np;
 	struct resource *res;
-	int err, irq;
+	int err;
 
 	if (!dev->pm_domain)
 		return dev_err_probe(dev, -ENODEV, "no power domain; not touching the GPU\n");
@@ -510,20 +523,9 @@ static int pvrsgx_of_probe_mt8377(struct platform_device *pdev,
 	if (err)
 		return dev_err_probe(dev, err, "linking the local arbiter\n");
 
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
-	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
-	if (err)
-		return err;
-	dma_set_max_seg_size(dev, UINT_MAX);
-
-	sdev = pvrsgx_alloc(dev);
+	sdev = pvrsgx_of_alloc(pdev, soc);
 	if (IS_ERR(sdev))
 		return PTR_ERR(sdev);
-	sdev->family = pvrsgx_core_family_get(soc->core);
-	sdev->irq = irq;
-	platform_set_drvdata(pdev, sdev);
 	sdev->regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(sdev->regs))
 		return PTR_ERR(sdev->regs);
@@ -562,7 +564,6 @@ static int pvrsgx_of_probe_emu(struct platform_device *pdev,
 	struct resource *res;
 	void __iomem *regs;
 	u32 cores;
-	int err, irq;
 
 	regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(regs))
@@ -574,21 +575,10 @@ static int pvrsgx_of_probe_emu(struct platform_device *pdev,
 	if (!cores)
 		return dev_err_probe(dev, -ENODEV,
 				     "emulated SGX544 with no master: not handled yet\n");
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
-	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
-	if (err)
-		return err;
-	dma_set_max_seg_size(dev, UINT_MAX);
-
-	sdev = pvrsgx_alloc(dev);
+	sdev = pvrsgx_of_alloc(pdev, soc);
 	if (IS_ERR(sdev))
 		return PTR_ERR(sdev);
-	sdev->family = pvrsgx_core_family_get(soc->core);
-	sdev->irq = irq;
 	sdev->regs = regs;
-	platform_set_drvdata(pdev, sdev);
 	dev_info(dev, "emulated SGX%u\n", soc->core);
 	return pvrsgx_probe_common(sdev);
 }
