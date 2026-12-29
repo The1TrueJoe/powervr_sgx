@@ -1194,6 +1194,11 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
         view->target != PIPE_TEXTURE_CUBE) ||
        !sgx_resource_sampleable(res = sgx_resource(view->texture)))
       return false;
+   /* Depth writes land in the tile store. Bring the sampled copy up to
+    * date before taking its address, as for the native draw path. */
+   if (sgx_tex_depth(view->texture->format))
+      sgx_resource_zls_for_sampling(ctx, res);
+
    cube = view->target == PIPE_TEXTURE_CUBE;
    atlas = cube && sgx_tex_npot_cube(view->texture);
    if (atlas) {
