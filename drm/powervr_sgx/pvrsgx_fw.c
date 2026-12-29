@@ -234,8 +234,8 @@ module_param(probe_edm_info, uint, 0444);
 MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, edm_init): event PDS info word instead of 0x13d01 (default 0, off)");
 
 /*
- * Bring-up probe (SGX530, SGX544): extra init writes, reg,value pairs, after the
- * core's script.
+ * Bring-up probe (SGX530, SGX531, SGX544): extra init writes, reg,value pairs,
+ * after the core's script.
  */
 /* A reg,value pair is two words; the parameter takes 256 of them, 128 pairs. */
 #define PROBE_INIT_PAIR_WORDS		2
@@ -248,7 +248,7 @@ MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, edm_init): event PDS info wo
 static unsigned int probe_init[PROBE_INIT_REGS_WORDS];
 static int probe_init_n;
 module_param_array(probe_init, uint, &probe_init_n, 0444);
-MODULE_PARM_DESC(probe_init, "Bring-up (SGX530, SGX544): reg,value pairs (up to 128) written after the init script, at every start (default none)");
+MODULE_PARM_DESC(probe_init, "Bring-up (SGX530, SGX531, SGX544): reg,value pairs (up to 128) written after the init script, at every start (default none)");
 
 /*
  * The SGX544's cache units (docs/porting/cores/sgx544-a31.md, "Cache units";
@@ -303,7 +303,7 @@ MODULE_PARM_DESC(probe_init_late, "Bring-up: write probe_init when the first job
 static const bool probe_init_late;
 #endif
 
-/* The bring-up init writes: probe_init's pairs (SGX530, SGX544). */
+/* The bring-up init writes: probe_init's pairs (SGX530, SGX531, SGX544). */
 static void probe_init_write(struct pvrsgx_device *sdev, const char *when)
 {
 	u32 core = sdev->family->core;
@@ -312,9 +312,11 @@ static void probe_init_write(struct pvrsgx_device *sdev, const char *when)
 	if (core == PVRSGX_CORE_SGX544)
 		limit = PROBE_INIT_REG_MAX_SGX544;
 
-	for (int i = 0;
-	     (core == PVRSGX_CORE_SGX530 || core == PVRSGX_CORE_SGX544) &&
-	     i + PROBE_INIT_PAIR_WORDS <= probe_init_n; i += PROBE_INIT_PAIR_WORDS) {
+	if (core != PVRSGX_CORE_SGX530 && core != PVRSGX_CORE_SGX531 &&
+	    core != PVRSGX_CORE_SGX544)
+		return;
+
+	for (int i = 0; i + PROBE_INIT_PAIR_WORDS <= probe_init_n; i += PROBE_INIT_PAIR_WORDS) {
 		if (probe_init[i] >= limit || probe_init[i] & PROBE_INIT_REG_ALIGN_MASK)
 			continue;
 		drm_warn(&sdev->base, "probe: init 0x%04x = 0x%08x%s\n",
@@ -465,8 +467,7 @@ static_assert(MP_EMIT_PDS_OFF + 4 * MP_EMIT_PDS_WORDS <= PDS_BYTES);
 static void fw_build_mp(struct pvrsgx_device *sdev, u32 event, s64 worker)
 {
 	const struct pvrsgx_core_edm_task *et = sdev->family->edm_task;
-	unsigned int ndata = ALIGN(max(pvrsgx_pds_ds_word(PDS_D0(1), false),
-				       pvrsgx_pds_ds_word(PDS_D1(0), false)) + 1, 4);
+	unsigned int ndata = pvrsgx_pds_doutu_data(sdev);
 	struct pvrsgx_pds p = pvrsgx_pds_prog(sdev, PVRSGX_FW_PDS0, ndata);
 	struct pvrsgx_fw *f = &sdev->fw;
 	u32 *emit;
@@ -1083,14 +1084,14 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 		sgx_wr(sdev, cr->event_pds_data1, et->event_pds_data1);
 	}
 	sgx_wr(sdev, ev + cr->event_pds_base, event_pds_addr(sdev));
-	if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
+	if (pvrsgx_core_edm_launch(fam)) {
 		/* §9 event-control words for the EDM launch (edm-path.md §2). */
 		sgx_wr(sdev, cr->event_pds_data0,
 		       probe_530(sdev,
-				 probe_edm_data) ? probe_edm_data : SGX530_CR_EVENT_PDS_DATA0_INIT);
+				 probe_edm_data) ? probe_edm_data : fam->event_pds_data[0]);
 		sgx_wr(sdev, cr->event_pds_data1,
 		       probe_530(sdev,
-				 probe_edm_info) ? probe_edm_info : SGX530_CR_EVENT_PDS_DATA1_INIT);
+				 probe_edm_info) ? probe_edm_info : fam->event_pds_data[1]);
 	} else if (et) {
 		/* The SGX544's, in core 0's bank: the values the stage-4 task ran with. */
 		sgx_wr(sdev, ev + cr->event_pds_data0, et->event_pds_data0);
@@ -1163,7 +1164,7 @@ static void deinit_script(struct pvrsgx_device *sdev)
 static void reset_drained(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
-	const u32 m = SGX_CR_BIF_MEM_REQ_STAT_READS;
+	const u32 m = cr->bif_mem_req_stat_reads ?: SGX_CR_BIF_MEM_REQ_STAT_READS;
 	u32 reads = 0, left = 0;
 
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, cr->soft_reset_cores);
@@ -1179,6 +1180,44 @@ static void reset_drained(struct pvrsgx_device *sdev)
 		       reads, left);
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, cr->soft_reset_bif | cr->soft_reset_cores);
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
+}
+
+/* The data cache invalidate before a kick: a look every 1 us, for 1 ms at most. */
+#define KICK_DC_INVAL_POLL_US		1
+#define KICK_DC_INVAL_TIMEOUT_US	1000
+
+/*
+ * Before a kick, on a core that reads the kicker word through its data cache
+ * (PVRSGX_QUIRK_KICKER_DC_INVAL): invalidate it. What the kick announces may
+ * already be in the GPU's hands, so the caller kicks either way; a kick not
+ * taken is left to the job's timeout.
+ */
+void pvrsgx_fw_kick_inval(struct pvrsgx_device *sdev)
+{
+	u32 st;
+
+	if (!(sdev->family->quirks & PVRSGX_QUIRK_KICKER_DC_INVAL))
+		return;
+	sgx_wr(sdev, SGX535_CR_0804, SGX535_CR_0804_INIT | SGX535_CR_0804_DC_INVAL);
+	if (read_poll_timeout_atomic(sgx_rd, st, st & SGX535_CR_EVENT_STATUS_DC_INVAL_DONE,
+				     KICK_DC_INVAL_POLL_US, KICK_DC_INVAL_TIMEOUT_US, false,
+				     sdev, SGX_CR_EVENT_STATUS))
+		drm_err_ratelimited(&sdev->base, "kick: data cache invalidate not done\n");
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, SGX535_CR_EVENT_STATUS_DC_INVAL_DONE);
+}
+
+/*
+ * The clocks at start: the DPM's on, every other unit's gated automatically;
+ * or every unit's on (PVRSGX_QUIRK_CLOCKS_ON).
+ */
+static u32 clkgatectl_start(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+
+	if (sdev->family->quirks & PVRSGX_QUIRK_CLOCKS_ON)
+		return SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON);
+	return (SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO) & ~cr->clkgatectl_dpm) |
+	       field_prep(cr->clkgatectl_dpm, SGX_CLKG_ON);
 }
 
 /*
@@ -1246,17 +1285,17 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 	sdev->fw.cache_control |= PVRSGX_CC_INVAL_BIF_PD;
 	mutex_unlock(&sdev->ccb_lock);
 
-	/* Every unit's clock gated automatically, but the DPM's: it stays on. */
 	sgx_wr(sdev, SGX_CR_CLKGATECTL, probe_530(sdev, probe_clkgate) ? probe_clkgate :
-	       (SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO) & ~cr->clkgatectl_dpm) |
-	       field_prep(cr->clkgatectl_dpm, SGX_CLKG_ON));
+	       clkgatectl_start(sdev));
 	sgx_wr_opt(sdev, cr->clkgatectl2, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_AUTO));
 	sgx_wr(sdev, pvrsgx_event_bank(sdev) + cr->event_pds_enable, 0);
 	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
 
 	pvrsgx_reset(sdev, true);
 
-	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] = 0;
+	/* The count a reset leaves, or 1 where a kick with count 0 isn't taken. */
+	*(u32 *)sdev->fw.cpu[PVRSGX_FW_KICKER] =
+		sdev->family->quirks & PVRSGX_QUIRK_KICKER_INIT_ONE ? 1 : 0;
 	err = init_script_part2(sdev);
 	if (err)
 		return err;
@@ -1265,10 +1304,12 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 	/* The image and the host control block are in memory before the kick. */
 	wmb();
 	/* The init kick; a core with one kick register (BRN_22934) takes it there. */
-	if (cr->event_kick2)
+	if (cr->event_kick2) {
 		sgx_wr(sdev, pvrsgx_event_bank(sdev) + cr->event_kick2, cr->event_kick2_now);
-	else
+	} else {
+		pvrsgx_fw_kick_inval(sdev);
 		sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
+	}
 
 	if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
 		/*
@@ -1382,7 +1423,9 @@ void pvrsgx_fw_stop(struct pvrsgx_device *sdev)
 	u32 data[PVRSGX_KCMD_POWER_WORDS] = { 0, POWER_OFF };
 
 	if (sdev->fw_running) {
-		if (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family)) {
+		bool clocks_on = sdev->family->quirks & PVRSGX_QUIRK_CLOCKS_ON;
+
+		if (clocks_on || (pvrsgx_edm_init && pvrsgx_core_single_context(sdev->family))) {
 			/*
 			 * EDM bring-up stop. The DDK power-off (KCMD_POWER + the
 			 * POWER_STATUS poll) completes on the 530 — the microkernel is the
@@ -1393,7 +1436,15 @@ void pvrsgx_fw_stop(struct pvrsgx_device *sdev)
 			 * the clocks still up: drop power, drain the IRQ, run deinit_script,
 			 * then soft-reset. (A clean power-off that re-enables the clocks
 			 * before deinit_script can replace this once validated.)
+			 * A core with its clocks forced on stops the same way: its
+			 * power-off would gate them before deinit_script writes a
+			 * USE register.
 			 */
+			if (clocks_on) {
+				sgx_wr(sdev, SGX_CR_CLKGATECTL,
+				       SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_ON));
+				sgx_rd(sdev, SGX_CR_CLKGATECTL);
+			}
 			WRITE_ONCE(sdev->powered, false);
 			pvrsgx_irq_sync(sdev);
 			deinit_script(sdev);

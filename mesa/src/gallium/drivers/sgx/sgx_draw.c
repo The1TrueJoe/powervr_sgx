@@ -27,6 +27,7 @@
 #include "sgx_compiler.h"
 #include "sgx_context.h"
 #include "sgx_core.h"
+#include "sgx_fprint.h"
 #include "sgx_csb.h"
 #include "sgx_program.h"
 #include "sgx_resource.h"
@@ -155,10 +156,14 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
            uint32_t h, bool zs_cleared, unsigned samples, struct sgxws_target *t)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
-   uint32_t bytes =
-      align(sgxws_zls_pixels(w, h, screen->core->host_tiled) * 5 * samples, 4096);
+   /* the SGX544's planes are padded to its 32 x 32 tiles (the winsys's stencil address) */
+   uint32_t bytes = align(sgxws_zls_pixels(w, h, screen->core->host_tiled ||
+                                                    screen->core->usse == SGX_USSE2) *
+                             5 * samples,
+                          4096);
 
-   if (!zs && samples > 1) {
+   /* (the SGX544 stores depth only when there is a buffer to keep) */
+   if (!zs && samples > 1 && screen->core->usse != SGX_USSE2) {
       if (sgxws_bo_valid(&ctx->ms_zls) && ctx->ms_zls_bytes < bytes) {
          sgxws_flush(ctx->hw, 0);
          ctx->recording = NULL;
@@ -193,6 +198,7 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       zs->zls_bytes = bytes;
    }
    t->zls_va = zs->zls.va;
+   t->zls_flat = screen->core->usse == SGX_USSE2 && samples <= 1 ? &zs->zls_flat : NULL;
    /* The buffer holds the last render's samples (the depth's store doesn't
     * resolve, TEX.md section 7): a render at another count over the same size
     * rewrites it on the CPU first, so its load reads what was stored.  4 -> 1
@@ -242,8 +248,8 @@ ss_viewport(const struct sgx_context *ctx, struct pipe_viewport_state *vp)
  * surface's and the resource's: EXT_multisampled_render_to_texture asks a
  * 1-sample texture for a 4-sample render (the surface) and the PBE resolves
  * each tile into the texture, while a 4x renderbuffer's resource holds 4 */
-static unsigned
-frame_samples(const struct sgx_context *ctx)
+unsigned
+sgx_frame_samples(const struct sgx_context *ctx)
 {
    const struct pipe_surface *cbuf = sgx_cbuf(ctx);
    const struct pipe_resource *res = cbuf->texture;
@@ -254,6 +260,20 @@ frame_samples(const struct sgx_context *ctx)
    if (!res && ctx->framebuffer.zsbuf.texture)
       res = ctx->dummy_cb;
    return MAX3(res ? res->nr_samples : 1, cbuf->nr_samples, 1);
+}
+
+/* the buffer the next frame renders into, made now if it was left out (sgx_tex544_rows_need): the
+ * color buffer's, or with a depth buffer alone the context's own one's (begin_frame). Without memory
+ * for it no frame begins, and the draw or clear is left out. Not with the screen's lock held. */
+void
+sgx_frame_rows_need(struct sgx_context *ctx)
+{
+   struct pipe_resource *res = sgx_cbuf(ctx)->texture;
+
+   if (!res && ctx->framebuffer.zsbuf.texture)
+      res = ctx->dummy_cb;
+   if (res)
+      sgx_tex544_rows_need(sgx_screen(ctx->base.screen), sgx_resource(res));
 }
 
 /*
@@ -570,6 +590,8 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
               res->base.height0);
       return false;
    }
+   /* depth only: the color buffer is the context's own (set_framebuffer_state), never read */
+   t.no_color = !cbuf->texture;
    /* A volume's layer: the PBE writes the volume's 2D stand-in, holding the
     * layer set_framebuffer_state attached (sgx_resource_vol_prepare), and
     * the frame is the stand-in's */
@@ -610,7 +632,13 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
     * stored, so the color buffer holds the resolved pixels.  The surface's
     * samples, not only the resource's: EXT_multisampled_render_to_texture
     * renders 4x into the surface of a 1-sample texture (frame_samples) */
-   t.samples = frame_samples(ctx);
+   t.samples = sgx_frame_samples(ctx);
+   /* a window buffer's EGL_KHR_partial_update damage: the render changes those tiles alone */
+   if (res->partial && res->damage && target_res == res && !level && !layer &&
+       t.samples <= 1 && !ctx->rt_plane) {
+      t.partial = true;
+      t.damage = *res->damage;
+   }
    /* held clears (lazy_hold): another target's of this depth/stencil buffer
     * is done first; this target's starts the render, which then loads
     * neither the color nor a depth/stencil buffer it clears */
@@ -651,6 +679,11 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    zs = ctx->framebuffer.zsbuf.texture
            ? sgx_resource(ctx->framebuffer.zsbuf.texture)
            : NULL;
+   if (zs) {
+      zs->targeted = true;
+      zs->content_fprint = SGX_FPRINT_TEX_GPU_WRITTEN;
+      zs->cube0_fprint = SGX_FPRINT_TEX_GPU_WRITTEN;
+   }
    bool clears_only = sgx_recording(ctx) && ctx->frame_clears &&
                       sgxws_frame_objects(ctx->hw) == ctx->frame_clears;
    bool keep = false;
@@ -706,10 +739,10 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
     * waits (sgx_resource_destroy).  After sgxws_begin, which may have
     * flushed another target's frame: the next kick is this render's. */
    if (zs && sgxws_bo_valid(&zs->zls) && t.zls_va == zs->zls.va) {
-      zs->use_seq = sgxws_next_seq(ctx->hw);
+      zs->use_seq = zs->zls_seq = sgxws_next_seq(ctx->hw);
       zs->zls_stored = true;
-      zs->zls_newest = true;
       zs->zls_sampled = false;
+      zs->zls_newest = true;
    }
    /* a write to the texture waits for this render, as for one that samples it */
    if (target_res->texture)
@@ -1037,6 +1070,30 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
           util_format_description(ctx->framebuffer.zsbuf.format)) ||
        (clear_stencil && stencil_clear_mask == 0xff));
 
+   /* The SGX544: a color or depth clear after draws whose order matters ends the render, and
+    * the next keeps no stencil. With a stencil buffer the clear is a quad in the render instead
+    * (sgx544_clear_quad): a color of a plain 8-bit target with alpha, all of it, or none. */
+   enum pipe_format cf = sgx_cbuf(ctx)->texture ? sgx_cbuf(ctx)->format : PIPE_FORMAT_NONE;
+   bool plain_color = !wmask ||
+                       (wmask == SGX544_CLEAR_WMASK_ALL && tm == PIPE_MASK_RGBA &&
+                        cf != PIPE_FORMAT_NONE && util_format_has_alpha(cf) &&
+                        !util_format_is_srgb(cf) && !util_format_is_pure_integer(cf) &&
+                        !sgx_tex_raw32(cf));
+
+   if (screen->core->usse == SGX_USSE2 && have_depth && !scissor_state && plain_color &&
+       util_format_has_stencil(util_format_description(ctx->framebuffer.zsbuf.format))) {
+      simple_mtx_lock(&screen->lock);
+      bool ends = ctx->hw && sgxws_clear_ends_render(ctx->hw);
+      simple_mtx_unlock(&screen->lock);
+      if (ends) {
+         sgx544_clear_quad(ctx, (wmask ? PIPE_CLEAR_COLOR0 : 0) | (buffers & PIPE_CLEAR_DEPTH) |
+                                   (clear_stencil ? PIPE_CLEAR_STENCIL : 0),
+                           color, depth, stencil);
+         return;
+      }
+   }
+
+   sgx_frame_rows_need(ctx);
    simple_mtx_lock(&screen->lock);
    /* all of a target no render is being recorded into: held (lazy_hold) */
    bool zs_touched =
@@ -1115,6 +1172,9 @@ clear_one(struct pipe_context *pctx, unsigned buffers,
       }
    }
    simple_mtx_unlock(&screen->lock);
+   /* the SGX544's stencil clear: a quad (sgx544_clear_quad), after the background */
+   if (clear_stencil && screen->core->usse == SGX_USSE2)
+      sgx544_clear_quad(ctx, PIPE_CLEAR_STENCIL, color, 0.0, stencil);
 }
 
 /* The channels a target takes: R8 and RG8 are stored as RGBA8 with B = 0
@@ -1387,10 +1447,21 @@ sgx_draw_color_epilogue(const struct sgx_context *ctx, struct sgxws_blend *epi)
    return epi->blend || epi->wmask != 0xf;
 }
 
+unsigned
+sgx_draw_kept_channels(const struct sgx_context *ctx)
+{
+   unsigned target = word_mask(ctx, target_mask(ctx));
+   unsigned written = word_mask(ctx, color_mask(ctx) & target_mask(ctx));
+
+   return written ? target & ~written : 0;
+}
+
 void
 sgx_draw_build_state(struct sgx_context *ctx, struct sgxws_state *st)
 {
    build_state(ctx, st);
+   /* the pixels the draw may reach: a render walks only the tiles its draws' clips reach */
+   build_clip(ctx, &st->clip);
 }
 
 static const float *
@@ -2141,6 +2212,10 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
       if (so->gs_pass && k->k >= so->gs_ubase && k->k < SGX_K_COVERAGE)
          v = gcb && k->k - so->gs_ubase < gavail ? gcb[k->k - so->gs_ubase]
                                                  : 0.0f;
+      /* the shader's own uniforms (under the driver's constants) skip the
+       * driver's: a draw fills every one of them */
+      if (k->k < SGX_K_COVERAGE)
+         goto uniform;
 
       /* a texture's size (sgx_program.c lower_txs) */
       if (k->k >= SGX_K_TEXSIZE &&
@@ -2170,7 +2245,7 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
         /* the sample coverage's emulated mask, a float a bit of the 2x2 lattice
          * (sgx_program.c lower_coverage), and whether alpha is to coverage */
         if (k->k >= SGX_K_COVERAGE && k->k < SGX_K_COVERAGE + 4) {
-           unsigned n = sgx_ss(ctx) > 1 ? 4 : frame_samples(ctx),
+           unsigned n = sgx_ss(ctx) > 1 ? 4 : sgx_frame_samples(ctx),
                     all = (1u << n) - 1;
 
            v = (ctx->sample_mask & all) >> (k->k - SGX_K_COVERAGE) & 1 ? 1.0f
@@ -2208,6 +2283,7 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
            v = sc != 0.0f ? (((k->k - SGX_K_LINE) & 1 ? 0.5f : 0.0f) - tr) / sc
                           : 0.0f;
         }
+uniform:;
       /* a 32-bit word as it is: a uniform's bits (an integer's too), or one
        * of the native-integer block's integers; the driver's other
        * constants are the float v */
@@ -2227,6 +2303,8 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
            v = k->int_word == 2 ? (word ? 1.0f : 0.0f) : (float)(int32_t)word;
            raw = false;
         }
+        if (k->k < SGX_K_COVERAGE)
+           goto pack;
 
         /* uniform block n's address: the winsys's copy of it, written in
          * where the constant lives (sgxws_ubo); 0 until then */
@@ -2437,7 +2515,8 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
                  k->k == SGX_K_LAYER) {
          word = ctx->rt_layer;
          raw = true;
-      } else if (so->gs_pass && k->k >= SGX_K_GS && k->k < SGX_K_GS + 3) {
+      } else if ((so->gs_pass || so->gs_copy_ld) && k->k >= SGX_K_GS &&
+                 k->k < SGX_K_GS + 3) {
          word = ctx->gs_words[k->k - SGX_K_GS];
          raw = true;
       } else if (stage == MESA_SHADER_VERTEX && k->k >= SGX_K_XFB &&
@@ -2446,6 +2525,7 @@ fill_consts(struct sgx_context *ctx, mesa_shader_stage stage,
          word = ctx->xfb_base[k->k - SGX_K_XFB] - 4;
          raw = true;
       }
+pack:;
       uint32_t bits,
          *at[2] = {k->slot != 0xffff ? &block[base + k->slot] : NULL,
                    k->mem && mem ? &mem[k->mem] : NULL};
@@ -3177,6 +3257,9 @@ sgx_draw_fini(struct sgx_context *ctx)
       sgxws_bo_free(screen->dev, &ctx->gs_mem[i].bo);
    ctx->n_gs_mem = 0;
    simple_mtx_unlock(&screen->lock);
+   free(ctx->gs_gen);
+   ctx->gs_gen = NULL;
+   ctx->n_gs_gen = ctx->max_gs_gen = 0;
    if (!ctx->vcache)
       return;
    simple_mtx_lock(&screen->lock);
@@ -4119,6 +4202,99 @@ depth_unit(const struct sgx_context *ctx)
              : 1.0f / 1048576.0f;
 }
 
+/* a geometry pass piece's count read from its slots (done) */
+static void
+gs_gen_read(struct sgx_context *ctx, struct sgx_gs_gen *g)
+{
+   const uint32_t *m = ctx->gs_mem[g->k].bo.map + g->off;
+   uint64_t v = 0;
+
+   for (unsigned p = 0; p < g->n; p++)
+      v += (uint32_t)uif(m[(size_t)p * g->stride]);
+   g->value = v / g->vpp;
+   g->read = true;
+}
+
+/* chunk k's counts, before it is used again */
+static void
+gs_gen_fold(struct sgx_context *ctx, unsigned k)
+{
+   for (unsigned i = 0; i < ctx->n_gs_gen; i++)
+      if (!ctx->gs_gen[i].read && ctx->gs_gen[i].k == k)
+         gs_gen_read(ctx, &ctx->gs_gen[i]);
+}
+
+bool
+sgx_gs_gen_sum(struct sgx_context *ctx, uint64_t lo, uint64_t hi, bool wait,
+               bool flush, uint64_t *sum)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+   *sum = 0;
+   lo = MAX2(lo, ctx->gs_gen_base);
+   hi = MIN2(hi, ctx->gs_gen_base + ctx->n_gs_gen);
+   for (uint64_t s = lo; s < hi; s++) {
+      struct sgx_gs_gen *g = &ctx->gs_gen[s - ctx->gs_gen_base];
+
+      if (!g->read && !sgxws_seq_done(ctx->hw, g->seq)) {
+         if (!wait) {
+            if (flush && g->seq == sgxws_next_seq(ctx->hw))
+               sgx_flush_frame(ctx);
+            return false;
+         }
+         if (g->seq == sgxws_next_seq(ctx->hw))
+            sgx_flush_frame(ctx);
+         simple_mtx_lock(&screen->lock);
+         if (sgxws_wait_idle(ctx->hw, 2000))
+            fprintf(stderr, "sgx: a render did not finish\n");
+         simple_mtx_unlock(&screen->lock);
+      }
+      if (!g->read)
+         gs_gen_read(ctx, g);
+      *sum += g->value;
+   }
+   return true;
+}
+
+void
+sgx_gs_gen_trim(struct sgx_context *ctx, uint64_t lo)
+{
+   unsigned n = MIN2(lo > ctx->gs_gen_base ? lo - ctx->gs_gen_base : 0,
+                     (uint64_t)ctx->n_gs_gen);
+
+   memmove(ctx->gs_gen, ctx->gs_gen + n,
+           (ctx->n_gs_gen - n) * sizeof(*ctx->gs_gen));
+   ctx->n_gs_gen -= n;
+   ctx->gs_gen_base += n;
+}
+
+/* a piece's counts while a query counts them: np input primitives from map
+ * m, count_vec4 into each one's slots */
+static void
+gs_gen_add(struct sgx_context *ctx, const struct sgx_gs_variant *v, unsigned k,
+           const uint32_t *m, unsigned np, uint32_t seq)
+{
+   if (ctx->n_gs_gen == ctx->max_gs_gen) {
+      unsigned max = MAX2(16, ctx->max_gs_gen * 2);
+      struct sgx_gs_gen *g = realloc(ctx->gs_gen, max * sizeof(*g));
+
+      if (!g)
+         return;
+      ctx->gs_gen = g;
+      ctx->max_gs_gen = max;
+   }
+   ctx->gs_gen[ctx->n_gs_gen++] = (struct sgx_gs_gen){
+      .off = (m - ctx->gs_mem[k].bo.map) + v->info.count_vec4 * 4,
+      .n = np,
+      .stride = v->info.slots * v->info.n_out * 4,
+      .seq = seq,
+      .k = k,
+      .vpp = v->info.prim == MESA_PRIM_POINTS  ? 1
+             : v->info.prim == MESA_PRIM_LINES ? 2
+                                               : 3,
+   };
+}
+
 /* Geometry shaders (docs/GL3.md, "Geometry shaders on the GPU"): bytes of
  * device memory for a draw's records or slots, in ctx->gs_mem's chunks; the
  * chunk's index in *k.  False when every chunk is still in use */
@@ -4143,13 +4319,16 @@ gs_alloc(struct sgx_context *ctx, uint32_t bytes, uint32_t **map, uint32_t *va,
          else
             done = i;
       }
+      if (c)
+         gs_gen_fold(ctx, c - ctx->gs_mem);
       if (!c) {
          /* a new chunk, else a done one too small made again */
          if (ctx->n_gs_mem < ARRAY_SIZE(ctx->gs_mem))
             c = &ctx->gs_mem[ctx->n_gs_mem];
-         else if (done >= 0)
+         else if (done >= 0) {
+            gs_gen_fold(ctx, done);
             sgxws_bo_free(screen->dev, &(c = &ctx->gs_mem[done])->bo);
-         else
+         } else
             return false;
          uint32_t size = align(MAX2(bytes, 1u << 20), 0x10000);
 
@@ -4323,6 +4502,62 @@ static void sgx_draw_vbo_impl(struct pipe_context *pctx,
                               const struct pipe_draw_start_count_bias *draws,
                               unsigned num_draws);
 
+/* A piece's capture (transform feedback of the geometry shader's outputs):
+ * the pass waited for, its counts read, and the filled slots in GL's order
+ * drawn as an indexed list through the copy with the capture, capture only
+ * (xfb_draw gathers them from the slots on the CPU). The CPU waits: only a
+ * draw with a geometry shader and a capture. False: not captured */
+static bool
+gs_capture(struct sgx_context *ctx, const struct sgx_gs_variant *v,
+           unsigned drawid, const uint32_t *smap, uint32_t sva, unsigned np)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   const unsigned slots = v->info.slots, stride = slots * v->info.n_out * 4;
+   uint32_t *ix = malloc((size_t)np * slots * 4);
+   unsigned ni = 0;
+
+   if (!ix)
+      return false;
+   sgx_flush_frame(ctx);
+   simple_mtx_lock(&screen->lock);
+   if (sgxws_wait_idle(ctx->hw, 2000))
+      fprintf(stderr, "sgx: a render did not finish\n");
+   simple_mtx_unlock(&screen->lock);
+   for (unsigned p = 0; p < np; p++) {
+      unsigned c =
+         MIN2((uint32_t)uif(smap[(size_t)p * stride + v->info.count_vec4 * 4]),
+              slots);
+
+      for (unsigned s = 0; s < c; s++)
+         ix[ni++] = p * slots + s;
+   }
+   if (ni) {
+      struct pipe_draw_info xi = {
+         .mode = v->info.prim,
+         .index_size = 4,
+         .has_user_indices = true,
+         .index.user = ix,
+         .instance_count = 1,
+         .max_index = np * slots - 1,
+      };
+      struct pipe_draw_start_count_bias xd = {.start = 0, .count = ni};
+      struct sgx_pipe_shader *vs = ctx->vs;
+
+      ctx->vs = v->copy_xfb;
+      ctx->gs_copy = v;
+      ctx->gs_slots_va = sva;
+      ctx->gs_capture = smap;
+      ctx->xfb_pass = SGX_XFB_CAPTURE;
+      sgx_draw_vbo_impl(&ctx->base, &xi, drawid, NULL, &xd, 1);
+      ctx->xfb_pass = SGX_XFB_BOTH;
+      ctx->gs_capture = NULL;
+      ctx->gs_copy = NULL;
+      ctx->vs = vs;
+   }
+   free(ix);
+   return true;
+}
+
 /* A stage's sampled units made ready before the draw records anything (it
  * may wait): cube maps sampled without mipmapping from their level-0 copy,
  * the device tail past a view's last level, decoded sRGB copies.  Only the
@@ -4427,7 +4662,7 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return;
    if (!v->pass->vertex_id_slot || v->pass->n_attribs > PIPE_MAX_ATTRIBS)
       GS_SKIP("a geometry pass without its vertex id");
-   if (v->copy->spill_slot)
+   if (v->copy->spill_slot && !v->copy->gs_copy_ld)
       GS_SKIP("geometry shader outputs past the varying sets");
 
    /* the pass's units: the vertex shader's, then the geometry shader's from
@@ -4459,6 +4694,8 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
       GS_SKIP("a geometry pass variant without its vertex id");
 
    const unsigned verts = v->info.verts_in;
+   const bool capture =
+      ctx->num_so_targets && v->copy_xfb && v->copy_xfb->xfb_slot;
    const unsigned rec = (v->record_vec4s + v->vertex_id) * 4; /* dwords */
    const unsigned slot_bytes = v->info.slots * v->info.n_out * 16;
    const unsigned piece =
@@ -4483,7 +4720,10 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    for (unsigned n = 0; n < num_draws; n++) {
       const unsigned count = draws[n].count;
       const unsigned prims = gs_prims(info->mode, count);
+      const uint32_t base = ctx->gs_restart ? ctx->gs_prim_base : 0;
 
+      if (ctx->gs_restart)
+         ctx->gs_prim_base += prims;
       for (unsigned p0 = 0, np; p0 < prims; p0 += np) {
          uint32_t *rmap, *smap, rva, sva, vsc[SGX_MAX_CONSTS] = {0};
          unsigned rk, sk;
@@ -4543,7 +4783,7 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
                  pv->vertex_id_slot - 1);
          ctx->gs_words[0] = rva;
          ctx->gs_words[1] = sva;
-         ctx->gs_words[2] = p0;
+         ctx->gs_words[2] = base + p0;
          ctx->n_draw_ubos = 0;
          struct sgxws_const_mem vs_mem = {0};
 
@@ -4600,6 +4840,12 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
             return;
          }
 
+         /* a capture: the pass waited for, then the filled slots in order
+          * through the copy with the capture, nothing drawn (the copy
+          * below draws). Its draw counts the generated primitives */
+         bool captured =
+            capture && gs_capture(ctx, v, drawid_offset + n, smap, sva, np);
+
          /* the slots, drawn as a list by the copy program */
          struct pipe_draw_info ci = {
             .mode = v->info.prim,
@@ -4621,6 +4867,8 @@ gs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          simple_mtx_lock(&screen->lock);
          ctx->gs_mem[rk].seq = ctx->gs_mem[sk].seq = sgxws_next_seq(ctx->hw);
          simple_mtx_unlock(&screen->lock);
+         if (ctx->gen_queries && !captured)
+            gs_gen_add(ctx, v, sk, smap, np, ctx->gs_mem[sk].seq);
       }
    }
 }
@@ -4677,7 +4925,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
     /* GL_SAMPLE_COVERAGE or GL_SAMPLE_ALPHA_TO_COVERAGE on a 4x target: the
      * fragment program emulates the coverage (lower_coverage) */
     {
-       unsigned n = sgx_ss(ctx) > 1 ? 4 : frame_samples(ctx),
+       unsigned n = sgx_ss(ctx) > 1 ? 4 : sgx_frame_samples(ctx),
                 all = (1u << n) - 1;
 
        ctx->cov_need = n > 1 &&
@@ -4949,7 +5197,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    if (fs->kind == SGX_SHADER_COMPILED) {
       /* a 4x target: a discard's depth plane comes after the sample
        * positions word, one more register (sgxws_fs_feedback) */
-      bool ms4 = fs->discard_pa >= 0 && frame_samples(ctx) > 1;
+      bool ms4 = fs->discard_pa >= 0 && sgx_frame_samples(ctx) > 1;
 
       fsp = fs->prog;
       if (blend || ms4) {
@@ -5157,10 +5405,16 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
                         ? cvs->flat_copy[e] - 1
                         : e;
 
-      if (ctx->gs_copy)
-         f[e] = (struct fetch){.format = PIPE_FORMAT_R32G32B32A32_UINT,
-                               .offset = src * 16,
-                               .stride = ctx->gs_copy->info.n_out * 16};
+      if (ctx->gs_copy && compiled && cvs->xfb_slot == e + 1)
+         setup_xfb_slot(&f[e]);
+      else if (ctx->gs_copy && !ctx->vs->gs_copy_ld)
+         f[e] = (struct fetch){
+            .base = ctx->gs_capture
+                       ? (const uint8_t *)ctx->gs_capture + src * 16
+                       : NULL,
+            .format = PIPE_FORMAT_R32G32B32A32_UINT,
+            .offset = src * 16,
+            .stride = ctx->gs_copy->info.n_out * 16};
       else if (compiled && ctx->vs->vertex_id_slot == src + 1)
          setup_vertex_id(&f[e], ctx->vs->vertex_id_int);
       else if (compiled && cvs->xfb_slot == e + 1)
@@ -5172,13 +5426,15 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       else if (!setup_fetch(ctx, src, &f[e]))
          SKIP("a vertex input it can't fetch");
       if (compiled) {
-         /* (the primitive's number: no buffer, never zero-copy) */
+         /* (a capture's slots: copied as they are; the primitive's number: no
+          * buffer, never zero-copy) */
+         bool slot = ctx->gs_capture && !f[e].xfb_slot;
          bool zc = raw && !f[e].prim_id;
 
          f[e].dwords = 4;
          f[e].defaults = true;
-         f[e].raw = zc;
-         f[e].raw_bytes = zc ? raw_bytes[src] : 0;
+         f[e].raw = zc || slot;
+         f[e].raw_bytes = zc ? raw_bytes[src] : slot ? 16 : 0;
       } else {
          /* gl_Position = attribute 0: two components fetched -> (x, y, 0, 1);
           * more -> (x, y, z, 1) */
@@ -5296,7 +5552,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       /* only whole primitives: the VDM takes the count as it is */
       if (!u_trim_pipe_prim(info->mode, &count))
          continue;
-      if (ctx->gs_copy) {
+      if (ctx->gs_copy && !ctx->gs_capture && !ctx->vs->gs_copy_ld) {
          gs_copy_draw(ctx, &d, f, n_fetch, start, count);
          continue;
       }
@@ -5530,7 +5786,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          ctx->recording->use_seq = seq;
       if (ctx->recording_zs && ctx->recording_zs->zls_stored &&
           sgxws_bo_valid(&ctx->recording_zs->zls))
-         ctx->recording_zs->use_seq = seq;
+         ctx->recording_zs->use_seq = ctx->recording_zs->zls_seq = seq;
    }
 out:
    simple_mtx_unlock(&screen->lock);
@@ -5551,6 +5807,35 @@ out:
                 (const uint8_t *)so->bo.map + xfb_from[b],
                 xfb_to[b] - xfb_from[b]);
          sgx_buffer_written(ctx, res);
+      }
+   }
+}
+
+/* the depth textures the program reads, of those bound to its stage, ready to be sampled
+ * (sgx_resource_zls_for_sampling). Only those: st/mesa leaves the views of the program before bound
+ * under one that samples nothing, so a shadow map is still bound while the next one is drawn into it.
+ * Taking it for a texture the draw reads ended the render its clear had begun, copied the clear and
+ * loaded it back. The pixel program's are read where they were rendered if they can be
+ * (ctx->inplace_units, which the draw's program and texture words follow). */
+static void
+zls_for_used_views(struct sgx_context *ctx, struct sgx_pipe_shader *so,
+                   struct pipe_sampler_view *const *views, unsigned n_views)
+{
+   const uint32_t used = so ? sgx_fs_textures_used(so) : 0;
+   const bool fragment = views == ctx->views;
+
+   if (fragment)
+      ctx->inplace_units = ctx->inplace_flat = 0;
+   for (unsigned i = 0; i < n_views; i++) {
+      if ((i < PIPE_MAX_SAMPLERS && !(used >> i & 1)) || !views[i] || !views[i]->texture ||
+          views[i]->target == PIPE_BUFFER)
+         continue;
+      if (fragment && i < SGX_SPEC_TEX_UNITS && sgx_depth_unit_inplace(ctx, so, i)) {
+         ctx->inplace_units |= BITFIELD_BIT(i);
+         ctx->stats.zinplace++;
+         ctx->stats.zinplace_flat += ctx->inplace_flat >> i & 1;
+      } else {
+         sgx_resource_zls_for_sampling(ctx, sgx_resource(views[i]->texture));
       }
    }
 }
@@ -5620,11 +5905,22 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    }
    /* Primitive restart, split on the CPU: no restart index is known in the
     * VDM draw words (docs/GL3.md), and the indices are read here anyway.
-    * The split comes back here as several draws without restart. */
+    * The split comes back here as several draws without restart; the
+    * SGX544's draw too, which reads every index as a vertex's */
    if (info->primitive_restart && info->index_size && !indirect) {
-      for (unsigned n = 0; n < num_draws; n++)
+      for (unsigned n = 0; n < num_draws; n++) {
+         ctx->gs_restart = ctx->gs != NULL;
+         ctx->gs_prim_base = 0;
          util_draw_vbo_without_prim_restart(pctx, info, drawid_offset + n,
                                             NULL, &draws[n]);
+         ctx->gs_restart = false;
+      }
+      return;
+   }
+   if (sgx_screen(pctx->screen)->core->usse == SGX_USSE2) {
+      zls_for_used_views(ctx, ctx->fs, ctx->views, ctx->n_views);
+      zls_for_used_views(ctx, ctx->vs, ctx->vs_views, ctx->n_vs_views);
+      sgx_draw544_vbo(ctx, info, drawid_offset, indirect, draws, num_draws);
       return;
    }
    /* Instancing: one draw per instance.  No instance count is known in the
@@ -5670,7 +5966,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    ctx->base_instance = info->start_instance;
    /* PRIMITIVES_GENERATED counts the draws without a capture too
     * (sgx_xfb; xfb_draw counts its own) */
-   if (sgx_xfb() &&
+   if (sgx_xfb() && !ctx->gs &&
        !(ctx->num_so_targets && ctx->vs && ctx->vs->xfb_slot)) {
       for (unsigned n = 0; n < num_draws; n++)
          ctx->xfb_prims_generated +=
@@ -5748,6 +6044,34 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
       ctx->stats.verts += draws[n].count;
 }
 
+/* SGX_DEBUG=hosttime: the draw's and the clear's time, into the winsys's host phases */
+static void
+sgx_draw_vbo_host_timed(struct pipe_context *pctx, const struct pipe_draw_info *info,
+                        unsigned drawid_offset, const struct pipe_draw_indirect_info *indirect,
+                        const struct pipe_draw_start_count_bias *draws, unsigned num_draws)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+   uint64_t t = os_time_get_nano();
+
+   sgx_draw_vbo(pctx, info, drawid_offset, indirect, draws, num_draws);
+   if (ctx->hw)
+      sgxws_host_time_add(ctx->hw, SGXWS_HOST_PHASE_DRAW, os_time_get_nano() - t);
+}
+
+static void
+sgx_clear_host_timed(struct pipe_context *pctx, unsigned buffers, uint32_t color_clear_mask,
+                     uint8_t stencil_clear_mask, const struct pipe_scissor_state *scissor_state,
+                     const union pipe_color_union *color, double depth, unsigned stencil)
+{
+   struct sgx_context *ctx = sgx_context(pctx);
+   uint64_t t = os_time_get_nano();
+
+   sgx_clear(pctx, buffers, color_clear_mask, stencil_clear_mask, scissor_state, color, depth,
+             stencil);
+   if (ctx->hw)
+      sgxws_host_time_add(ctx->hw, SGXWS_HOST_PHASE_CLEAR, os_time_get_nano() - t);
+}
+
 void
 sgx_draw_init(struct sgx_context *ctx)
 {
@@ -5759,4 +6083,8 @@ sgx_draw_init(struct sgx_context *ctx)
    }
    ctx->base.draw_vbo = sgx_draw_vbo;
    ctx->base.clear = sgx_clear;
+   if (sgx_drv_debug2 & SGX_DEBUG2_HOST_TIME) {
+      ctx->base.draw_vbo = sgx_draw_vbo_host_timed;
+      ctx->base.clear = sgx_clear_host_timed;
+   }
 }

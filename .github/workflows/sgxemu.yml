@@ -1,0 +1,84 @@
+# tools/sgxemu, the emulated SGX544 and SGX545: the library and libfakegpu-emu built with
+# gcc and clang, at 64 and 32 bits, and their unit tests (tools/sgxemu/ci/run-ci.sh); the
+# USSE1 decoder's text against sgx-disasm's. The kernel driver and the microkernel run on
+# it in a QEMU guest in powervr-sgx.yml.
+name: sgxemu
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, main]
+    paths:
+      - tools/sgxemu/**
+      - drm/powervr_sgx/include/uapi/**
+      - mesa/src/sgx/isa/**
+      - ukernel/**
+      - .github/workflows/sgxemu.yml
+  pull_request:
+    paths:
+      - tools/sgxemu/**
+      - drm/powervr_sgx/include/uapi/**
+      - mesa/src/sgx/isa/**
+      - ukernel/**
+      - .github/workflows/sgxemu.yml
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libdrm-dev clang gcc-multilib
+      - name: gcc, the library, libfakegpu-emu and the unit tests
+        run: sh tools/sgxemu/ci/run-ci.sh
+      - name: clang, warnings as errors, and the unit tests
+        run: |
+          set -eux
+          CC=clang CFLAGS="-O2 -g -Werror" make -C tools/sgxemu O="$PWD/build-clang" -j"$(nproc)" \
+            all fakegpu test
+      - name: 32-bit, where the code cache has no native back end
+        run: |
+          set -eux
+          CFLAGS="-O2 -g -m32 -Werror" make -C tools/sgxemu O="$PWD/build-m32" -j"$(nproc)" test
+
+  # The USSE1 decoder (src/usse1.c) prints every word as sgx-disasm, built from sgx.xml,
+  # does: the clean-room test words and the SGX545's and SGX530's microkernels.
+  usse1-dis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-mako
+      - name: sgx-asm and sgx-disasm, from sgx.xml
+        run: |
+          set -eux
+          sh ukernel/sgx-asm.sh "$RUNNER_TEMP/sgx-asm"
+          echo "SGX_ASM=$RUNNER_TEMP/sgx-asm/sgx-asm" >> "$GITHUB_ENV"
+      - name: sgxemu-dis1 against sgx-disasm
+        run: |
+          set -eu
+          W=$RUNNER_TEMP/dis1
+          mkdir -p "$W"
+          for f in tools/usc/cleanroom-tests/*.enc.txt; do
+            sed -n 's/^[^#].*; *\([0-9a-f]\{8\}\) \([0-9a-f]\{8\}\) *$/\1 \2/p' "$f" > "$W/$(basename "$f" .enc.txt).hex"
+          done
+          for core in sgx545 sgx530; do
+            python3 ukernel/build.py $core "$W/$core.img" "$W/$core.json" > /dev/null
+            od -An -v -tx4 -w8 "$W/$core.img" | awk '{print $1, $2}' > "$W/uk-$core.hex"
+          done
+          rc=0
+          for h in "$W"/*.hex; do
+            echo "== $(basename "$h"): $(wc -l < "$h") words"
+            make -s -C tools/sgxemu O="$W/build" check-dis1 SGX_DISASM="$RUNNER_TEMP/sgx-asm/sgx-disasm" \
+              DIS1_HEX="$h" || rc=1
+          done
+          exit $rc

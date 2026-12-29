@@ -1,0 +1,159 @@
+# The SGX535 on tools/sgxemu's ce4100 profile, on demand: the powervr_sgx module and the
+# microkernel from the refs given, in a QEMU guest, running powervr_sgx_blit's transfers
+# with the model's task and page-fault trace. The console and the model's log are kept.
+name: sgxemu-sgx535
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: ref whose drm/powervr_sgx is built
+        default: core/sgx535/kernel
+      ukernel_ref:
+        description: ref whose ukernel/ builds the sgx535 microkernel
+        default: core/sgx535/ukernel
+      tool_ref:
+        description: ref whose drm/tests/powervr_sgx_blit.c and tools/tex are built
+        default: sgx535-bringup
+      runs:
+        description: blit argument lists, separated by ';'
+        default: '-c -n 300;-c -w 16 -n 300'
+      trace:
+        description: the device's trace flags (2 tasks, 8 page faults, 16 microkernel stores)
+        default: '10'
+  # a branch of this name runs it with the defaults (a dispatch needs the file on main)
+  push:
+    branches: [ci/sgxemu-sgx535]
+
+permissions:
+  contents: read
+
+env:
+  LINUX_VERSION: 7.3.3
+
+jobs:
+  blit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.kernel_ref || 'core/sgx535/kernel' }}
+          path: src-kernel
+          sparse-checkout: |
+            drm/powervr_sgx
+            docs/uapi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ukernel_ref || 'core/sgx535/ukernel' }}
+          path: src-ukernel
+          sparse-checkout: ukernel
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tool_ref || 'sgx535-bringup' }}
+          path: src-tool
+          sparse-checkout: |
+            drm/tests
+            drm/powervr_sgx/include
+            docs/uapi
+            tools/tex
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev cpio ccache musl-tools python3-mako \
+            busybox-static ninja-build libglib2.0-dev libpixman-1-dev python3-venv
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+      - name: Restore the kernel tarball
+        uses: actions/cache@v4
+        with:
+          path: linux-${{ env.LINUX_VERSION }}.tar.xz
+          key: linux-${{ env.LINUX_VERSION }}
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: sgxemu-guest-ccache-${{ env.LINUX_VERSION }}-${{ github.sha }}
+          restore-keys: sgxemu-guest-ccache-${{ env.LINUX_VERSION }}-
+      - name: Restore QEMU's release
+        uses: actions/cache@v4
+        with:
+          path: qemu-8.2.2.tar.xz
+          key: qemu-8.2.2
+      - name: The guest kernel
+        run: |
+          set -eux
+          export CCACHE_DIR=~/.cache/ccache
+          ccache -M 1G
+          [ -f linux-$LINUX_VERSION.tar.xz ] ||
+            curl -sfLO https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$LINUX_VERSION.tar.xz
+          tar xf linux-$LINUX_VERSION.tar.xz
+          sh tools/sgxemu/ci/guest-kernel.sh "$PWD/linux-$LINUX_VERSION" "$PWD/drm"
+          make -C linux-$LINUX_VERSION ARCH=x86_64 CC="ccache gcc" -j"$(nproc)" bzImage modules
+          make -C linux-$LINUX_VERSION ARCH=x86_64 headers_install INSTALL_HDR_PATH="$PWD/hdr"
+      # after the guest kernel, which takes this tree's driver (it only needs DRM built in)
+      - name: The driver and microkernel from the refs given
+        run: |
+          set -eux
+          rm -rf drm/powervr_sgx ukernel
+          cp -R src-kernel/drm/powervr_sgx drm/powervr_sgx
+          # the driver's generated command tables are symlinks into docs/uapi
+          rm -rf docs/uapi && cp -R src-kernel/docs/uapi docs/uapi
+          cp -R src-ukernel/ukernel ukernel
+          echo "kernel $(git -C src-kernel rev-parse HEAD) ukernel $(git -C src-ukernel rev-parse HEAD) tool $(git -C src-tool rev-parse HEAD)"
+      - name: QEMU, the module and the microkernel (guest-ci.sh)
+        run: |
+          set -eux
+          [ -f qemu-8.2.2.tar.xz ] || curl -sfLO https://download.qemu.org/qemu-8.2.2.tar.xz
+          sh ukernel/sgx-asm.sh "$RUNNER_TEMP/sgx-asm"
+          export SGX_ASM=$RUNNER_TEMP/sgx-asm/sgx-asm QEMU_TARBALL=$PWD/qemu-8.2.2.tar.xz
+          GUEST_BUILD_ONLY=1 PROFILE=ce4100 sh tools/sgxemu/ci/guest-ci.sh linux-$LINUX_VERSION - "$RUNNER_TEMP/g"
+          mkdir -p "$RUNNER_TEMP/g/qemu/pc-bios"
+          cp -L $RUNNER_TEMP/g/qemu/qemu-bundle/usr/local/share/qemu/*.bin \
+            $RUNNER_TEMP/g/qemu/qemu-bundle/usr/local/share/qemu/*.rom "$RUNNER_TEMP/g/qemu/pc-bios/"
+      - name: powervr_sgx_blit
+        run: |
+          set -eux
+          musl-gcc -static -O2 -fno-strict-aliasing -Wall -Wno-unused-function \
+            -I hdr/include -I hdr/include/drm -I src-tool/drm/powervr_sgx/include/uapi/drm -I src-tool/tools/tex \
+            -o "$RUNNER_TEMP/powervr_sgx_blit" src-tool/drm/tests/powervr_sgx_blit.c src-tool/tools/tex/sgxtex.c
+      - name: The blit runs in the guest
+        env:
+          RUNS: ${{ inputs.runs || '-c -n 300;-c -w 16 -n 300' }}
+          TRACE: ${{ inputs.trace || '10' }}
+        run: |
+          set +e -u
+          G=$RUNNER_TEMP/g OUT=$RUNNER_TEMP/out
+          mkdir -p "$OUT"
+          rc=0 n=0
+          IFS=';'
+          for args in $RUNS; do
+            unset IFS
+            n=$((n + 1))
+            echo "== run $n: powervr_sgx_blit $args"
+            sh tools/sgxemu/run-guest.sh --arch x86_64 --profile ce4100 --qemu "$G/qemu" \
+              --kernel linux-$LINUX_VERSION/arch/x86/boot/bzImage --modules "$G/modules" \
+              --firmware "$G/ukernel/sgx535.fw" --host-root --run "$RUNNER_TEMP/powervr_sgx_blit $args" \
+              --timeout 3000 --trace "$TRACE" --keep "$OUT/run$n" > "$OUT/run$n-console.log" 2>&1
+            r=$?
+            echo "run $n exit $r"
+            [ $r = 0 ] || rc=1
+            tail -n 60 "$OUT/run$n-console.log"
+            if [ -f "$OUT/run$n/qemu.log" ]; then
+              grep -E 'not modeled|stalled|fault|fail|half the tile' "$OUT/run$n/qemu.log" | head -n 200 > "$OUT/run$n-model-notes.txt" || :
+              xz -T0 "$OUT/run$n/qemu.log"
+              mv "$OUT/run$n/qemu.log.xz" "$OUT/run$n-model.log.xz"
+            fi
+            rm -rf "$OUT/run$n"
+            IFS=';'
+          done
+          exit $rc
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sgxemu-sgx535-blit
+          path: ${{ runner.temp }}/out
+          retention-days: 14

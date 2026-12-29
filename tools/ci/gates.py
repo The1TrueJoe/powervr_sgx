@@ -36,6 +36,12 @@ DIFFS = [(".github/workflows/driver-diff.yml", "driver-change", "diff-result"),
 DIFF_CORES = {"sgx545", "sgx530"}  # the cores both diffs run
 
 
+# Paths that always need the core gates, whatever driver-diff and shader-diff say: those two run the
+# pull request's own code, so a fork's change can make them report "no change".
+FLOOR = ("mesa/src/gallium/drivers/sgx/", "mesa/src/gallium/winsys/sgx/", "mesa/src/sgx/", "ukernel/",
+         "libpvr/", "libdrm/")
+
+
 LAB_LABEL = re.compile(r"(gate|bench|smoke): sgx\d{3}")
 
 
@@ -55,8 +61,12 @@ def needs(cfg, files, labels, diff_cores, globs):
     gates = cfg["gate"]
     kp = cores_touched.compile_globs(cfg["kernel_paths"])
     kn = cores_touched.compile_globs(cfg.get("kernel_paths_not", []))
+    ng = cores_touched.compile_globs(cfg.get("no_gate_paths", []))
+    ngn = cores_touched.compile_globs(cfg.get("no_gate_paths_not", []))
     regs = {c: cores_touched.compile_globs(globs.get(c, [])) for c in cores_touched.CORES}
     out = {}
+    no_gate = bool(files) and all(cores_touched.matches(f, ng) and not cores_touched.matches(f, ngn)
+                                  for f in files)
 
     def add(core, why):
         if core in gates and why not in out.setdefault(core, []):
@@ -69,11 +79,18 @@ def needs(cfg, files, labels, diff_cores, globs):
                 add(c, "kernel")
         if f.startswith("ukernel/golden/") and f.endswith(".sha256"):
             add(os.path.basename(f)[:-len(".sha256")], "microkernel golden")
+        if f.startswith(FLOOR) and not f.endswith(".md"):
+            for c in hit or gates:
+                add(c, "driver path")
         # a core the diffs don't run: its own Mesa files
         if f.startswith("mesa/"):
             for c in hit:
                 if c in gates and c not in DIFF_CORES:
                     add(c, "its Mesa files")
+    # the emulator, its workflows and docs alone: the kernel and driver checks above still
+    # apply, the diffs' results don't
+    if no_gate:
+        diff_cores = set()
     for c in diff_cores:
         add(c, "output changed")
     for c, g in gates.items():
@@ -130,9 +147,23 @@ class Repo:
             try:
                 with open(os.path.join(d, "result.json"), encoding="utf-8") as f:
                     got = json.load(f)
-                return {str(c).split("-")[0] for c in got.get("differ", [])}
-            except (OSError, ValueError, AttributeError):
+            except (OSError, ValueError):
                 return None
+            return parse_diff(got)
+
+
+def parse_diff(got):
+    """The cores a diff result says changed, or None (read as: every core) for anything but exactly
+    {"differ": ["sgx545-...", ...]}: the artifact is built from the pull request's code."""
+    if not isinstance(got, dict) or not isinstance(got.get("differ"), list):
+        return None
+    out = set()
+    for c in got["differ"]:
+        m = re.fullmatch(r"(sgx\d{3})(-[A-Za-z0-9_.-]*)?", c) if isinstance(c, str) else None
+        if not m:
+            return None
+        out.add(m.group(1))
+    return out
 
 
 def evaluate(repo, cfg, number, run_url):
@@ -243,31 +274,51 @@ def evaluate(repo, cfg, number, run_url):
 SELFTEST = [
     # files, labels, diff cores, the cores needed
     (["docs/CORES.md", "README.md"], set(), set(), set()),
-    (["mesa/src/sgx/compiler/usse1/x.c"], set(), set(), set()),
-    (["mesa/src/sgx/compiler/usse1/x.c"], set(), {"sgx530"}, {"sgx530"}),
-    (["mesa/src/sgx/compiler/usse1/x.c"], set(), {"sgx545"}, {"sgx545", "sgx535"}),
+    (["mesa/src/sgx/compiler/usse1/x.c"], set(), set(), {"sgx545", "sgx530", "sgx535"}),   # the floor
+    (["mesa/src/sgx/compiler/usse1/x.c"], set(), {"sgx530"}, {"sgx545", "sgx530", "sgx535"}),
+    (["mesa/src/gallium/winsys/sgx/x.c"], set(), set(), {"sgx545", "sgx530", "sgx535"}),
+    (["mesa/src/sgx/README.md"], set(), set(), set()),
     (["drm/powervr_sgx/pvrsgx_core.c"], set(), set(), {"sgx545", "sgx530", "sgx535"}),
     (["drm/powervr_sgx/pvrsgx_530.c"], set(), set(), {"sgx530"}),
     (["drm/powervr_sgx/tests/pvrsgx_mmu_test.c"], set(), set(), set()),
     (["drm/gma500/0001-x.patch"], set(), set(), {"sgx545"}),
-    (["ukernel/src/x.usasm", "ukernel/golden/sgx530.sha256"], set(), set(), {"sgx530"}),
-    (["ukernel/src/x.usasm"], set(), set(), set()),
+    (["ukernel/src/x.usasm", "ukernel/golden/sgx530.sha256"], set(), set(), {"sgx545", "sgx530", "sgx535"}),
+    (["ukernel/golden/sgx530.sha256"], set(), set(), {"sgx530"}),
+    (["ukernel/src/x.usasm"], set(), set(), {"sgx545", "sgx530", "sgx535"}),
     (["mesa/src/gallium/drivers/sgx/sgx_state535.c"], set(), set(), {"sgx535"}),
-    (["mesa/src/sgx/isa/sgx2.xml"], set(), set(), set()),
+    (["mesa/src/sgx/isa/sgx2.xml"], set(), set(), set()),                                   # sgx544 only: no gate
     ([".github/workflows/lint.yml"], {"gate: sgx545"}, set(), {"sgx545"}),
+    # the emulator, its workflows and docs: no gate even when the diffs say output changed
+    (["tools/sgxemu/src/core.c", ".github/workflows/sgxemu-deqp.yml", "docs/porting/x.md"],
+     set(), {"sgx545", "sgx530"}, set()),
+    (["tools/sgxemu/ci/guest-ci.sh"], {"gate: sgx545"}, set(), {"sgx545"}),
+    # ... but a kernel or driver file beside them still gates
+    (["tools/sgxemu/src/core.c", "drm/powervr_sgx/pvrsgx_drv.c"], set(), set(),
+     {"sgx545", "sgx530", "sgx535"}),
+    (["tools/sgxemu/src/core.c", "ukernel/src/x.usasm"], set(), set(), {"sgx545", "sgx530", "sgx535"}),
+    (["tools/sgxemu/src/core.c", "docs/uapi/powervr_sgx_drm.h"], set(), set(),
+     {"sgx545", "sgx530", "sgx535"}),
+    (["tools/sgxemu/src/core.c", ".github/workflows/lint.yml"], set(), {"sgx545"}, {"sgx545", "sgx535"}),
+    (["docs/uapi/cmd/pvrsgx_cmd_defs.c"], set(), {"sgx545"}, {"sgx545", "sgx535"}),        # uAPI isn't docs
 ]
 
 
 def selftest():
+    bad = 0
+    for got, want in [({"differ": ["sgx545-gles2", "sgx530"]}, {"sgx545", "sgx530"}), ({"differ": []}, set()),
+                      ({"differ": "none"}, None), ({"differ": [1]}, None), ({"differ": ["x; rm"]}, None),
+                      ([], None), ({}, None), ("no change", None), ({"differ": ["sgx545"], "x": 1}, {"sgx545"})]:
+        if parse_diff(got) != want:
+            print(f"gates: parse_diff({got!r}) gave {parse_diff(got)!r}, want {want!r}")
+            bad += 1
     cfg = load_config()
     globs = cores_touched.labeler_globs(os.path.join(REPO_DIR, ".github", "labeler.yml"))
-    bad = 0
     for files, labels, diff, want in SELFTEST:
         got = set(needs(cfg, files, labels, diff, globs))
         if got != want:
             print(f"gates: {files} {sorted(labels)} {sorted(diff)} gave {sorted(got)}, want {sorted(want)}")
             bad += 1
-    print(f"gates: selftest {len(SELFTEST) - bad}/{len(SELFTEST)}")
+    print(f"gates: selftest, {bad} wrong of {len(SELFTEST) + 9}")
     return 1 if bad else 0
 
 

@@ -1,0 +1,824 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+#
+# Round 4's tablet probes (C 2026-12-26 on the A31), our own EDM task words, laid out for
+# sgxemu-edm (AREA=0x00010000 PROBE=0x00030000), in the tablet's batch order (ldst creg ima
+# op5 | ix sa pds slc op5b | extra tim sus | b4 | b5). make test runs them and compares with
+# edm-round4.expect, the model's output. The tm-* and t4-* cases run the event timer at our
+# own period, 0x01100000; the tablet's runs of them used a 1 ms period, which changes only
+# the timer register's value and the time-bound counts below. Where the model's words differ
+# from the tablet's (docs/porting/cores/sgx544-a31.md, "Round 4"): im-b49 and its b52 forms (an
+# indexed operand the tablet read stale), sa-run1/2 and sa5-run1 words 0-1 (the tablet's
+# secondaries held older values; the writes were dropped on both), o5-st-taskslc (the model's
+# SLC wait is done at once), the timer register's value (word 0 in the tim, b4 and sus
+# cases), the timer and suspend counts (time), u-st-h9r3 and u-st-r3o1 (the third store's
+# base, r3, is the program's own page: a write fault on the tablet).
+# ld-moe0
+  +0x0000 0x00010400
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001000
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-plain0
+  +0x0000 0x00010400
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001001
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-st27r4
+  +0x0000 0x00010400
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x0000101c
+  +0x0010 0x0000101d
+  +0x0014 0x0000101e
+  +0x0018 0x0000101f
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-r2
+  +0x0000 0x00010400
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001001
+  +0x0010 0x00001002
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-moe2r3
+  +0x0000 0x00010400
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001002
+  +0x0010 0x00002002
+  +0x0014 0x00003002
+  +0x0018 0xdead0007
+  7 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010140: the eleventh memory operation of limited tasks since the reset
+# ld-h9moe1
+  +0x0000 0x00010404
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001000
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-h9moe2
+  +0x0000 0x00010408
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001000
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-h9moe3r2
+  +0x0000 0x0001040c
+  +0x0004 0x0001060c
+  +0x0008 0x00010700
+  +0x000c 0x00001000
+  +0x0010 0x00002000
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  8 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010148: the eleventh memory operation of limited tasks since the reset
+# ld-h9
+  +0x0000 0x00010404
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001000
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-h9r7
+  +0x0000 0x0001041c
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001000
+  +0x0010 0x00001001
+  +0x0014 0x00001002
+  +0x0018 0x00001003
+  +0x001c 0x00001004
+  +0x0020 0x00001005
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-h9r2
+  +0x0000 0x00010408
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001000
+  +0x0010 0x00001001
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-h9o5r2
+  +0x0000 0x00010408
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001005
+  +0x0010 0x00001006
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-h9twice
+  +0x0000 0x00010410
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001000
+  +0x0010 0x00001001
+  +0x0014 0x00001002
+  +0x0018 0x00001003
+  +0x001c 0xdead0008
+  8 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010158: the eleventh memory operation of limited tasks since the reset
+# ld-h8
+  +0x0000 0x00010404
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001001
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# ld-h8r2
+  +0x0000 0x00010408
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001001
+  +0x0010 0x00001002
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  9 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010150: the eleventh memory operation of limited tasks since the reset
+# st-r2
+  +0x0000 0x00030400
+  +0x0004 0x00030800
+  +0x0008 0x00010700
+  +0x000c 0xdead0004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0404 0x51000000
+  +0x0808 0x51000001
+  10 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010158: the eleventh memory operation of limited tasks since the reset
+# st-moer2
+  +0x0000 0x00030400
+  +0x0004 0x00030800
+  +0x0008 0x00010700
+  +0x000c 0xdead0004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0400 0x51000000
+  +0x0800 0x51000001
+  10 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010158: the eleventh memory operation of limited tasks since the reset
+# st-h9
+  +0x0000 0x00030404
+  +0x0004 0x00030800
+  +0x0008 0x00010700
+  +0x000c 0xdead0004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0400 0x51000000
+  10 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010160: the eleventh memory operation of limited tasks since the reset
+# st-h9r2
+  +0x0000 0x00030400
+  +0x0004 0x00030808
+  +0x0008 0x00010700
+  +0x000c 0xdead0004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0400 0x51000000
+  +0x0804 0x51000001
+  10 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010158: the eleventh memory operation of limited tasks since the reset
+# st-h9o6r2
+  +0x0000 0x00030400
+  +0x0004 0x00030808
+  +0x0008 0x00010700
+  +0x000c 0xdead0004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0418 0x51000000
+  +0x081c 0x51000001
+  10 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010158: the eleventh memory operation of limited tasks since the reset
+# st-h9moe1
+  +0x0000 0x00030404
+  +0x0004 0x00030800
+  +0x0008 0x00010700
+  +0x000c 0xdead0004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0400 0x51000000
+  10 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010160: the eleventh memory operation of limited tasks since the reset
+# cr-pred
+  +0x0000 0x22220020
+  +0x0004 0x22220020
+  +0x0008 0x22220020
+  +0x000c 0x22220020
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# cr-ldr
+  +0x0000 0x00010800
+  +0x0004 0x00010800
+  +0x0008 0xdead000a
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# im-plain
+  +0x0000 0xdead0008
+  +0x0004 0xdead0009
+  +0x0008 0x740d2080
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# im-b52
+  +0x0000 0xdead0008
+  +0x0004 0xdead0009
+  +0x0008 0xb0200000
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# im-b52-b49
+  +0x0000 0xdead0008
+  +0x0004 0xdead0009
+  +0x0008 0x00000000
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# im-b49
+  +0x0000 0xdead0008
+  +0x0004 0xdead0009
+  +0x0008 0x00000000
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# im-b52-add
+  +0x0000 0xdead0008
+  +0x0004 0xdead0009
+  +0x0008 0xc1311111
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# im-b52-b49-add
+  +0x0000 0xdead0008
+  +0x0004 0xdead0009
+  +0x0008 0x11111111
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# o5-run
+  +0x0000 0x08080808
+  +0x0004 0x09090909
+  +0x0008 0xdead000a
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# o5-after-st
+  +0x0000 0xdead0008
+  +0x0004 0xdead0009
+  +0x0008 0x00030000
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  +0x0020 0x00030000
+  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# o5-poke-plain
+  +0x0000 0xbeef0001
+  +0x0004 0x000000f9
+  +0x0008 0x00000000
+  +0x000c 0x00000000
+  +0x1000 0xbeef0001
+  5 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# o5-poke-op5
+  +0x0000 0xbeef0001
+  +0x0004 0x000000dd
+  +0x0008 0x00000000
+  +0x000c 0x00000000
+  +0x1000 0xbeef0001
+  5 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# ix-none
+  +0x0000 0x00000000
+  +0x0004 0x00000000
+  +0x0008 0x00003c05
+  +0x000c 0xdead0013
+  +0x0010 0xdead0014
+  +0x0014 0xdead0015
+  +0x0018 0xdead0016
+  +0x001c 0xdead0017
+  +0x0020 0xdead0018
+  +0x0024 0xdead0019
+  10 words differ; event tasks 1, emitted 2, stalled 0, faults 0
+# ix-idx1
+  +0x0000 0x00003c05
+  +0x0004 0x00003c06
+  +0x0008 0x00003c15
+  +0x000c 0x00003c16
+  +0x0010 0x00003c06
+  +0x0014 0x00003c16
+  +0x0018 0x00003c15
+  +0x001c 0x00003c05
+  +0x0020 0xdead0018
+  +0x0024 0xdead0019
+  10 words differ; event tasks 1, emitted 2, stalled 0, faults 0
+# ix-idx0
+  +0x0000 0x00003c06
+  +0x0004 0x00003c16
+  +0x0008 0x00003c03
+  +0x000c 0x00003c13
+  +0x0010 0x00003c09
+  +0x0014 0xdead0015
+  +0x0018 0xdead0016
+  +0x001c 0xdead0017
+  +0x0020 0xdead0018
+  +0x0024 0xdead0019
+  10 words differ; event tasks 1, emitted 2, stalled 0, faults 0
+# ix-dst
+  +0x0000 0x00007700
+  +0x0004 0xdead0011
+  +0x0008 0xdead0012
+  +0x000c 0xdead0013
+  +0x0010 0xdead0014
+  +0x0014 0xdead0015
+  +0x0018 0xdead0016
+  +0x001c 0xdead0017
+  +0x0020 0x00007700
+  +0x0024 0x00003c0b
+  10 words differ; event tasks 1, emitted 2, stalled 0, faults 0
+# ix-sawr
+  +0x0000 0x00007730
+  +0x0004 0x00007731
+  +0x0008 0xdead0012
+  +0x000c 0xdead0013
+  +0x0010 0xdead0014
+  +0x0014 0xdead0015
+  +0x0018 0xdead0016
+  +0x001c 0xdead0017
+  +0x0020 0xdead0018
+  +0x0024 0xdead0019
+  10 words differ; event tasks 1, emitted 2, stalled 0, faults 0
+# sa-run1
+  +0x0000 0x00003c0b
+  +0x0004 0x00003c0c
+  +0x0008 0x00003c0d
+  +0x000c 0x00003c29
+  +0x0010 0x00003c14
+  +0x0014 0x00003c0b
+  +0x0018 0x00003c0c
+  +0x001c 0x00003c0d
+  +0x0020 0x00003c29
+  +0x0040 0x00003c0b
+  +0x0044 0x00003c0c
+  +0x0048 0x00003c0d
+  +0x004c 0x00003c29
+  +0x0050 0x00003c14
+  +0x0054 0x00003c14
+  +0x0058 0x00003c15
+  16 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# sa-run2
+  +0x0000 0x00003c0b
+  +0x0004 0x00003c0c
+  +0x0008 0x00003c0d
+  +0x000c 0x00003c29
+  +0x0010 0x00003c14
+  +0x0014 0x00003c0b
+  +0x0018 0x00003c0c
+  +0x001c 0x00003c0d
+  +0x0020 0x00003c29
+  +0x0040 0x00003c0b
+  +0x0044 0x00003c0c
+  +0x0048 0x00003c0d
+  12 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010220: the eleventh memory operation of limited tasks since the reset
+# sa-run3
+  0 words differ; event tasks 0, emitted 0, stalled 0, faults 0
+# ps-f1-w1
+  +0x0040 0x600d0101
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# ps-f1-w0
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# ps-f2-w2
+  +0x0040 0x600d0101
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# ps-f2-w1
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# ps-f0-w0
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# ps-f1-ds0
+  +0x0040 0x600d0101
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# ps-ref
+  +0x0040 0x600d0101
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# ps-ref-n
+  +0x0040 0x600d0101
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# sl-rest
+  +0x01fc 0x7e7e0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# sl-cpu
+  +0x01fc 0x7e7e0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# sl-cpu-ack2
+  +0x01fc 0x7e7e0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# sl-cpu-ack4
+  +0x01fc 0x7e7e0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# sl-cpu34
+  +0x01fc 0x7e7e0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# sl-task-ack2
+  +0x0000 0x00000007
+  +0x0004 0x00000007
+  +0x0008 0x00000007
+  +0x000c 0x00000005
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# sl-task-ack4
+  +0x0000 0x00000005
+  +0x0004 0x00000007
+  +0x0008 0x00000007
+  +0x000c 0x00000003
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# o5-ld-wdf
+  +0x0000 0xdead0008
+  +0x0004 0x09090909
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  4 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# o5-st-wdf
+  +0x0000 0xdead0008
+  +0x0004 0x09090909
+  +0x0008 0xdead000a
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  +0x0020 0x00030000
+  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# o5-h0-st
+  +0x0000 0xdead0008
+  +0x0004 0x09090909
+  +0x0008 0xdead000a
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  +0x0020 0x00030000
+  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# o5-st-nowdf
+  +0x0000 0xdead0008
+  +0x0004 0x09090909
+  +0x0008 0xdead000a
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  +0x0020 0x00030000
+  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# o5-ldr
+  +0x0000 0xdead0008
+  +0x0004 0x09090909
+  +0x0008 0x00000000
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# sa5-run1
+  +0x0000 0x00003c0b
+  +0x0004 0x00003c0b
+  +0x0008 0x00003c0b
+  +0x000c 0x00003c14
+  +0x0010 0x22220022
+  +0x0014 0x20200020
+  6 words differ; event tasks 1, emitted 2, stalled 0, faults 0
+# sa5-run2
+  +0x0000 0x22220022
+  +0x0004 0x11110011
+  +0x0008 0x00003c0b
+  +0x000c 0x00003c14
+  +0x0010 0x22220022
+  +0x0014 0x20200020
+  6 words differ; event tasks 1, emitted 2, stalled 0, faults 0
+# pa-f1-w1
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pa-f1-w0
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pa-f2-w2
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pa-f2-w1
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pa-ref
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pa-tstnz-or0
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pa-tstz-orN
+  +0x0040 0x600d0101
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pa-tstz-ref
+  +0x0040 0x600d0101
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pa-tstnz-ref
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# o5-st-cpuslc
+  +0x0000 0xdead0008
+  +0x0004 0x09090909
+  +0x0008 0xdead000a
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  +0x0020 0x00030000
+  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# o5-st-taskslc
+  +0x0000 0xdead0008
+  +0x0004 0x09090909
+  +0x0008 0xdead000a
+  +0x000c 0xdead000b
+  +0x0010 0x4e4e0004
+  +0x0020 0x00030000
+  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# tm-ours-ours
+  +0x0000 0x0002ffff
+  +0x0008 0x00000003
+  2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
+# tm-nop
+  +0x0000 0x003bffff
+  +0x0008 0x00000001
+  2 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# tm-orend
+  +0x0000 0x0078ffff
+  +0x0008 0x00000003
+  2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
+# tm-limmend
+  +0x0000 0x00b3fffe
+  +0x0008 0x00000003
+  2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
+# tm-sus
+  +0x0000 0x0126fffe
+  +0x0008 0x0000b585
+  2 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
+# tm-rearm-timer
+  +0x0000 0x0129fffe
+  +0x0008 0x00000003
+  2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
+# tm-rearm-timer0
+  +0x0000 0x0180fffd
+  +0x0008 0x00000003
+  2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
+# tm-rearm-enable
+  +0x0000 0x01d7fffd
+  +0x0008 0x00000003
+  2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
+# tm-rearm-b1c
+  +0x0000 0x022efffc
+  +0x0008 0x00000003
+  2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
+# tm-rearm-b10
+  +0x0000 0x0285fffb
+  +0x0008 0x00000003
+  2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
+# t4-unl-cnt
+  +0x0000 0x0314fffb
+  +0x0008 0x0000003b
+  2 words differ; event tasks 59, emitted 0, stalled 0, faults 0
+# t4-lim-st1
+  +0x0000 0x031efffb
+  1 words differ; event tasks 11, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010018: the eleventh memory operation of limited tasks since the reset
+# t4-lim-st2
+  +0x0000 0x0354fffa
+  +0x0004 0x0354fffa
+  2 words differ; event tasks 6, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010018: the eleventh memory operation of limited tasks since the reset
+# t4-lim-st4
+  +0x0000 0x038dfffa
+  +0x0004 0x038dfffa
+  +0x0008 0x038cfffa
+  +0x000c 0x038cfffa
+  4 words differ; event tasks 3, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
+# t4-unl-st2
+  +0x0000 0x0400fff9
+  +0x0004 0x0400fff9
+  2 words differ; event tasks 59, emitted 0, stalled 0, faults 0
+# k4-lim6-a
+  +0x0000 0x0400fff9
+  +0x0004 0x0400fff9
+  +0x0008 0x0400fff9
+  +0x000c 0x0400fff9
+  +0x0010 0x0400fff9
+  +0x0014 0x0400fff9
+  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# k4-lim6-b
+  +0x0000 0x0400fff9
+  +0x0004 0x0400fff9
+  +0x0008 0x0400fff9
+  +0x000c 0x0400fff9
+  4 words differ; event tasks 1, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010038: the eleventh memory operation of limited tasks since the reset
+# k4-lim6-c
+  0 words differ; event tasks 0, emitted 0, stalled 0, faults 0
+# k4-sus-lim
+  +0x0000 0x0400fff9
+  +0x0008 0x0000c63a
+  2 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
+# k4-sus-unl
+  +0x0000 0x0400fff9
+  +0x0008 0x0000c63a
+  2 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
+# k4-fa-unl
+  +0x0000 0x0400fff9
+  +0x0008 0x00000001
+  2 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pb-and-f1-w1
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pb-and-f1-w0
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pb-and-f0-z
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# pb-and-f0-n
+  +0x0040 0x600d0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# k5-sus-reg
+  +0x0000 0x0400fff9
+  +0x0008 0x000058f6
+  +0x000c 0x000058f5
+  3 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
+# k5-sus-reg-unl
+  +0x0000 0x0400fff9
+  +0x0008 0x000058f6
+  +0x000c 0x000058f5
+  3 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
+# u-ld-h9r7
+  +0x0000 0x0001041c
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001000
+  +0x0010 0x00001001
+  +0x0014 0x00001002
+  +0x0018 0x00001003
+  +0x001c 0x00001004
+  +0x0020 0x00001005
+  +0x0024 0x00001006
+  +0x0028 0xdead000b
+  11 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# u-ld-h9moe0
+  +0x0000 0x00010400
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001000
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0024 0xdead000a
+  +0x0028 0xdead000b
+  11 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# u-ld-h8moe2
+  +0x0000 0x00010408
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001002
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0024 0xdead000a
+  +0x0028 0xdead000b
+  11 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# u-ld-h8moe2r2
+  +0x0000 0x00010408
+  +0x0004 0x00010608
+  +0x0008 0x00010700
+  +0x000c 0x00001002
+  +0x0010 0x00002002
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0024 0xdead000a
+  +0x0028 0xdead000b
+  11 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# u-ld-h8o3
+  +0x0000 0x00010404
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0024 0xdead000a
+  +0x0028 0xdead000b
+  11 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# u-ld-r3o1
+  +0x0000 0x00010400
+  +0x0004 0x00010600
+  +0x0008 0x00010700
+  +0x000c 0x00001002
+  +0x0010 0x00001003
+  +0x0014 0x00001004
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0024 0xdead000a
+  +0x0028 0xdead000b
+  11 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# u-st-h8r2
+  +0x0000 0x00030400
+  +0x0004 0x00030808
+  +0x0008 0x00010700
+  +0x000c 0xdead0004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0024 0xdead000a
+  +0x0028 0xdead000b
+  +0x0404 0x51000000
+  +0x0808 0x51000001
+  13 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# u-st-h8
+  +0x0000 0x00030404
+  +0x0004 0x00030800
+  +0x0008 0x00010700
+  +0x000c 0xdead0004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0024 0xdead000a
+  +0x0028 0xdead000b
+  +0x040c 0x51000000
+  12 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# u-st-h9r3
+  +0x0000 0x00030400
+  +0x0004 0x00030800
+  +0x0008 0x0001070c
+  +0x000c 0xdead0004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0024 0xdead000a
+  +0x0028 0xdead000b
+  +0x0400 0x51000000
+  +0x0804 0x51000001
+  13 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+# u-st-r3o1
+  +0x0000 0x00030400
+  +0x0004 0x00030800
+  +0x0008 0x00010700
+  +0x000c 0xdead0004
+  +0x0010 0xdead0005
+  +0x0014 0xdead0006
+  +0x0018 0xdead0007
+  +0x001c 0xdead0008
+  +0x0020 0xdead0009
+  +0x0024 0xdead000a
+  +0x0028 0xdead000b
+  +0x0408 0x51000000
+  +0x080c 0x51000001
+  13 words differ; event tasks 1, emitted 1, stalled 0, faults 0

@@ -266,20 +266,6 @@ static const char *edm_bank_name(unsigned int b)
 	return n[b];
 }
 
-static bool edm_interleave(const struct pvrsgx_device *sdev)
-{
-	return sdev->family->features & PVRSGX_FEATURE_PDS_DATA_INTERLEAVE_2DWORDS;
-}
-
-/* The smallest data segment, in whole 16-byte rows, that holds the DOUTU's words. */
-static u32 edm_pds_min_data(const struct pvrsgx_device *sdev)
-{
-	bool il = edm_interleave(sdev);
-
-	return ALIGN(max(pvrsgx_pds_ds_word(PDS_D0(1), il),
-			 pvrsgx_pds_ds_word(PDS_D1(0), il)) + 1, 4);
-}
-
 static void edm_defaults(const struct pvrsgx_device *sdev, struct edm_params *p)
 {
 	const struct pvrsgx_core_edm_task *d = sdev->family->edm_task;
@@ -292,7 +278,7 @@ static void edm_defaults(const struct pvrsgx_device *sdev, struct edm_params *p)
 		.cb15_auto = true,
 		.unit_bytes = d->doutu_offset_bytes,
 		.pds_off = EDM_DEFAULT_PDS_OFF,
-		.pds_data = edm_pds_min_data(sdev),
+		.pds_data = pvrsgx_pds_doutu_data(sdev),
 		.wait_ms = EDM_DEFAULT_WAIT_MS,
 		.fill = EDM_DEFAULT_FILL,
 		.prereset = EDM_PRERESET_AUTO,
@@ -333,7 +319,7 @@ static int edm_check(const struct pvrsgx_device *sdev, const struct edm_params *
 	if (ncode % 2 || ncode > EDM_MAX_WORDS)
 		return -EINVAL;
 	if (p->code_off % 8 || p->pds_off % 16 || p->pds_data % 4 ||
-	    p->pds_data < edm_pds_min_data(sdev) || p->pds_data > EDM_MAX_PDS_DATA)
+	    p->pds_data < pvrsgx_pds_doutu_data(sdev) || p->pds_data > EDM_MAX_PDS_DATA)
 		return -EINVAL;
 	if (code_end > EDM_AREA || pds_end > EDM_AREA)
 		return -EINVAL;
@@ -509,7 +495,7 @@ static int edm_mem(struct pvrsgx_edm_task *t)
 static void edm_image(struct pvrsgx_edm_task *t, const struct edm_layout *l)
 {
 	const struct edm_params *p = &t->p;
-	bool il = edm_interleave(t->sdev);
+	bool il = pvrsgx_pds_interleave(t->sdev);
 	struct pvrsgx_pds pds = { t->img + p->pds_off / 4, p->pds_data, 0 };
 
 	memset(t->img, 0, EDM_AREA);
@@ -698,7 +684,7 @@ static void edm_show_params(struct seq_file *m, const struct pvrsgx_device *sdev
 		   l->usse, p->code_off, l->page, ncode);
 	seq_printf(m, "event pds       0x%08x  pds_off 0x%x, %u data words (%s), EVENT_PDS_BASE 0x%08x\n",
 		   l->pds, p->pds_off, p->pds_data,
-		   edm_interleave(sdev) ? "2-dword interleave" : "8-word blocks",
+		   pvrsgx_pds_interleave(sdev) ? "2-dword interleave" : "8-word blocks",
 		   l->event_pds_base);
 	seq_printf(m, "doutu           0x%08x 0x%08x 0x%08x  (%s %s %s; core entry 0x%08x 0x%08x 0x%08x)\n",
 		   l->doutu[0], l->doutu[1], l->doutu[2], edm_src(p->doutu_auto[0]),

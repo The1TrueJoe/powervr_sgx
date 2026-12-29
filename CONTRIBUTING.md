@@ -79,6 +79,33 @@ When `driver-diff` or `shader-diff` fails because the change is meant to move ou
 for the `driver-change` or `shader-change` label in the pull request (or add it, if you
 can). `required-gates` re-runs the failed diff once the label is on.
 
+## Performance PRs
+
+A change that makes the driver faster and breaks nothing can merge without a review. The board lab does the
+measuring and the `lab/fast-lane` status says whether the pull request qualifies:
+
+- **What the lab runs.** The core's gate (`lab/<core>-gate`) against the same boot's base build: every
+  pass-to-fail is a regression. The perf run (`lab/<core>-perf`) alternates base and your build on one board in
+  one boot, several rounds each, and compares medians. A pull request that carries a `gate: <core>` label gets
+  the perf run without asking; `bench: <core>` asks for one on any other pull request.
+- **What counts as faster.** Each metric has a band: three times the board's own run-to-run noise, measured
+  from the lab's history of `dev`, and at least 1%. `faster` means at least one metric better beyond its band
+  and none worse. `neutral` means every metric within its band. `slower` means any metric worse beyond its
+  band. Frame times (`-ms`) are better when lower. The pull request gets one comment with the table.
+- **What merges by itself.** `faster` or `neutral`, a green gate, and green `pr-gate`, `lint` and
+  `required-gates`, from a maintainer or an author listed in
+  [`.github/trusted.yml`](.github/trusted.yml): auto-merge turns on, tied to the head commit, so a new push
+  runs the lab again. Anyone else gets the same checks and still needs a maintainer's approval.
+- **What never merges by itself.** A change to `.github/`, `tools/ci/`, `tools/lint/`, a uAPI header, a
+  microkernel golden or an expected-fail, flake or skip list: what decides what passes is not edited by a pull
+  request that merges unattended. A `slower` verdict also waits for a person: a correctness fix that costs
+  speed is fine, with a maintainer's approval and the reason in the pull request.
+- **Forks.** The lab runs a fork's code on the boards only after a maintainer's `lab: approve`, or at once for
+  an author in `trusted.yml`.
+- **After the merge.** The lab measures every `dev` commit. A nightly run that is slower than the one before
+  it beyond the bands is bisected over the commits between them; the culprit gets an issue with the numbers and
+  a draft revert pull request. A revert never merges by itself.
+
 ## Merging
 
 Pull requests merge themselves, as merge commits, once every required check passes
@@ -90,7 +117,9 @@ explain them). The `automerge` workflow turns GitHub's auto-merge on when:
   auto-merge is tied to it, and a later push needs a new approval. For a pull
   request from anyone else, or one whose branch is in a fork, this is the only way in; or
 - a maintainer opened it against `main` or a release branch and a maintainer
-  labeled it `automerge`.
+  labeled it `automerge`; or
+- it is a faster-or-neutral change from a maintainer or a trusted author into `dev` and the lab
+  posted `lab/fast-lane` for its latest commit (Performance PRs, above).
 
 `do-not-merge` and `design` keep auto-merge off. So does any change under `.github/`,
 `tools/ci/` or `tools/lint/`, and any pull request too large for GitHub to list all its
@@ -126,7 +155,7 @@ export SGX_DISASM=/tmp/sgx-asm/sgx-disasm
 | Hardware detector | `python3 tools/detect/test_detect.py` | Python 3 | Yes (`cores-data.yml`) |
 | CI core filter | `python3 tools/ci/cores_touched.py --selftest` | Python 3 | Yes (`cores-touched.yml`) |
 | Symbolic assembler | `python3 tools/isa/test_symbols.py` | Python 3 | No |
-| `sgxregs.sh` mock | `sh tools/ddk/test-sgxregs.sh` | POSIX `sh` | No |
+| `sgxregs.sh` mock | `sh tools/regs/test-sgxregs.sh` | POSIX `sh` | No |
 | `.usse` format spec | `python3 -I tools/ukernel/test_usse_info.py` | Python 3 | Yes (`usse-format.yml`) |
 | `.usse` packer | `python3 drm/tools/mkukfw.py --selftest` | Python 3 | Yes (`powervr-sgx.yml`, `usse-format.yml`) |
 | `.usse` image check | `python3 drm/tools/mkukfw.py --check FILE.usse` | Python 3, built `.usse` | Yes (`usse-format.yml`, `mesa-debian.yml`) |

@@ -35,8 +35,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: sgx-asm, from sgx.xml (ukernel/build.py assembles with it)
@@ -49,6 +49,25 @@ jobs:
         run: python3 ukernel/golden/check.py
       - name: Rebuild the SGX530 image and verify its hash
         run: python3 ukernel/golden/check.py sgx530
+      - name: Rebuild the SGX531 image and verify its hash
+        run: python3 ukernel/golden/check.py sgx531
+      - name: Rebuild the SGX535 image and verify its hash
+        run: python3 ukernel/golden/check.py sgx535
+      - name: The SGX535 firmware file, for its test board
+        if: always()
+        run: |
+          set -eux
+          mkdir -p fw
+          python3 ukernel/build.py sgx535 fw/uk535.bin fw/uk535.json
+          python3 drm/tools/mkukfw.py fw/uk535.bin -o fw/sgx535.usse \
+            --manifest fw/uk535.json --core-rev 0 --build-id "ukernel-$(git rev-parse --short HEAD)"
+          python3 drm/tools/mkukfw.py --check fw/sgx535.usse
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sgx535-ukernel
+          path: fw/sgx535.usse
+          retention-days: 14
       - name: Rebuild the SGX544 image and verify its hash
         run: python3 ukernel/golden/check.py sgx544
       - name: The SGX544 image's USSE2 checks (sgx2-disasm, the lowering, the event task)

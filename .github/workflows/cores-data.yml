@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Joseph Telaak
 #
-# docs/data/cores.json and what reads it: the tables generated into the docs are
-# current, and powervr-sgx-detect gives the right answer for each device family
-# (fake /sys trees), from a checkout and piped into python3 as curl does.
+# docs/data/cores.json and what reads it: the tables generated into README.md and
+# the docs are current, and powervr-sgx-detect gives the right answer for each device
+# family (fake /sys trees), from a checkout and piped into python3 as curl does.
 name: cores-data
 
 on:
@@ -12,6 +12,10 @@ on:
     branches: [dev, main]
     paths:
       - docs/data/**
+      - docs/INSTALL.md
+      - drm/dkms/dkms.conf
+      - tools/kernels/**
+      - README.md
       - docs/CORES.md
       - docs/CHIPS.md
       - tools/cores/**
@@ -20,6 +24,10 @@ on:
   pull_request:
     paths:
       - docs/data/**
+      - docs/INSTALL.md
+      - drm/dkms/dkms.conf
+      - tools/kernels/**
+      - README.md
       - docs/CORES.md
       - docs/CHIPS.md
       - tools/cores/**
@@ -34,9 +42,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: The generated tables are current
         run: python3 tools/cores/gen.py --check
+      - name: docs/INSTALL.md's kernel table and every kernel minimum follow docs/data/kernels.json
+        run: |
+          set -eux
+          python3 tools/kernels/gen.py --check
+          m=$(python3 -c 'import json; print(json.load(open("docs/data/kernels.json"))["minimum"])')
+          grep -qx "MIN_KERNEL = ($(echo "$m" | sed 's/\./, /'))" tools/detect/powervr-sgx-detect
+          grep -qx "BUILD_EXCLUSIVE_KERNEL_MIN=\"$m\"" drm/dkms/dkms.conf
       - name: gen.py refuses unknown arguments
         run: python3 tools/cores/test_gen_args.py
       - name: powervr-sgx-detect, per device family

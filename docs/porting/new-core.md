@@ -307,3 +307,21 @@ they change where some of it lives:
   compiler's README change then; the functions don't.
 
 This page is updated as each step lands.
+
+### The Series 5XT split, when a second USSE2 core arrives
+
+The SGX544 is the only USSE2 (Series 5XT) core so far, so its code is named for it:
+`sgx_draw544.c`, `sgx_tex544.c`, `sgx_frame544.c`, `sgx544_words.h` and
+`cores/sgx544.h`. Much of it belongs to the whole 5XT family (the SGX543, SGX544 and
+SGX554 and their multi-core versions), but with one core we can't tell which parts.
+
+**If you are bringing up a second USSE2 core, the split is part of your work:**
+
+1. Before adding the core, move what both cores share into family files named for the
+   family (`5xt` or `usse2`, for example `sgx_frame5xt.c`), and keep each chip's own
+   values in its `cores/<core>.h` and its fact sheet. Do the move as its own pull request
+   with no behavior change, so the SGX544's gates show it is a pure move.
+2. Then add the new core on top, as data wherever the two cores differ only in values.
+3. Don't copy an SGX544 file to make the new core's; a copy is what the split replaces.
+
+Until then, keep chip-only values in `cores/sgx544.h` rather than in the shared files.

@@ -588,7 +588,7 @@ struct pvrsgx_fw_transfer_cmd {
 	/* public: */
 	/**
 	 * @unk_194: The microkernel ORs it into DMS_CTRL's partition
-	 * fields (pvrsgx_transfer.c, XFER_UNK194_*): 0x7c00000 by default.
+	 * fields (&pvrsgx_core_family.xfer_dms_ctl).
 	 */
 	u32 unk_194;
 	/* private: */

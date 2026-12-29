@@ -1,5 +1,5 @@
 {
-  "about": "Every SGX core, chip and device family this project knows, in one place. docs/CORES.md's support matrix and docs/CHIPS.md's tables are generated from it (python3 tools/cores/gen.py), the site renders those pages, and powervr-sgx-detect reads it. Text fields are Markdown.",
+  "about": "Every SGX core, chip and device family this project knows, in one place. README.md's \"What works\" table, docs/CORES.md's support matrix and docs/CHIPS.md's tables are generated from it (python3 tools/cores/gen.py), the site renders those pages, and powervr-sgx-detect reads it. Text fields are Markdown.",
   "site": "https://telaak.dev/powervr_sgx",
   "tiers": {
     "supported": "Releases are about this core: tested on hardware before every release, and a regression blocks the release.",
@@ -21,7 +21,22 @@
       "microkernel": "Ships in the firmware package",
       "mesa": "OpenGL 3.1, OpenGL ES 3.0 ([GL3.md](GL3.md))",
       "gating": "None: binds by default (Cedarview with `DRM_POWERVR_SGX_GMA500`)",
-      "tests": "`ukernel/golden/sgx545.sha256`; `drm/powervr_sgx/tests/` (KUnit, `pvrsgx_equiv_545.txt`); `mesa/src/gallium/drivers/sgx/ci/` (dEQP and piglit expectations)"
+      "tests": "`ukernel/golden/sgx545.sha256`; `drm/powervr_sgx/tests/` (KUnit, `pvrsgx_equiv_545.txt`); `mesa/src/gallium/drivers/sgx/ci/` (dEQP and piglit expectations)",
+      "readme": [
+        {
+          "hardware": "Intel Cedarview: Atom N2100, N2600, N2800, D2500, D2550, D2560, D2700 (GMA 3600/3650)",
+          "note": "Debian 13 packages, {api}"
+        },
+        {
+          "hardware": "Intel Atom CE5300 series (CE5310 to CE5348)",
+          "note": "{api}"
+        },
+        {
+          "hardware": "Intel Clover Trail: Atom Z2760",
+          "state": "works",
+          "note": "tested on an HP ElitePad 900; manual setup ([notes](docs/porting/cores/clovertrail.md))"
+        }
+      ]
     },
     {
       "id": "sgx530",
@@ -42,7 +57,13 @@
       "microkernel": "Boots and runs jobs; image in the same source",
       "mesa": "OpenGL ES 2.0 subset through a host-tiled path (no TA yet); dEQP-GLES2 partly",
       "gating": "`DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1`",
-      "tests": "`ukernel/golden/sgx530.sha256`; `ukernel/test_sgx530.py`; `mesa/tests/sgx_hwt530.c`; `tools/isa/hwt_out/sgx530/`; the `powervr-sgx-omap3630` build"
+      "tests": "`ukernel/golden/sgx530.sha256`; `ukernel/test_sgx530.py`; `mesa/tests/sgx_hwt530.c`; `tools/isa/hwt_out/sgx530/`; the `powervr-sgx-omap3630` build",
+      "readme": [
+        {
+          "hardware": "TI OMAP3 (OMAP3430, OMAP3530, OMAP3630, DM3730), AM335x, AM3517",
+          "note": "off by default; OpenGL ES 2.0 in part, on an OMAP3630 board ([notes](docs/porting/cores/sgx530.md), [help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/560))"
+        }
+      ]
     },
     {
       "id": "sgx544",
@@ -52,29 +73,127 @@
       "firmware": ["powervr_sgx/sgx544.usse"],
       "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_OF"],
       "options": [],
-      "pending": "The SGX544 isn't in the driver on `dev` yet: its microkernel is, and its kernel part is still to land.",
+      "pending": "The SGX544's kernel part and OpenGL ES 2.0 driver are on `dev` behind `powervr_sgx.sgx544=1`; TA/3D overlap (#697), the OMAP4470 (#698) and its tooling (#705) are still to land.",
       "platforms": "Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried",
-      "kernel": "Not on `dev` yet",
+      "kernel": "Runs the A31's SGX544MP2 behind `powervr_sgx.sgx544=1` (#695); the OMAP4470's single core comes with #698",
       "microkernel": "Image in the same source, lowered to USSE2 (`ukernel/cores/sgx544`): the one-list TA/3D overlap build the board runs; the in-tree driver doesn't load it yet",
-      "mesa": "The compiler's USSE2 backend is in tree (#610), with the port's shared fixes (#529); the driver doesn't run on the core yet",
-      "gating": "To come: off unless a module option asks",
-      "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; the rest to come with the core"
+      "mesa": "OpenGL ES 2.0: the Gallium driver and winsys build the core's frames (`sgx_draw544.c`, `sgx_frame544*.c`) through the compiler's USSE2 backend (#610, #666); OpenGL ES 3.0 pieces behind `SGX_ES3=1`, not reported",
+      "gating": "`powervr_sgx.sgx544=1`, off by default",
+      "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; `meson test --suite sgx` (`sgx2_compiler`, `sgx_tex544`, `sgx_frame544`, `sgx_fprint`, `sgx_drawbench` on a fake device); `mesa/tests/sgx_tri544.c` and the other `*544.c` programs on the board",
+      "readme": [
+        {
+          "hardware": "Allwinner A31, A83T; TI OMAP4470, OMAP5, AM57xx; MediaTek MT6589, MT8125",
+          "note": "being ported, not in the packages yet ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/561))"
+        }
+      ]
     },
     {
       "id": "sgx535",
       "name": "SGX535",
-      "tier": "bring-up",
+      "tier": "experimental",
       "isa": "USSE1",
       "firmware": ["powervr_sgx/sgx535.usse"],
       "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_SGX535"],
+      "options": [
+        {
+          "name": "sgx535",
+          "value": "1",
+          "meaning": "The SGX535 is experimental: OpenGL ES 2.0 draws on a CE4100 (dEQP-GLES2 16,676 of 17,165). Use it for testing."
+        }
+      ],
+      "pending": "No release package is built with `DRM_POWERVR_SGX_SGX535` yet: the SGX535 needs a kernel or module built with it.",
+      "platforms": "A CE4100 box (rev 1.2.1); Intel Poulsbo (GMA 500) and Oak Trail (GMA 600) untried",
+      "kernel": "Runs the core with a directory per client: renders and host-tiled transfers on a CE4100; GPU faults recovered",
+      "microkernel": "Boots and runs renders and transfers on a CE4100",
+      "mesa": "OpenGL ES 2.0 through the SGX530's host-tiled path: dEQP-GLES2 16,676 of 17,165 on a CE4100",
+      "gating": "`DRM_POWERVR_SGX_SGX535`, then `powervr_sgx.sgx535=1`",
+      "tests": "`ukernel/golden/sgx535.sha256`; `drm/powervr_sgx/tests/` (KUnit, the core table); `mesa/tests/sgx_gles2_tri.c` and `sgx_gles2_fs.c` on the board; the x86 builds",
+      "readme": [
+        {
+          "hardware": "Intel CE4100 (Logitech Revue), CE3100, CE4200; Poulsbo (GMA 500), Oak Trail (GMA 600)",
+          "note": "off by default; OpenGL ES 2.0 on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562))"
+        }
+      ]
+    },
+    {
+      "id": "sgx540",
+      "name": "SGX540",
+      "tier": "wanted",
+      "isa": "USSE1",
+      "firmware": [],
+      "kconfig": [],
       "options": [],
-      "pending": "The SGX535 is identified on a topic branch only: no release drives it yet.",
-      "platforms": "A CE4100 box; Intel Poulsbo (GMA 500) untried",
-      "kernel": "Identification only, on a topic branch; lands on `dev` behind a module option",
-      "microkernel": "Core configuration being written",
+      "matrix": false,
+      "readme": [
+        {
+          "hardware": "TI OMAP4430, OMAP4460; Samsung Exynos 3110 (S5PV210); Ingenic JZ4780; Intel Atom Z2420, Z2460",
+          "note": "[have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware)"
+        }
+      ]
+    },
+    {
+      "id": "sgx531",
+      "name": "SGX531",
+      "tier": "bring-up",
+      "isa": "USSE1",
+      "firmware": ["powervr_sgx/sgx531.usse"],
+      "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_OF"],
+      "options": [
+        {
+          "name": "sgx531",
+          "value": "1",
+          "meaning": "Enable the SGX531 driver on tested hardware."
+        },
+        {
+          "name": "allow_unisolated",
+          "value": "1",
+          "meaning": "The SGX531 runs with one GPU memory context, so programs using the GPU aren't isolated from the firmware or from each other: one program can disturb another's rendering, or the GPU. Use it for testing, on a machine where you trust every program that draws."
+        }
+      ],
+      "platforms": "An MT8377 tablet (rev 1.1.0); MT6513, MT6573, MT6575 and MT6577 untried",
+      "kernel": "Powers, identifies and runs the core; one memory context, so clients aren't isolated",
+      "microkernel": "Boots and runs 3D transfers from the open image",
       "mesa": "None yet",
-      "gating": "A module option, off by default, before the driver touches the core; its PCI ID also behind a Kconfig option that defaults to `n`",
-      "tests": "To come with the core"
+      "gating": "`DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1` and `powervr_sgx.sgx531=1`",
+      "tests": "`ukernel/golden/sgx531.sha256`; `ukernel/test_sgx531.py`; `drm/tests/powervr_sgx_blit.c`",
+      "readme": [
+        {
+          "hardware": "MediaTek MT8377, MT6513, MT6573, MT6575, MT6577",
+          "note": "off by default; 3D transfers on an MT8377 tablet ([notes](docs/porting/cores/sgx531.md))"
+        }
+      ]
+    },
+    {
+      "id": "sgx543",
+      "name": "SGX543",
+      "tier": "wanted",
+      "isa": "USSE2",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false,
+      "readme": [
+        {
+          "hardware": "Apple A5, A5X, A6; Sony PlayStation Vita; Renesas R-Car H1",
+          "note": "[have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware)"
+        }
+      ]
+    },
+    {
+      "id": "sgx554",
+      "name": "SGX554",
+      "tier": "wanted",
+      "isa": "USSE2",
+      "firmware": [],
+      "kconfig": [],
+      "options": [],
+      "matrix": false,
+      "readme": [
+        {
+          "hardware": "Apple A6X",
+          "note": "[have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware)"
+        }
+      ]
     },
     {
       "id": "sgx520",
@@ -85,47 +204,13 @@
       "firmware": [],
       "kconfig": [],
       "options": [],
-      "matrix": false
-    },
-    {
-      "id": "sgx531",
-      "name": "SGX531",
-      "tier": "wanted",
-      "isa": "USSE1",
-      "firmware": [],
-      "kconfig": [],
-      "options": [],
-      "matrix": false
-    },
-    {
-      "id": "sgx540",
-      "name": "SGX540",
-      "tier": "wanted",
-      "isa": "USSE1",
-      "firmware": [],
-      "kconfig": [],
-      "options": [],
-      "matrix": false
-    },
-    {
-      "id": "sgx543",
-      "name": "SGX543",
-      "tier": "wanted",
-      "isa": "USSE2",
-      "firmware": [],
-      "kconfig": [],
-      "options": [],
-      "matrix": false
-    },
-    {
-      "id": "sgx554",
-      "name": "SGX554",
-      "tier": "wanted",
-      "isa": "USSE2",
-      "firmware": [],
-      "kconfig": [],
-      "options": [],
-      "matrix": false
+      "matrix": false,
+      "readme": [
+        {
+          "hardware": "No widely sold chips",
+          "note": ""
+        }
+      ]
     }
   ],
   "families": [
@@ -184,7 +269,7 @@
       "arch": ["i386"],
       "kernel": "none",
       "apt": null,
-      "note": "The SGX535 is in bring-up: nothing to install yet."
+      "note": "The SGX535 is experimental: it needs a kernel built with DRM_POWERVR_SGX_SGX535, which no release package is yet."
     }
   ],
   "chips": [
@@ -329,8 +414,15 @@
       "tested": false
     },
     {
+      "name": "MediaTek MT8377",
+      "devices": "A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel and 3D transfers",
+      "core": "sgx531",
+      "family": null,
+      "tested": true
+    },
+    {
       "name": "MediaTek MT6513 / MT6573 / MT6575 / MT6577",
-      "devices": "Phones and tablets ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) tracks one)",
+      "devices": "Phones and tablets",
       "core": "sgx531",
       "family": null,
       "tested": false

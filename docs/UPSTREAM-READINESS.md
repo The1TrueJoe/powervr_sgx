@@ -235,7 +235,7 @@ earlier licensing and provenance audit.
 | C4 | unit tests under `meson test` | done (7e0421a); coverage to grow |
 | C5 | structure doc | done (`compiler/README.md`, 7e0421a) |
 | C6 | no global mutable state | done (`hw_const`) |
-| C7 | comments cite `docs/`, not libusc or the DDK | not started |
+| C7 | comments cite `docs/`, not the stock compiler or the DDK | not started |
 | C8 | DDK-compatibility code out of the compiler | partly |
 | C9 | file size | open (optional) |
 
@@ -283,7 +283,7 @@ earlier licensing and provenance audit.
   This also fixes a latent bug: a literal equal to the old filler value
   0xdeadbeef no longer matches hardware constant 0.
 - **C7. Comments.**
-  - About 58 comments say "as libusc does" or "as the DDK does" (27 in
+  - About 58 comments say "as the stock compiler does" or "as the DDK does" (27 in
     `sgx_compile.c`, 16 in `sgx_nir.c`, 12 in `sgx_compiler.h`).
   - Rewrite each to cite the `docs/` section and the test that fixed the
     behavior (COMPILER-UPSTREAM.md §2.2).

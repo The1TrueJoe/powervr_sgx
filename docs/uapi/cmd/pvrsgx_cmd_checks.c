@@ -56,20 +56,20 @@ int pvrsgx_check_render(const struct pvrsgx_cmd_core *core, const struct pvrsgx_
 }
 
 /*
- * SGX530 ZLS: host-tiled only, both buffers below 256 MiB and reachable from
- * one BIF_ZLS_REQ_BASE (pvrsgx_zls530_base, as the kernel programs it).
+ * Host-tiled ZLS: both buffers inside the core's virtual addresses and reachable from one
+ * BIF_ZLS_REQ_BASE (pvrsgx_zls530_base, as the kernel programs it).
  */
-static int check_transfer_zls(const struct pvrsgx_cmd_transfer_all *t)
+static int check_transfer_zls(const struct pvrsgx_cmd_core *core,
+			      const struct pvrsgx_cmd_transfer_all *t)
 {
 	const struct drm_powervr_sgx_ext_sgx530_zls *z = &t->sgx530_zls;
-	u64 base;
+	u64 base, limit = BIT_ULL(core->va_bits);
 
 	if (!z->depth_addr && !z->stencil_addr)
 		return z->flags ? -EINVAL : 0;
 	if (!(t->sgx530_transfer.flags & DRM_POWERVR_SGX_EXT_SGX530_TRANSFER_HOST_TILED))
 		return -EINVAL;
-	if (z->depth_addr >= PVRSGX_ZLS530_ADDR_LIMIT ||
-	    z->stencil_addr >= PVRSGX_ZLS530_ADDR_LIMIT)
+	if (z->depth_addr >= limit || z->stencil_addr >= limit)
 		return -EINVAL;
 	base = pvrsgx_zls530_base(z);
 	if (z->depth_addr && z->depth_addr - base >= PVRSGX_ZLS530_OFFSET_LIMIT)
@@ -79,7 +79,8 @@ static int check_transfer_zls(const struct pvrsgx_cmd_transfer_all *t)
 	return 0;
 }
 
-int pvrsgx_check_transfer(const struct pvrsgx_cmd_transfer_all *t)
+int pvrsgx_check_transfer(const struct pvrsgx_cmd_core *core,
+			  const struct pvrsgx_cmd_transfer_all *t)
 {
 	u32 tiles_x, tiles_y;
 
@@ -109,5 +110,5 @@ int pvrsgx_check_transfer(const struct pvrsgx_cmd_transfer_all *t)
 		    t->sgx544_ta.height > tiles_y * SGX544_TA_TILE_PX)
 			return -EINVAL;
 	}
-	return check_transfer_zls(t);
+	return check_transfer_zls(core, t);
 }

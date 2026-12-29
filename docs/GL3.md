@@ -434,15 +434,34 @@ What it needs:
 - **Status:** the pass and copy programs (`sgx_nir_gs.c`), the winsys
   pre-pass job (`sgxws_pre_draw`) and the draw (`sgx_draw.c` `gs_draw`: the
   corners' inputs gathered into records on the CPU, the copy draw a DMA from
-  the slots) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
+  the slots; with outputs past the varying sets, a copy that loads its slot
+  by `gl_VertexID` instead, drawn gathered so its spill input is fed) are in, behind `SGX_DEBUG=gs` until GL 3.2 is advertised (run
   with `MESA_GL_VERSION_OVERRIDE=3.2`). One instance decides each branch for
   its group of four, so the pass's stores are branch-free (a store that
-  doesn't land goes to a spare primitive after the slots). Samplers in either shader of a pass read as
+  doesn't land goes to a spare primitive after the slots). An EmitVertex
+  under the shader's own divergent if holds off by itself, and the pass
+  drops the if; one under a loop with a divergent trip count is not
+  handled yet. Samplers in either shader of a pass read as
   a vertex program's (the geometry shader's units after the vertex
   shader's, 16 in all); not yet buffer textures there. Uniform blocks
   likewise: the geometry shader's after the vertex shader's, 12 in all.
-  Not yet: instancing, transform feedback
-  of a geometry shader's outputs, `PRIMITIVES_GENERATED` with one.
+  Not yet: instancing.
+  Under primitive restart (split on the CPU) `gl_PrimitiveIDIn` counts on
+  across the pieces, as across the one draw (`gs_prim_base`).
+- **Transform feedback of a geometry shader's outputs:** a second copy
+  program carries the geometry shader's capture (`copy_xfb`). A draw that
+  captures waits for its pass, reads the counts, and draws the filled slots
+  in order as an indexed list through that copy, capture only (`gs_capture`;
+  `xfb_draw` gathers them from the slots on the CPU). The plain copy then
+  draws as before. Only draws with both a geometry shader and a capture
+  wait; the others don't change.
+- **`PRIMITIVES_GENERATED` with a geometry shader** counts what it emitted:
+  the pass stores its completed primitives' vertices in the x of the spare
+  primitive's first position (`count_vec4`; w keeps it behind the eye).
+  While a query that counts them is active, each piece's place is noted
+  (`sgx_gs_gen`). The counts are read only when the query's result is, or
+  when their chunk is used again (done by then, no wait). A query nobody
+  reads never waits; with none active, nothing is noted.
 - **`gl_PrimitiveID` in the fragment shader:** a built-in varying both sides
   place in a VAR slot (`legacy_slots`). A geometry shader writes it; the pass
   stores the provoking vertex's in every corner. Without one, the vertex

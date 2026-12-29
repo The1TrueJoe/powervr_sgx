@@ -1,0 +1,9 @@
+{
+  "about": "Which cores tools/sgxemu can stand in for, for the website's emulator section. state: runs, in progress, wanted. Update a row when a core's profile lands; `try`, if given, is a command the site shows for it.",
+  "profiles": [
+    { "core": "SGX544", "state": "runs", "by": "andrewd207", "note": "The A31's SGX544MP2 and the OMAP4470's one-core SGX544: the real kernel module starts the open microkernel, the TA bins and the 3D draws, and the SGX544's GLES driver ends dEQP-GLES2's cases as the tablet does, but for a handful." },
+    { "core": "SGX545", "state": "runs", "note": "On its ce5300 profile, the real powervr_sgx driver binds it as a CE5300, the open SGX545 microkernel starts, and the kernel test's NULL jobs pass in a QEMU guest (#763). Drawing (the SGX545's TA, 3D and texture unit) is in review. To try it, build an x86-64 kernel tree with the driver's emulation option ([tools/sgxemu/README.md, \"A guest\"](https://github.com/The1TrueJoe/powervr_sgx/blob/dev/tools/sgxemu/README.md#a-guest)) and run the command below with that tree as LINUX_TREE.",
+      "try": { "label": "The SGX545 in a QEMU guest", "command": "PROFILE=ce5300 BUSYBOX=/bin/busybox sh tools/sgxemu/ci/guest-ci.sh LINUX_TREE powervr_sgx_test build-guest" } },
+    { "core": "SGX530", "state": "in progress", "note": "A profile for the SGX530 is being added." }
+  ]
+}

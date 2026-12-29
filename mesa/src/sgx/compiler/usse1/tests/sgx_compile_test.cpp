@@ -4178,6 +4178,7 @@ TEST_F(sgx_compile_test, geometry_pass)
    EXPECT_EQ(info.slots, 6u); /* and the spare triangle */
    EXPECT_EQ(info.n_out, 2u);
    EXPECT_EQ(info.loc[info.pos], VARYING_SLOT_POS);
+   EXPECT_EQ(info.count_vec4, 3u * 2u + info.pos); /* the spare's position */
 
    /* compiled as the driver compiles it: the vertex id an attribute */
    nir_variable *vid =
@@ -4207,6 +4208,84 @@ TEST_F(sgx_compile_test, geometry_pass)
    b.shader = copy;
    ASSERT_TRUE(compile()) << out.log;
    expect_decodes();
+   ralloc_free(vb.shader);
+   ralloc_free(gb.shader);
+}
+
+/* whether any store_global sits in an if (the fill's loop is fine) */
+static bool
+store_in_if(nir_shader *s)
+{
+   nir_foreach_function_impl (impl, s)
+      nir_foreach_block (block, impl)
+         nir_foreach_instr (instr, block)
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic ==
+                   nir_intrinsic_store_global &&
+                block->cf_node.parent->type == nir_cf_node_if)
+               return true;
+   return false;
+}
+
+/* an EmitVertex under the shader's own branch on an input: one instance
+ * decides each branch for its group of four, so the pass drops the if and
+ * the emit holds off by itself */
+TEST_F(sgx_compile_test, geometry_pass_divergent_emit)
+{
+   native = true;
+   const nir_shader_compiler_options *o = sgx_nir_options();
+   nir_builder vb = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, o, "vs");
+   nir_variable *a =
+      nir_variable_create(vb.shader, nir_var_shader_in, glsl_vec4_type(), "a");
+   a->data.location = VERT_ATTRIB_GENERIC0;
+   nir_variable *vpos = nir_variable_create(vb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   vpos->data.location = VARYING_SLOT_POS;
+   nir_store_var(&vb, vpos, nir_load_var(&vb, a), 0xf);
+
+   nir_builder gb =
+      nir_builder_init_simple_shader(MESA_SHADER_GEOMETRY, o, "gs");
+   gb.shader->info.gs.input_primitive = MESA_PRIM_TRIANGLES;
+   gb.shader->info.gs.output_primitive = MESA_PRIM_POINTS;
+   gb.shader->info.gs.vertices_out = 3;
+   gb.shader->info.gs.invocations = 1;
+   nir_variable *ipos = nir_variable_create(
+      gb.shader, nir_var_shader_in, glsl_array_type(glsl_vec4_type(), 3, 0),
+      "gl_in_Position");
+   ipos->data.location = VARYING_SLOT_POS;
+   nir_variable *opos = nir_variable_create(gb.shader, nir_var_shader_out,
+                                            glsl_vec4_type(), "gl_Position");
+   opos->data.location = VARYING_SLOT_POS;
+   for (unsigned i = 0; i < 3; i++) {
+      nir_def *p = nir_load_deref(
+         &gb,
+         nir_build_deref_array_imm(&gb, nir_build_deref_var(&gb, ipos), i));
+      nir_store_var(&gb, opos, p, 0xf);
+      nir_push_if(
+         &gb, nir_flt(&gb, nir_channel(&gb, p, 0), nir_imm_float(&gb, 0.0f)));
+      nir_emit_vertex(&gb, .stream_id = 0);
+      nir_pop_if(&gb, NULL);
+   }
+
+   struct sgx_gs_pass_key key = {};
+   struct sgx_gs_pass_info info;
+   const char *why = NULL;
+   key.k = 2772;
+   key.record_vec4s = 1;
+   nir_shader *pass = sgx_nir_gs_pass(vb.shader, gb.shader, &key, &info, &why);
+   ASSERT_NE(pass, nullptr) << why;
+   EXPECT_EQ(info.slots, 4u); /* and the spare point */
+   EXPECT_FALSE(store_in_if(pass));
+
+   nir_variable *vid =
+      nir_variable_create(pass, nir_var_shader_in, glsl_ivec4_type(), "vid");
+   vid->data.location = VERT_ATTRIB_GENERIC0;
+   nir_shader_intrinsics_pass(pass, vertex_id_input, nir_metadata_none, vid);
+   ralloc_free(b.shader);
+   b.shader = pass;
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+   EXPECT_TRUE(has("st.a.d")) << disasm();
    ralloc_free(vb.shader);
    ralloc_free(gb.shader);
 }

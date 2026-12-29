@@ -556,6 +556,19 @@ static void mp_reset(struct pvrsgx_device *sdev)
 	inval_dc(sdev);
 }
 
+/* BRN_23944: the BIF paused, and a pending fault cleared, before a soft reset. */
+static void bif_pause(struct pvrsgx_device *sdev)
+{
+	sgx_wr(sdev, SGX_CR_BIF_CTRL, SGX_CR_BIF_CTRL_PAUSE);
+	reset_sleep(sdev);
+	if (!(sgx_rd(sdev, SGX_CR_BIF_INT_STAT) & sdev->cr->bif_int_stat_fault_req))
+		return;
+	sgx_wr(sdev, SGX_CR_BIF_CTRL, SGX_CR_BIF_CTRL_PAUSE | SGX_CR_BIF_CTRL_CLEAR_FAULT);
+	reset_sleep(sdev);
+	sgx_wr(sdev, SGX_CR_BIF_CTRL, SGX_CR_BIF_CTRL_PAUSE);
+	reset_sleep(sdev);
+}
+
 /*
  * What the BIF of each bank holds after the reset: directory list i, or
  * BIF_BANK0 for i = num_dir_lists. For the bring-up check in debugfs.
@@ -597,6 +610,8 @@ void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery)
 	unit_clocks_auto(sdev);
 	if (sdev->family->core == PVRSGX_CORE_SGX544)
 		sgx_wr(sdev, SGX_OCP_DEBUG_CONFIG, SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG);
+	if (sdev->family->quirks & PVRSGX_QUIRK_BRN_23944)
+		bif_pause(sdev);
 	soft_reset(sdev, true);
 	reset_sleep(sdev);
 

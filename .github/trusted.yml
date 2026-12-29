@@ -1,0 +1,7 @@
+# Authors whose pull requests into dev may merge themselves through the performance fast lane
+# (CONTRIBUTING.md, "Performance PRs") when the board lab finds them faster or neutral and
+# nothing else is wrong. Maintainers (write access) are always trusted and need no line here.
+# A trusted fork author's pull request also runs on the boards without "lab: approve".
+# Read from the base branch by tools/ci/automerge.py and by the lab; a change here is a
+# change under .github/, so a maintainer merges it by hand.
+- andrewd207

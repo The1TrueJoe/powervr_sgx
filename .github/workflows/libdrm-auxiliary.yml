@@ -18,7 +18,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git xz-utils patch build-essential meson ninja-build pkg-config valac libglib2.0-dev libudev-dev libpcap-dev
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build a mock-device library with fstat interception
         run: |
           sh libdrm/tools/build-test-umockdev.sh

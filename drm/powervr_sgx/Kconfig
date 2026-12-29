@@ -68,7 +68,36 @@ config DRM_POWERVR_SGX_OF
 	  identifies the core and refuses it. The OMAP4470's one core runs
 	  the same way, but either debug mode binds it with no microkernel.
 
+	  The SGX531 of the MediaTek MT8377 is in bring-up and left alone
+	  unless powervr_sgx.sgx531=1 and powervr_sgx.allow_unisolated=1
+	  ask for it.
+
 	  Say N unless this kernel is for such an SoC.
+
+config DRM_POWERVR_SGX_SGX535
+	bool "Intel CE4100 SGX535 (experimental)"
+	depends on DRM_POWERVR_SGX && PCI
+	help
+	  Bind to the SGX535 of the Intel CE4100 media processor, its own
+	  PCI function (8086:2e5b). The core is experimental: the driver
+	  leaves it alone, without enabling the function, unless the module
+	  is loaded with powervr_sgx.sgx535=1. The microkernel then runs
+	  transfers; see docs/CORES.md for what works.
+
+	  Say N unless this kernel is for a CE4100.
+
+config DRM_POWERVR_SGX_EMU
+	bool "Emulated SGX544 and SGX530 (QEMU sgxemu, tools/sgxemu)"
+	depends on DRM_POWERVR_SGX
+	help
+	  Bind to the emulated SGX544 and SGX530 of tools/sgxemu: QEMU's
+	  sgxemu-pci function (QEMU's vendor ID, device 0x5440 for the
+	  SGX544, 0x5300 for the SGX530) on any PCI machine, and, with
+	  DRM_POWERVR_SGX_OF, the SGX544's "img,powervr-sgx544-emu" node on
+	  the ARM virt machine. No real hardware has any of these IDs. The
+	  emulated SGX545 needs none: it has the CE5300's own ID.
+
+	  Say N unless this kernel is a test guest for the emulator.
 
 config DRM_POWERVR_SGX_BRINGUP_PROBES
 	bool "Bring-up register probes for the PowerVR SGX5xx driver"

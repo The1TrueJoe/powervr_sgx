@@ -1,0 +1,79 @@
+st/mesa: render targets smaller than the largest texture
+
+Some hardware (the SGX544) samples textures of up to 4096 texels a side
+but renders into nothing over 2048: its texture word holds 12 bits of size,
+its render targets have been built up to 2048. A compositor's window wider
+than 2048 is a texture it must sample, and a GL_INVALID_VALUE from
+glTexImage2D left it black.
+
+A new cap, max_render_target_size, gives the largest render target when it
+is below max_texture_2d_size (0, the default: the same). The renderbuffers,
+viewports and framebuffers without attachments stop there, and a texture
+image larger than that attached to a framebuffer makes it unsupported. The
+check that the viewport takes the largest texture takes the smaller of the
+two.
+
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -1084,6 +1084,8 @@
+    unsigned max_dual_source_render_targets;
+    unsigned max_render_targets;
+    unsigned max_texture_2d_size;
++   /* the largest side of a render target, when it is below max_texture_2d_size (0: the same) */
++   unsigned max_render_target_size;
+    unsigned max_texture_3d_levels;
+    unsigned max_texture_cube_levels;
+    unsigned max_stream_output_buffers;
+--- a/src/mesa/main/context.c
++++ b/src/mesa/main/context.c
+@@ -618,9 +618,12 @@
+    assert(ctx->Const.MaxCubeTextureLevels <= MAX_TEXTURE_LEVELS);
+    assert(ctx->Const.MaxTextureRectSize <= MAX_TEXTURE_RECT_SIZE);
+ 
+-   /* Max texture size should be <= max viewport size (render to texture) */
+-   assert(ctx->Const.MaxTextureSize <= ctx->Const.MaxViewportWidth);
+-   assert(ctx->Const.MaxTextureSize <= ctx->Const.MaxViewportHeight);
++   /* Max texture size should be <= max viewport size (render to texture),
++    * unless the driver renders into no texture that large */
++   assert(MIN2(ctx->Const.MaxTextureSize, ctx->Const.MaxRenderbufferSize) <=
++          ctx->Const.MaxViewportWidth);
++   assert(MIN2(ctx->Const.MaxTextureSize, ctx->Const.MaxRenderbufferSize) <=
++          ctx->Const.MaxViewportHeight);
+ 
+    assert(ctx->Const.MaxDrawBuffers <= MAX_DRAW_BUFFERS);
+ 
+--- a/src/mesa/main/fbobject.c
++++ b/src/mesa/main/fbobject.c
+@@ -1190,6 +1190,15 @@
+    if (!stObj || !stObj->pt)
+       return GL_FALSE;
+ 
++   /* a texture may be larger than the driver renders (MaxRenderbufferSize
++    * below MaxTextureSize): an image past it is no render target */
++   if (att->Renderbuffer &&
++       (att->Renderbuffer->Width > ctx->Const.MaxRenderbufferSize ||
++        att->Renderbuffer->Height > ctx->Const.MaxRenderbufferSize)) {
++      fbo_invalid("Attachment larger than the largest render target");
++      return GL_FALSE;
++   }
++
+    format = stObj->pt->format;
+    texFormat = att->Renderbuffer->TexImage->TexFormat;
+ 
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -145,6 +145,14 @@
+    c->MaxViewportWidth =
+    c->MaxViewportHeight =
+    c->MaxRenderbufferSize = c->MaxTextureRectSize;
++   /* A driver that samples larger textures than it renders into: the
++    * renderbuffers, viewports and framebuffers stop at what it renders.
++    */
++   if (screen->caps.max_render_target_size &&
++       screen->caps.max_render_target_size < c->MaxRenderbufferSize)
++      c->MaxViewportWidth =
++      c->MaxViewportHeight =
++      c->MaxRenderbufferSize = screen->caps.max_render_target_size;
+ 
+    c->SubPixelBits =
+       screen->caps.rasterizer_subpixel_bits;

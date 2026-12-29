@@ -179,6 +179,11 @@ run_actions() {
 		actionlint -oneline || return 1
 	filter \
 		"actionlint FILE"
+	# every action by a commit SHA, never a tag (tools/lint/pincheck.py)
+	$PY -I "$here/pincheck.py" --selftest > /dev/null || return 1
+	onlist "$(changed '^\.github/workflows/.*\.ya?ml$')" "0 1" $PY -I "$here/pincheck.py" || return 1
+	filter \
+		"pin it: owner/repo@<40 hex> # vN (gh api repos/OWNER/REPO/commits/TAG --jq .sha)"
 }
 
 # checkpatch.pl and kernel-doc from a kernel tree: KERNEL_SCRIPTS=path/to/linux

@@ -33,6 +33,7 @@
 #include "util/u_prim.h"
 
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_csb.h"
 #include "sgx_program.h"
 #include "sgx_resource.h"
@@ -926,13 +927,12 @@ sgx_draw530_fini(struct sgx_context *ctx)
 }
 
 /* Vertex texture fetch: the draw module's samples, gallivm's, so with LLVM
- * only (DRAW_USE_LLVM=0 has no sampler).  Opt-in (SGX_DEBUG=vtf) until
- * dEQP-GLES2's cube and textureLod vertex cases match */
+ * only (DRAW_USE_LLVM=0 has no sampler) */
 bool
 sgx_draw530_vtf(void)
 {
    return DRAW_LLVM_AVAILABLE && draw_get_option_use_llvm() &&
-          (sgx_drv_debug & SGX_DEBUG_VTF) && !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
+          !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
 }
 
 /* The vertex shader's units for gallivm: each texture's texels where the
@@ -951,7 +951,17 @@ ht_vs_textures(struct sgx_context *ctx, struct draw_context *draw,
    if (!n || !sgx_draw530_vtf())
       return;
    n = MIN2(n, PIPE_MAX_SAMPLERS);
-   draw_set_samplers(draw, MESA_SHADER_VERTEX, ctx->vs_samplers, n);
+   struct pipe_sampler_state *smp[PIPE_MAX_SAMPLERS] = {0};
+   for (unsigned i = 0; i < n; i++) {
+      if (ctx->vs_samplers[i]) {
+         /* ES 2.0 and GL 2.1: magnified up to lod 0.5 under a LINEAR mag
+          * and a NEAREST_MIPMAP_* min (Mesa patch 0029) */
+         ctx->ht_vs_samplers[i] = *ctx->vs_samplers[i];
+         ctx->ht_vs_samplers[i].min_mag_switch_half = 1;
+         smp[i] = &ctx->ht_vs_samplers[i];
+      }
+   }
+   draw_set_samplers(draw, MESA_SHADER_VERTEX, smp, n);
    draw_set_sampler_views(draw, MESA_SHADER_VERTEX, ctx->vs_views, n);
    for (unsigned i = 0; i < n; i++) {
       struct pipe_sampler_view *view = ctx->vs_views[i];
@@ -1031,7 +1041,7 @@ ht_wrap(enum pipe_tex_wrap w)
  * a twiddled chain (each level after the last, TEX.md "Mipmaps"), so a
  * linear texture (an NPOT one, or a render target made without mipmaps,
  * sgx_tex_twiddled) is sampled at its base level only.  A linear level's rows are its width
- * rounded up to 8 apart, as in the texture heap (2026-12-04); a buffer read
+ * rounded up to the core's step apart (sgx_tex_row_align: 8, the SGX535's 32), as in the texture heap; a buffer read
  * in place (a render target, an import) has to have rows so far apart (its
  * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
  * one after the other (sgx_tex_offset); an NPOT cube's level 0 is an atlas,
@@ -1075,6 +1085,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (base && !sgx_tex_twiddled(view->texture, w, h))
       return false;
    memset(t, 0, sizeof(*t));
+   t->lod_down = sgx_screen(ctx->base.screen)->core->ht_lod_down;
    t->mips = mips;
    t->mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
    t->w = w, t->h = h;
@@ -1109,7 +1120,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       }
    } else {
       t->va = res->bo.va + res->plane_offset;
-      if (res->pitch != ALIGN_POT(w, 8))
+      if (res->pitch != ALIGN_POT(w, sgx_tex_row_align(view->texture->screen)))
          return false;
    }
    return t->t1_format != 0;
@@ -1338,6 +1349,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             return;
          }
          st->prog_hw.psize = psize;
+         st->prog_hw.temps = MAX2(st->prog_hw.temps, 2);
       }
    }
    /* gl_FrontFacing: g16 b0 ^ sa5 b0 (SGX_SA_FRONT, ISA.md "gl_FrontFacing"),

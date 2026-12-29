@@ -16,6 +16,7 @@ microkernel source. A new core is added as data in each of them, not by copying 
 | SGX545 | USSE | Intel Cedarview (Atom N2600, N2800, D2500, D2550, D2700); Intel Atom CE5300/CE5310; Intel Clover Trail (Atom Z2760) | Supported |
 | SGX535 | USSE | Intel CE4100, Intel Poulsbo (GMA 500), Apple A4 | Bring-up on a CE4100 |
 | SGX530 | USSE | TI OMAP3, TI AM335x and AM3517 | Experimental, on an OMAP3630 board; fact sheet: [cores/sgx530.md](cores/sgx530.md); a host-tiled 3D path proposal: [cores/sgx530-host-tiling.md](cores/sgx530-host-tiling.md) |
+| SGX531 | USSE | MediaTek MT8377, MT6575, MT6577 | Bring-up on an MT8377 tablet; fact sheet: [cores/sgx531.md](cores/sgx531.md) |
 | SGX540 | USSE | TI OMAP4 | Wanted |
 | SGX544 | USSE2 | Allwinner A31 and A83T, TI OMAP4470, OMAP5 and AM57xx | Experimental, being ported; needs USSE2 support in the compiler and assembler. SGX544MP2 (Allwinner A31) fact sheet, from power-up to the 3D: [cores/sgx544-a31.md](cores/sgx544-a31.md); its bring-up plan: [cores/sgx544-a31-plan.md](cores/sgx544-a31-plan.md); the program forms and values the driver follows: [cores/sgx544-observed.md](cores/sgx544-observed.md). The USSE2 instruction set: [cores/usse2-isa.md](cores/usse2-isa.md), summarized in [ISA.md](../ISA.md) "USSE2 (SGX544)"; how its facts are known: [CLEANROOM-COVERAGE.md](../CLEANROOM-COVERAGE.md), "The SGX544's documents". One core (TI OMAP4470): [cores/sgx544-omap4470.md](cores/sgx544-omap4470.md) |
 | SGX543, SGX554 | USSE2 | Some MediaTek SoCs | Wanted; share the SGX544's USSE2 work |

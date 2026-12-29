@@ -179,8 +179,8 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 			c.render_exts &= ~BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_ZLS);
 		c.ta_kick_exts = kick ? pvrsgx_cmd_ext_mask(kick) : 0;
 		c.transfer_exts = xfer ? pvrsgx_cmd_ext_mask(xfer) : 0;
-		/* bring-up only, as the submit refuses it */
-		if (!pvrsgx_allow_unisolated && !sdev->family->unisolated)
+		/* Host tiling as the submit takes it: single-context only while unisolated. */
+		if (pvrsgx_core_single_context(sdev->family) && !pvrsgx_allow_unisolated)
 			c.transfer_exts &= ~(BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER) |
 					     BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS));
 		/* ZLS needs a microkernel that programs it. */
@@ -434,7 +434,19 @@ void pvrsgx_shutdown_common(struct pvrsgx_device *sdev)
 enum pvrsgx_part_id {
 	PVRSGX_PART_CE5300,
 	PVRSGX_PART_CLOVER_TRAIL,
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	PVRSGX_PART_EMU,
+	PVRSGX_PART_EMU_SGX530,
+#endif
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	PVRSGX_PART_CE4100,
+#endif
 };
+
+/* The emulated SGX544's clock: the A31's, the emulator's default profile. */
+#define PVRSGX_EMU_CLOCK_HZ		300000000
+/* The emulated SGX530's: the OMAP3630's, its omap3630 profile's. */
+#define PVRSGX_EMU_SGX530_CLOCK_HZ	200000000
 
 static const struct pvrsgx_part pvrsgx_parts[] = {
 	[PVRSGX_PART_CE5300] = {
@@ -459,15 +471,49 @@ static const struct pvrsgx_part pvrsgx_parts[] = {
 		 */
 		.flags = PVRSGX_PART_ISLAND_ALWAYS_ON | PVRSGX_PART_VDC_IRQ,
 	},
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	/*
+	 * An emulated SGX544 (tools/sgxemu, QEMU's sgxemu-pci): the window is
+	 * all of BAR 0, the interrupt INTx. The clock is the A31's, which the
+	 * emulator's default profile runs at.
+	 */
+	[PVRSGX_PART_EMU] = {
+		.name = "emulated SGX544",
+		.core = PVRSGX_CORE_SGX544,
+		.clock_hz = PVRSGX_EMU_CLOCK_HZ,
+		.regs_off = 0,
+	},
+	/* An emulated SGX530 on the same PCI function (the omap3630 profile). */
+	[PVRSGX_PART_EMU_SGX530] = {
+		.name = "emulated SGX530",
+		.core = PVRSGX_CORE_SGX530,
+		.clock_hz = PVRSGX_EMU_SGX530_CLOCK_HZ,
+		.regs_off = 0,
+	},
+#endif
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	[PVRSGX_PART_CE4100] = {
+		.name = "Intel CE4100",
+		.core = PVRSGX_CORE_SGX535,
+		.regs_off = 0,		/* the SGX is the whole PCI function */
+	},
+#endif
 };
 
 static int pvrsgx_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	const struct pvrsgx_part *part = &pvrsgx_parts[id->driver_data];
 	struct pvrsgx_device *sdev;
+	const char *param;
 	void __iomem *bar;
 	int err;
 
+	/* A gated core is left alone: its function isn't even enabled. */
+	if (!pvrsgx_core_enabled(part->core, &param)) {
+		dev_info(&pdev->dev, "SGX%u is experimental and off; powervr_sgx.%s=1 runs it\n",
+			 part->core, param);
+		return -ENODEV;
+	}
 	err = pcim_enable_device(pdev);
 	if (err)
 		return err;
@@ -536,12 +582,26 @@ static void pvrsgx_shutdown(struct pci_dev *pdev)
 /* The SGX's own PCI functions: the CE5300's, and Clover Trail's. */
 #define PVRSGX_PCI_ID_CE5300		0x089b
 #define PVRSGX_PCI_ID_CLOVER_TRAIL	0x08cf
+/* The CE4100's SGX535, also its own function. */
+#define PVRSGX_PCI_ID_CE4100		0x2e5b
+/* QEMU's sgxemu-pci (tools/sgxemu/qemu/sgxemu.c), under QEMU's vendor ID. */
+#define PVRSGX_PCI_ID_EMU		0x5440
+#define PVRSGX_PCI_ID_EMU_SGX530	0x5300
 
 static const struct pci_device_id pvrsgx_pci_ids[] = {
 	/* SGX545 on its own function */
 	{ PCI_VDEVICE(INTEL, PVRSGX_PCI_ID_CE5300), PVRSGX_PART_CE5300 },
 	/* Atom Z2760 */
 	{ PCI_VDEVICE(INTEL, PVRSGX_PCI_ID_CLOVER_TRAIL), PVRSGX_PART_CLOVER_TRAIL },
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	/* emulated, never hardware */
+	{ PCI_VDEVICE(REDHAT, PVRSGX_PCI_ID_EMU), PVRSGX_PART_EMU },
+	{ PCI_VDEVICE(REDHAT, PVRSGX_PCI_ID_EMU_SGX530), PVRSGX_PART_EMU_SGX530 },
+#endif
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_SGX535)
+	/* SGX535, experimental */
+	{ PCI_VDEVICE(INTEL, PVRSGX_PCI_ID_CE4100), PVRSGX_PART_CE4100 },
+#endif
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, pvrsgx_pci_ids);

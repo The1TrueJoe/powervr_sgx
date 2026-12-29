@@ -69,11 +69,32 @@ and the package inside still says `0.2.0~rc1`.
   the next patch release, and the notes say so.
 - **1.0.0** comes once the `.usse` format and the uAPI are settled.
 
+## One command
+
+Once the notes are on the branch (step 0 below), `cut-release` does steps 1 and 2 and, for a patch
+release, publishes:
+
+```bash
+gh workflow run cut-release.yml -f version=0.3.2 -f branch=release/v0.3
+```
+
+It checks `docs/releases/v<version>.md` (no TODO) and the `docs/data/releases.json` row, rehearses
+with `release.yml` as `<version>~rc0`, tags the rehearsed commit, waits for the `release` run and for
+`release-status` to confirm the draft against `SHA256SUMS`, then publishes a patch release (x.y.Z),
+which starts `apt-repo`. A minor or major release (x.y.0) stays a draft: step 3 is a person's. The tag
+and the publish use the `AUTOMERGE_TOKEN` secret, because a tag or release made with Actions' own token
+starts no workflows. If it stops, the run's summary says where; a rehearsal that fails tags nothing.
+
 ## Steps
 
 0. Put the notes in `docs/releases/v<version>.md` on `dev`; the tag's draft takes them.
    A draft of the notes carries a "Draft" note and **TODO** lines while work is still
    landing: none may be left when you tag.
+   Add the release's row to `docs/data/releases.json` (its API level and, after a whole
+   sweep, the tests each suite passed), and move `next` on; the site's checks fail while a
+   published note has no row. The website's charts read it; a feature that lands changes
+   its row in `docs/data/features.json`, the board lab's captures fill the gallery on their
+   own, and nothing under `site/` needs editing ([site/README.md](../site/README.md)).
    Then merge `dev` into `main` with a merge commit, so `main`'s tree is `dev`'s. Releases
    are cut on `main`. Open the pull request from a branch cut from `dev`, such as
    `release-merge/v<version>`, never from `dev` itself: the repository deletes a pull

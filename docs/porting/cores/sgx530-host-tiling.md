@@ -62,8 +62,9 @@ own pixel program over the background object, and the render completes
   7. three vertices: X and Y as 12.4 fixed point plus a 0x4000 bias (x in the high half, C
      2026-12-01), then Z as a float.
 
-  The stream entry points at word A. Word A's fields are img-sgx's (L): depth compare, depth
-  write, tag write, pass type.
+  The stream entry points at word A. Its depth compare, depth write and pass type are the
+  SGX545's ISPA fields (STATE.md) and work here (dEQP-GLES2's depth, stencil and blend cases pass
+  on the board); its tag-write bit is untested on this core and open.
 - **The PDS control word** (an object's middle PDS word, and the background's) needs a
   nonzero `PDSTASK` (b25-29). 8 blocks works over the whole target; 16 stalls after a few
   tiles.
@@ -267,10 +268,10 @@ draw through the pipeline.
 - Vertex texture fetch is the draw module's too: gallivm samples each vertex unit from the
   texture's linear CPU copy, or a render target's rows, after any render into it has landed
   (`ht_vs_textures`). So the vertex units are advertised only with LLVM's draw module
-  and `SGX_DEBUG=vtf` (`sgx_draw530_vtf`); by default, with `DRAW_USE_LLVM=0` or with
-  `SGX_DEBUG=novtf`, there are none. It is opt-in while 32 of dEQP-GLES2's 137 vertex
-  texture cases (cube mipmaps, `texture_functions.vertex`, `random.texture.vertex`) still
-  mismatch; the other 105 pass.
+  (`sgx_draw530_vtf`); with `DRAW_USE_LLVM=0` or `SGX_DEBUG=novtf` there are none.
+  dEQP-GLES2's vertex texture cases all pass. Two carried Mesa patches make gallivm
+  sample as GL ES 2.0 says: 0029, the min/mag switch at lod 0.5 for a LINEAR mag
+  and a NEAREST_MIPMAP_* min, and 0030, a non-seamless cube's wrap modes.
 
 **B. On the USSE, as a pass of its own (later, if A is too slow).** Run the vertex shader as a
 pixel program over a target of one pixel per vertex. The attributes come in as textures or

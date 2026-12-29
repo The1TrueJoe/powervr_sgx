@@ -22,6 +22,8 @@
  *    fill puts outside the clip volume at the end.
  * 2. The draw (sgx_nir_gs_copy): a vertex program that copies a slot's
  *    vec4s to the geometry shader's outputs, the slots drawn as a list.
+ *    Each vec4 an attribute DMA'd from the slots; with outputs past the
+ *    varying sets, loaded by gl_VertexID instead.
  */
 #include <string.h>
 
@@ -234,11 +236,41 @@ store_corner(nir_builder *b, struct gs_state *s, nir_def *at, nir_def **src,
    }
 }
 
+/* whether cf node n is in list l */
+static bool
+in_list(nir_cf_node *n, struct exec_list *l)
+{
+   foreach_list_typed (nir_cf_node, m, node, l)
+      if (m == n)
+         return true;
+   return false;
+}
+
+/* whether the shader's own ifs around instr take it there, up to the
+ * function or a loop: an instance the branch would skip may run it anyway,
+ * so emits hold off by themselves (and flatten_stores drops the ifs) */
+static nir_def *
+path(nir_builder *b, nir_instr *instr)
+{
+   nir_def *c = nir_imm_true(b);
+   nir_cf_node *n = &instr->block->cf_node;
+
+   for (nir_cf_node *p = n->parent; p && p->type == nir_cf_node_if;
+        n = p, p = p->parent) {
+      nir_if *f = nir_cf_node_as_if(p);
+      nir_def *x = f->condition.ssa;
+
+      c = nir_iand(b, c, in_list(n, &f->then_list) ? x : nir_inot(b, x));
+   }
+   return c;
+}
+
 /* EmitVertex: the primitive this vertex completes, whole, at the next
  * slots (or the spare one); GL's order and provoking vertex (a strip's odd
- * triangle i is i+1, i, i+2, its first vertex i). No branches. */
+ * triangle i is i+1, i, i+2, its first vertex i). No branches; on:
+ * whether the shader's own ifs take it there. */
 static void
-emit(nir_builder *b, struct gs_state *s)
+emit(nir_builder *b, struct gs_state *s, nir_def *on)
 {
    const unsigned n_out = s->info->n_out;
    const enum mesa_prim prim = s->info->prim;
@@ -247,7 +279,7 @@ emit(nir_builder *b, struct gs_state *s)
    nir_def *n = nir_load_var(b, s->emitted);
    nir_def *cnt = nir_load_var(b, s->cnt);
    nir_def *slot = nir_load_var(b, s->slot);
-   nir_def *live = nir_ult_imm(b, n, s->max_vertices);
+   nir_def *live = nir_iand(b, on, nir_ult_imm(b, n, s->max_vertices));
    nir_def *done = nir_iand(b, live, nir_uge_imm(b, cnt, vpp - 1));
    nir_def *at = nir_bcsel(b, done, slot, nir_imm_int(b, s->spare));
    nir_def *cur[SGX_GS_MAX_OUT], *p1[SGX_GS_MAX_OUT], *p2[SGX_GS_MAX_OUT];
@@ -330,12 +362,15 @@ lower_gs_io(nir_builder *b, nir_intrinsic_instr *in, void *data)
    }
    case nir_intrinsic_emit_vertex:
       if (nir_intrinsic_stream_id(in) == 0)
-         emit(b, s);
+         emit(b, s, path(b, &in->instr));
       nir_instr_remove(&in->instr);
       return true;
    case nir_intrinsic_end_primitive:
       if (nir_intrinsic_stream_id(in) == 0)
-         nir_store_var(b, s->cnt, nir_imm_int(b, 0), 1);
+         nir_store_var(b, s->cnt,
+                       nir_bcsel(b, path(b, &in->instr), nir_imm_int(b, 0),
+                                 nir_load_var(b, s->cnt)),
+                       1);
       nir_instr_remove(&in->instr);
       return true;
    case nir_intrinsic_load_primitive_id:
@@ -358,6 +393,131 @@ lower_gs_io(nir_builder *b, nir_intrinsic_instr *in, void *data)
    default:
       return false;
    }
+}
+
+/* -------------------------------------------------- divergent emits */
+
+/* whether flatten_if may run instr where its if wouldn't; stores: an emit's */
+static bool
+can_flatten(nir_instr *instr, bool *stores)
+{
+   switch (instr->type) {
+   case nir_instr_type_alu:
+   case nir_instr_type_load_const:
+   case nir_instr_type_undef:
+   case nir_instr_type_deref:
+      return true;
+   case nir_instr_type_intrinsic: {
+      nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+
+      switch (in->intrinsic) {
+      case nir_intrinsic_store_global:
+         /* (held off by path() already) */
+         *stores = true;
+         return true;
+      case nir_intrinsic_load_deref:
+         return true;
+      case nir_intrinsic_store_deref: {
+         /* (kept as it was where the branch wouldn't go) */
+         nir_deref_instr *d = nir_src_as_deref(in->src[0]);
+
+         return nir_deref_mode_is(d, nir_var_function_temp) &&
+                in->src[1].ssa->num_components ==
+                   glsl_get_vector_elements(d->type);
+      }
+      default:
+         return nir_intrinsic_infos[in->intrinsic].flags &
+                NIR_INTRINSIC_CAN_REORDER;
+      }
+   }
+   default:
+      return false;
+   }
+}
+
+/* a divergent if with an emit in it, its sides one block each: both sides
+ * run, then, and the phis after it select */
+static bool
+flatten_if(nir_builder *b, nir_if *f)
+{
+   nir_block *t = nir_if_first_then_block(f), *e = nir_if_first_else_block(f);
+   bool stores = false;
+
+   if (!nir_src_is_divergent(&f->condition) || t != nir_if_last_then_block(f) ||
+       e != nir_if_last_else_block(f))
+      return false;
+   nir_foreach_instr (instr, t)
+      if (!can_flatten(instr, &stores))
+         return false;
+   nir_foreach_instr (instr, e)
+      if (!can_flatten(instr, &stores))
+         return false;
+   if (!stores)
+      return false;
+
+   nir_block *prev = nir_cf_node_as_block(nir_cf_node_prev(&f->cf_node));
+   nir_block *next = nir_cf_node_as_block(nir_cf_node_next(&f->cf_node));
+   nir_def *c = f->condition.ssa;
+
+   for (unsigned side = 0; side < 2; side++) {
+      nir_foreach_instr_safe (instr, side ? e : t) {
+         nir_instr_move(nir_after_block(prev), instr);
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+         if (in->intrinsic != nir_intrinsic_store_deref)
+            continue;
+         b->cursor = nir_before_instr(instr);
+         nir_def *old = nir_load_deref(b, nir_src_as_deref(in->src[0]));
+         nir_def *v = in->src[1].ssa;
+         nir_src_rewrite(&in->src[1], side ? nir_bcsel(b, c, old, v)
+                                           : nir_bcsel(b, c, v, old));
+      }
+   }
+   b->cursor = nir_after_block(prev);
+   nir_foreach_phi_safe (phi, next) {
+      nir_def *v = nir_bcsel(b, c, nir_phi_get_src_from_block(phi, t)->src.ssa,
+                             nir_phi_get_src_from_block(phi, e)->src.ssa);
+      nir_def_replace(&phi->def, v);
+   }
+   nir_cf_node_remove(&f->cf_node);
+   return true;
+}
+
+/* the first if (innermost first) flatten_if takes; the walk stops there,
+ * as removing the if joins the blocks around it */
+static bool
+flatten_one(nir_builder *b, struct exec_list *l)
+{
+   foreach_list_typed (nir_cf_node, node, node, l) {
+      if (node->type == nir_cf_node_if) {
+         nir_if *f = nir_cf_node_as_if(node);
+
+         if (flatten_one(b, &f->then_list) || flatten_one(b, &f->else_list) ||
+             flatten_if(b, f))
+            return true;
+      } else if (node->type == nir_cf_node_loop) {
+         if (flatten_one(b, &nir_cf_node_as_loop(node)->body))
+            return true;
+      }
+   }
+   return false;
+}
+
+/* the shader's own divergent ifs around its emits, dropped: one instance
+ * decides each branch for its group of four (ISA.md, "A divergent
+ * branch"), and peephole_select keeps stores in theirs */
+static bool
+flatten_stores(nir_shader *s)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(s);
+   nir_builder b = nir_builder_create(impl);
+   bool progress = false;
+
+   nir_divergence_analysis(s);
+   while (flatten_one(&b, &impl->body))
+      progress = true;
+   return nir_progress(progress, impl, nir_metadata_none);
 }
 
 static nir_variable *
@@ -595,6 +755,19 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       }
       nir_pop_loop(&gb, NULL);
    }
+   /* the vertices of the primitives it emitted: x of the spare's first
+    * position (w still behind the eye), read only by a query */
+   info->count_vec4 = spare * info->n_out + (pos >= 0 ? pos : 0);
+   if (info->slots) {
+      nir_builder gb = nir_builder_at(nir_after_impl(gimpl));
+      nir_def *z = nir_imm_float(&gb, 0.0f);
+      nir_def *n = nir_u2f32(&gb, nir_load_var(&gb, gst.slot));
+
+      nir_store_global(
+         &gb, nir_vec4(&gb, n, z, z, nir_imm_float(&gb, -1.0f)),
+         nir_iadd_imm(&gb, nir_load_param(&gb, 0), info->count_vec4 * 16),
+         .write_mask = 0xf, .align_mul = 16);
+   }
 
    /* the pass: its invocation is primitive p of the piece */
    struct hash_table *vmap = _mesa_pointer_hash_table_create(NULL);
@@ -662,6 +835,7 @@ sgx_nir_gs_pass(const nir_shader *vs_src, const nir_shader *gs_src,
       NIR_PASS(progress, s, nir_opt_constant_folding);
       NIR_PASS(progress, s, nir_lower_vars_to_ssa);
       NIR_PASS(progress, s, nir_opt_dce);
+      NIR_PASS(progress, s, flatten_stores);
    } while (progress);
    /* the two shaders' inputs and outputs the inlining brought in, read and
     * written through memory now: only its own position and point size are
@@ -687,7 +861,19 @@ sgx_nir_gs_copy(const nir_shader *gs_src, const struct sgx_gs_pass_info *info,
    nir_shader *s = b.shader;
    nir_def *a[SGX_GS_MAX_OUT];
 
-   for (unsigned j = 0; j < info->n_out; j++) {
+   if (opts->load) {
+      nir_def *k =
+         nir_load_uniform(&b, 4, 32, nir_imm_int(&b, 0), .base = opts->k,
+                          .range = 1, .dest_type = nir_type_int32);
+      nir_def *at =
+         nir_iadd(&b, nir_channel(&b, k, 1),
+                  nir_imul_imm(&b, nir_load_vertex_id(&b), info->n_out * 16));
+
+      for (unsigned j = 0; j < info->n_out; j++)
+         a[j] = nir_load_global(&b, 4, 32, nir_iadd_imm(&b, at, j * 16),
+                                .align_mul = 16);
+   }
+   for (unsigned j = 0; !opts->load && j < info->n_out; j++) {
       nir_variable *in =
          nir_variable_create(s, nir_var_shader_in, glsl_uvec4_type(), "slot");
       in->data.location = VERT_ATTRIB_GENERIC0 + j;

@@ -41,7 +41,7 @@ jobs:
             python3-packaging meson ninja-build pkg-config bison flex gcc g++ glslang-tools \
             libdrm-dev libexpat1-dev zlib1g-dev libudev-dev libelf-dev gh
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
@@ -58,7 +58,7 @@ jobs:
           for s in base head; do git -C build/$s log -1 --format="$s %H %s"; done
 
       - name: Mesa release tarball
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/tarballs
           key: driver-diff-mesa-${{ hashFiles('mesa/VERSION') }}
@@ -74,7 +74,7 @@ jobs:
           SGX_MESA_TARBALLS=$PWD/build/tarballs SGX_DIFF_RUNS=2 \
             sh mesa/tests/driver-diff/driver_diff.sh build/head build/work build/out/head
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: driver-diff
@@ -101,7 +101,7 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY" $json $allow
 
       # which cores' output changed, for required-gates (tools/ci/gates.py)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: diff-result
