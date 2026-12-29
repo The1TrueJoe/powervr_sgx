@@ -181,11 +181,9 @@ ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
    int sx1 = (int)st->scissor[2], sy1 = (int)st->scissor[3];
    int bx0 = sx0 / 16, by0 = sy0 / 16, bx1 = (sx1 - 1) / 16, by1 = (sy1 - 1) / 16;
    int ix0 = (sx0 + 15) / 16, iy0 = (sy0 + 15) / 16, ix1 = sx1 / 16 - 1, iy1 = sy1 / 16 - 1;
-   /* (whole only inside the core's coordinates: past them they clamp) */
-   bool inner = ix0 <= ix1 && iy0 <= iy1;
-   for (unsigned i = 0; i < 3; i++)
-      inner &= in[i].v[0] >= -1024.0f && in[i].v[0] <= 3071.0f && in[i].v[1] >= -1024.0f &&
-               in[i].v[1] <= 3071.0f;
+   /* (a point's or a line's cut everywhere, as the clip stage would: whole,
+    * its edges from past the target stray) */
+   bool inner = ix0 <= ix1 && iy0 <= iy1 && !st->vp_cut;
    unsigned ring[4][4], n_ring = 0;
 
    if (inner) {
