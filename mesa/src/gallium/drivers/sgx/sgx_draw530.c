@@ -917,6 +917,14 @@ sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so)
    so->ht_nir = NULL;
 }
 
+/* a rasterizer bound from inside the draw module: its wide line and point
+ * stages bind their own for a draw and the caller's back at the next flush */
+bool
+sgx_draw530_rast_internal(const struct sgx_context *ctx)
+{
+   return ctx->ht_draw && ctx->ht_draw->suspend_flushing;
+}
+
 void
 sgx_draw530_fini(struct sgx_context *ctx)
 {

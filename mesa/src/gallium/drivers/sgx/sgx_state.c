@@ -303,6 +303,10 @@ sgx_bind_rasterizer_state(struct pipe_context *pctx, void *hwcso)
    struct sgx_context *ctx = sgx_context(pctx);
    struct sgx_rasterizer *rs = hwcso;
 
+   /* the host-tiled path draws from the caller's state: a flush between
+    * its bind and the draw would bring back the last draw's (line width) */
+   if (sgx_draw530_rast_internal(ctx))
+      return;
    /* the depth clamp is a program variant (sgx_fs_for, sgx_vs_for) */
    if ((ctx->rasterizer && !ctx->rasterizer->base.depth_clip_near) !=
        (rs && !rs->base.depth_clip_near)) {
