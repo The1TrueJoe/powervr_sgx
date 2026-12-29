@@ -782,6 +782,9 @@ ht_draw(struct sgx_context *ctx)
    /* GLES points and lines (point_line_tri_clip) skip the x and y clip: a
     * wide one is drawn past the viewport's edge, then cut to it (vp_cut) */
    draw_set_driver_clipping(ctx->ht_draw, false, false, false, true);
+   /* a wide line is ht_line's band, its ends' attributes moved with them:
+    * not the draw module's, which moves only the positions */
+   draw_wide_line_threshold(ctx->ht_draw, 1e6f);
    if (!(sgx_drv_debug & SGX_DEBUG_NO_VBUF) && (st->vb = CALLOC_STRUCT(ht_render))) {
       struct vbuf_render *r = &st->vb->base;
 
