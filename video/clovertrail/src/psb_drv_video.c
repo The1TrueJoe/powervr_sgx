@@ -3157,6 +3157,10 @@ static void psb__deinitDRM(VADriverContextP ctx)
     if (wsbmIsInitialized())
         wsbmTakedown();
 
+#ifdef PSB_PORT_PC
+    if (driver_data->drm_fd >= 0)   /* PORT: ours, from psb__initDRI() */
+        close(driver_data->drm_fd);
+#endif
     driver_data->drm_fd = -1;
 }
 

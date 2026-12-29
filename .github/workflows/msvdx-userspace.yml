@@ -39,8 +39,8 @@ jobs:
         run: make -C video/clovertrail cc32
       - name: Build the root-backend probe (no link against libva)
         run: make -C video/clovertrail probe
-      - name: Build the cache test (it runs on the tablet)
-        run: make -C video/clovertrail reopen
+      - name: Build the tests that run on the tablet
+        run: make -C video/clovertrail reopen two-displays
       - name: Check the test scripts parse
         run: |
           for s in video/clovertrail/tests/*.sh; do sh -n "$s"; done
