@@ -85,7 +85,7 @@
 #define R_MMU_DIR_BASE1		0x06A4
 #define R_MMU_DIR_BASE2		0x06B4
 #define R_MMU_DIR_BASE3		0x06C4
-#define R_RENDEC_STATUS		0x06D0
+#define R_MMU_MEM_REQ		0x06D0		/* bits 7:0: reads in flight */
 #define R_COMMS_BASE		0x2000
 #define R_FW_STATUS		0x2FD0
 #define R_FW_ID			0x2FD4
@@ -100,6 +100,7 @@
 
 #define CORE_ID_CTP		0x03038fff
 #define FW_SIGNATURE		0xA5A5A5A5
+#define MMU_PAUSE		0x2
 #define MMU_INVALIDATE		0x8
 #define FW_INVALIDATE_MMU	0x10
 #define INT_MTX_IRQ		0x4000
@@ -284,23 +285,37 @@ static int scu_cmd(struct msvdx_dev *m, u32 cmd, u32 sptr, u32 wbuf)
 	return (s & 2) ? (int)((s >> 16) & 0xff) : 0;
 }
 
+/* One read of zero is not enough: more reads may start right after it. */
+static int wait_mem_idle(struct msvdx_dev *m)
+{
+	for (int i = 0, idle = 0; i < 10000; i++) {
+		idle = (rd(m, R_MMU_MEM_REQ) & 0xff) ? 0 : idle + 1;
+		if (idle == 10)
+			return 0;
+		usleep_range(10, 20);
+	}
+	return -ETIMEDOUT;
+}
+
 static int core_reset_and_prep(struct msvdx_dev *m)
 {
-	int i, err = 0;
+	int i, err;
 
 	wr(m, R_MAN_CLK_ENABLE, 1); rd(m, R_MAN_CLK_ENABLE);
 	wr(m, R_MAN_CLK_ENABLE, 0x7f); rd(m, R_MAN_CLK_ENABLE);
+	/* no memory traffic while the core resets */
+	wr(m, R_MMU_CONTROL0, MMU_PAUSE); rd(m, R_MMU_CONTROL0);
+	err = wait_mem_idle(m);
 	wr(m, R_CONTROL, 0xfffffeff); rd(m, R_CONTROL);
 	wr(m, R_CONTROL, 0);
-	for (i = 0; i < 10000 && (rd(m, R_RENDEC_STATUS) & 0xff); i++)
-		usleep_range(100, 150);
-	if (rd(m, R_RENDEC_STATUS) & 0xff)
+	if (wait_mem_idle(m))
 		err = -ETIMEDOUT;
 	wr(m, R_CONTROL, 0x100);
 	for (i = 0; i < 10000 && (rd(m, R_CONTROL) & 0x100); i++)
 		usleep_range(100, 150);
 	if (rd(m, R_CONTROL) & 0x100)
 		err = -ETIMEDOUT;
+	wr(m, R_MMU_CONTROL0, 0);
 	wr(m, R_HOST_INT_ENAB, 0);		/* until the firmware runs again */
 	wr(m, R_INT_CLEAR, 0xffffffff);
 	wr(m, R_MAN_CLK_ENABLE, 1); rd(m, R_MAN_CLK_ENABLE);
@@ -441,15 +456,14 @@ static int fw_start(struct msvdx_dev *m)
 }
 
 /*
- * Stop the MTX, reset the core and take the clients' memory out of its reach:
+ * Reset the core and the MTX and take the clients' memory out of their reach:
  * the kernel's own directory only maps RENDEC. fw_start() brings it back.
  * Caller holds hw_lock.
  */
 static void fw_halt(struct msvdx_dev *m)
 {
-	wr(m, R_MTX_SOFT_RESET, 1);
 	if (core_reset_and_prep(m))
-		drm_err(&m->drm, "the core did not finish its reset\n");
+		drm_err(&m->drm, "the core did not go idle for its reset\n");
 	load_pd(m, mmu_pd_phys(&m->kmmu));
 }
 
