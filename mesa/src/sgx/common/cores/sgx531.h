@@ -56,6 +56,7 @@ static const struct sgx_core sgx_core_sgx531 = {
    /* 16x16 tiles, the end-of-tile program and the PBE words as the
     * SGX530's [HW]; the PDS data as the SGX545's [HW] */
    .host_tiled = true,
+   .zls_negative = true,
    .pds_interleave_2dwords = true,
    .pbe_bgra_only = true,
    .pbe_rows_only = true,

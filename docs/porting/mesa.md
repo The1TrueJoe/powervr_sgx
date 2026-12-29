@@ -231,6 +231,7 @@ the vendor driver's behavior, **[G]** a working guess.
 | `fsin`, `fsqrt`, `fminmax3`, `fdual`, `c10`, `efo_coissue`, ... | the instruction-set properties: false until a hardware test shows them ([isa.md](isa.md)) |
 | `host_tiled` | true only for a core whose frames are binned on the CPU (the SGX530, SGX531 and SGX535) |
 | `pbe_bgra_only`, `pbe_rows_only`, `zls_morton` | what its frames store: the PBE's formats and order, and the ZLS buffer's depth order (`sgx_resource.c` `zls_index`) |
+| `zls_negative` | the ZLS depth plane holds the negative of window depth (SGX531). Convert the sign on CPU reads and writes. |
 | `pbe_words_545`, `ht_bg_pdstask`, `ht_obj_pdstask`, `ht_pbe_side`, `ht_tile_mask`, `ht_one_tile_ends` | a host-tiled core's words (`sgx_frame530.c`): the PBE word form; the PDS task size of the background object (other sizes stall the 3D) and of the other objects; the end-of-tile emit's sideband; the tile word's tile mask; and whether a one-tile frame's tile word must end the render itself |
 | `ht_obj_ctl` | Fixed pixel object bits, including b15 where split blocks need it. Check a secondary load by reading uniforms and a tile with several objects. |
 | `ht_doutu1_temps`, `ht_exact_temps` | Grant the compiled temporary count in DOUTU words 1 and 2 or the larger SGX535 grant. With the first field off the pixel size supplies them. |

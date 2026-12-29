@@ -114,6 +114,7 @@ struct sgx_core {
                           (sgx_frame530.c) */
    unsigned linear_row_align; /* a linear level's rows: its width rounded up to
                                  this many texels, a power of two (0: 8) */
+   bool zls_negative; /* the stored float is the negative of window depth [HW] */
    bool zls_morton;    /* the ZLS buffer holds depth in 16x16 Morton tiles, so
                           a draw samples it in place; else 32x32 blocks of
                           rows (sgx_resource.c zls_index) */
