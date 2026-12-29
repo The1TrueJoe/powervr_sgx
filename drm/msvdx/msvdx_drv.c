@@ -1031,6 +1031,14 @@ static int msvdx_ioctl_submit(struct drm_device *dev, void *data, struct drm_fil
 	mutex_unlock(&ctx->lock);
 
 	dma_fence_init(&job->base, &job_fence_ops, &m->job_lock, m->fence_ctx, ++m->seqno);
+	/*
+	 * Before the job is on the list: the poller may finish it from then on,
+	 * and job_cleanup() drops the BOs and zeroes nbos.
+	 */
+	for (unsigned int i = 0; i < job->nbos; i++)
+		dma_resv_add_fence(job->bos[i]->resv, &job->base, DMA_RESV_USAGE_WRITE);
+	drm_gem_unlock_reservations(job->bos, job->nbos, &ww);
+
 	job->queued = jiffies;
 	spin_lock_irqsave(&m->job_lock, flags);
 	dma_fence_get(&job->base);		/* the inflight list's reference */
@@ -1050,9 +1058,6 @@ static int msvdx_ioctl_submit(struct drm_device *dev, void *data, struct drm_fil
 		spin_unlock_irqrestore(&m->job_lock, flags);
 		drm_err(&m->drm, "message queue stuck (%d); the firmware will be restarted\n", err);
 	}
-	for (unsigned int i = 0; i < job->nbos; i++)
-		dma_resv_add_fence(job->bos[i]->resv, &job->base, DMA_RESV_USAGE_WRITE);
-	drm_gem_unlock_reservations(job->bos, job->nbos, &ww);
 	a->seqno = job->base.seqno;
 	mutex_unlock(&m->hw_lock);
 	wake_up(&m->poll_wq);
