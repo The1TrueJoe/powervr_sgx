@@ -80,6 +80,7 @@
 #define R_CORE_REV		0x0640
 #define R_MMU_CONTROL0		0x0680
 #define R_MMU_CONTROL1		0x0688
+#define R_MMU_STATUS		0x068C
 #define R_MMU_CONTROL2		0x0690
 #define R_MMU_DIR_BASE0		0x0694
 #define R_MMU_DIR_BASE1		0x06A4
@@ -101,9 +102,12 @@
 #define CORE_ID_CTP		0x03038fff
 #define FW_SIGNATURE		0xA5A5A5A5
 #define MMU_PAUSE		0x2
+#define MMU_FLUSH		0x4
 #define MMU_INVALIDATE		0x8
 #define FW_INVALIDATE_MMU	0x10
 #define INT_MTX_IRQ		0x4000
+#define INT_MMU_FAULT		0x0f00
+#define MMU_STATUS_NO_PAGE	0x1
 
 #define MSG_INIT		0x80
 #define MSG_COMPLETED		0xC0
@@ -181,6 +185,7 @@ struct msvdx_dev {
 	atomic_t irqs, rescues, irq_late;
 
 	struct msvdx_mmu kmmu;		/* kernel range only */
+	struct page *sink[3];		/* directory, table and page; see mmu_sink() */
 	struct page **rendec;
 	unsigned int rendec_n;
 	u32 init_msg[4];
@@ -286,6 +291,46 @@ static int scu_cmd(struct msvdx_dev *m, u32 cmd, u32 sptr, u32 wbuf)
 	return (s & 2) ? (int)((s >> 16) & 0xff) : 0;
 }
 
+/*
+ * After a page fault the access that missed stays pending, and the core can't
+ * go idle for its reset. Give it a directory where every address leads to one
+ * spare page, so that it ends there.
+ */
+static void mmu_sink(struct msvdx_dev *m)
+{
+	u32 pd = (u32)page_to_phys(m->sink[0]);
+
+	wr(m, R_MMU_DIR_BASE0, pd);
+	wr(m, R_MMU_DIR_BASE1, pd);
+	wr(m, R_MMU_DIR_BASE2, pd);
+	wr(m, R_MMU_DIR_BASE3, pd);
+	wr(m, R_MMU_CONTROL0, MMU_PAUSE | MMU_FLUSH);
+	wr(m, R_INT_CLEAR, INT_MMU_FAULT);
+}
+
+static int mmu_sink_init(struct msvdx_dev *m)
+{
+	for (int i = 2; i >= 0; i--) {
+		u32 *e;
+
+		m->sink[i] = alloc_page(GFP_KERNEL | __GFP_ZERO);
+		if (!m->sink[i])
+			return -ENOMEM;
+		e = page_address(m->sink[i]);
+		for (int k = 0; i < 2 && k < 1024; k++)
+			e[k] = (u32)page_to_phys(m->sink[i + 1]) | PTE_VALID;
+		flush_range(e, PAGE_SIZE);
+	}
+	return 0;
+}
+
+static void mmu_sink_fini(struct msvdx_dev *m)
+{
+	for (int i = 0; i < 3; i++)
+		if (m->sink[i])
+			__free_page(m->sink[i]);
+}
+
 /* One read of zero is not enough: more reads may start right after it. */
 static int wait_mem_idle(struct msvdx_dev *m)
 {
@@ -306,6 +351,8 @@ static int core_reset_and_prep(struct msvdx_dev *m)
 	wr(m, R_MAN_CLK_ENABLE, 0x7f); rd(m, R_MAN_CLK_ENABLE);
 	/* no memory traffic while the core resets */
 	wr(m, R_MMU_CONTROL0, MMU_PAUSE); rd(m, R_MMU_CONTROL0);
+	if ((rd(m, R_INT_STATUS) & INT_MMU_FAULT) && (rd(m, R_MMU_STATUS) & MMU_STATUS_NO_PAGE))
+		mmu_sink(m);
 	err = wait_mem_idle(m);
 	wr(m, R_CONTROL, 0xfffffeff); rd(m, R_CONTROL);
 	wr(m, R_CONTROL, 0);
@@ -1324,6 +1371,8 @@ static int msvdx_probe(struct platform_device *pdev)
 	err = mmu_init(&m->kmmu);
 	if (!err)
 		err = rendec_init(m);
+	if (!err)
+		err = mmu_sink_init(m);
 	if (err)
 		goto err_mem;
 
@@ -1353,6 +1402,7 @@ err_fw:
 	fw_stop(m);
 	irq_teardown(m);
 err_mem:
+	mmu_sink_fini(m);
 	rendec_fini(m);
 	mmu_fini(&m->kmmu, 0);
 	return err;
@@ -1378,6 +1428,7 @@ static void msvdx_remove(struct platform_device *pdev)
 	cleanup_jobs(&failed);
 	ctx_put(m->cur);
 	m->cur = NULL;
+	mmu_sink_fini(m);
 	rendec_fini(m);
 	mmu_fini(&m->kmmu, 0);
 }
