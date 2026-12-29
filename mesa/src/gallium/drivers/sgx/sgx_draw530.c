@@ -144,12 +144,12 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
       const float *p = t[i]->v;
 
       if (st->prog) {
-         /* gl_FragCoord: each corner's own x, y, z and 1/w, after any cut */
          if (st->fc_set >= 0) {
             memcpy(fc[i], p + 4, sizeof(fc[i]));
-            memcpy(fc[i] + 4 * st->fc_set, p, 4 * sizeof(float));
+            sgxws_ht_program_vert(&hv[i], p, fc[i], st->fc_set);
+         } else {
+            sgxws_ht_vert(&hv[i], p, p + 4, NULL);
          }
-         sgxws_ht_vert(&hv[i], p, st->fc_set >= 0 ? fc[i] : p + 4, NULL);
       } else if (st->textured) {
          sgxws_ht_vert(&hv[i], p, p + 4, st->tcol >= 0 ? p + 6 : NULL);
       } else {
@@ -590,11 +590,7 @@ ht_vb_unmap_vertices(struct vbuf_render *vr, uint16_t min, uint16_t max)
       float *p = r->verts + i * r->stride;
 
       if (st->prog) {
-         /* gl_FragCoord's set (no output: draw left it zero) is the corner's
-          * own x, y, z and 1/w */
-         if (st->fc_set >= 0)
-            memcpy(p + 4 + 4 * st->fc_set, p, 4 * sizeof(float));
-         sgxws_ht_vert(&r->hv[i], p, p + 4, NULL);
+         sgxws_ht_program_vert(&r->hv[i], p, p + 4, st->fc_set);
       } else if (st->textured) {
          sgxws_ht_vert(&r->hv[i], p, p + 4, st->tcol >= 0 ? p + 6 : NULL);
       } else {

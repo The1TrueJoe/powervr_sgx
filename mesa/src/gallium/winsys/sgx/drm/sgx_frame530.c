@@ -448,6 +448,23 @@ sgxws_ht_vert(struct sgxws_ht_vert *v, const float *xyzw, const float *attr, con
                   : 0;
 }
 
+/* gl_FragCoord is a non-perspective set. Interpolate from the same
+ * positions the ISP rasterizes: using the unrounded corners shifts the
+ * pixel centers by a different amount on each triangle. */
+void
+sgxws_ht_program_vert(struct sgxws_ht_vert *v, const float *xyzw, float *attr, int fc_set)
+{
+   sgxws_ht_vert(v, xyzw, attr, NULL);
+   if (fc_set >= 0) {
+      float *fc = attr + 4 * fc_set;
+
+      fc[0] = ((int)(v->xy >> 16) - 0x4000) / 16.0f;
+      fc[1] = ((int)(v->xy & 0xffff) - 0x4000) / 16.0f;
+      fc[2] = xyzw[2];
+      fc[3] = xyzw[3];
+   }
+}
+
 /* A clear after draws: two triangles over the target, in the streams' order.
  * wmask: all of the color or none */
 int

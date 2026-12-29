@@ -844,6 +844,7 @@ struct sgxws_ht_vert {
 };
 void sgxws_ht_vert(struct sgxws_ht_vert *v, const float *xyzw, const float *attr,
                    const float *rgba);
+void sgxws_ht_program_vert(struct sgxws_ht_vert *v, const float *xyzw, float *attr, int fc_set);
 /* sgxws_ht_tri over such vertices, each its color */
 int sgxws_ht_tri_v(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3]);
 int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
