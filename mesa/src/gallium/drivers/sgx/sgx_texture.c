@@ -377,8 +377,11 @@ sgx_tex_zls_shape(const struct pipe_resource *prsc)
 }
 
 static unsigned
-depth_pitch(unsigned w)
+depth_pitch(const struct pipe_resource *prsc, unsigned w)
 {
+   /* The host tiler's linear sampler uses the core's implicit row pitch. */
+   if (sgx_screen(prsc->screen)->core->host_tiled)
+      return align(w, sgx_tex_row_align(prsc->screen));
    return align(w, 32);
 }
 
@@ -650,7 +653,7 @@ word_index(const struct pipe_resource *prsc, unsigned w, unsigned h, unsigned x,
    if (sgx_tex_word_chain(prsc))
       return twiddled(w, h) ? twiddle_index(prsc, w, h, x, y)
                             : (size_t)y * sgx_tex_row_pitch(prsc, w, h) + x;
-   return (size_t)y * depth_pitch(dev_width(prsc->format, w)) + x;
+   return (size_t)y * depth_pitch(prsc, dev_width(prsc->format, w)) + x;
 }
 
 static size_t
@@ -690,7 +693,7 @@ chain_offset(const struct pipe_resource *prsc, unsigned level)
       unsigned w = u_minify(prsc->width0, l), h = u_minify(prsc->height0, l);
 
       off += word32 && !sgx_tex_word_chain(prsc)
-                ? (size_t)depth_pitch(dev_width(prsc->format, w)) * h * 4
+                ? (size_t)depth_pitch(prsc, dev_width(prsc->format, w)) * h * 4
                 : level_bytes(prsc, w, h, bpp);
       if (rows544(prsc) || sgx_tex_ht_chain_needed(prsc))
          off = align64(off, ROWS544_ALIGN);
@@ -887,7 +890,7 @@ atlas_bytes(const struct pipe_resource *prsc, unsigned level)
    unsigned bpp = sgx_tex_bpp(prsc->format);
 
    if (sgx_tex_word32(prsc->format) && !sgx_tex_word_chain(prsc))
-      return (size_t)depth_pitch(dev_width(prsc->format, w)) * h * 4;
+      return (size_t)depth_pitch(prsc, dev_width(prsc->format, w)) * h * 4;
    return level_bytes(prsc, w, h, bpp);
 }
 
@@ -1676,7 +1679,7 @@ copy_rect_s(struct sgx_resource *res, unsigned level, int plane,
          depth_chain_rect(prsc, w, h, src, src_stride, cbpp, dst, x0, y0, x1,
                           y1);
       } else {
-         size_t pitch = (size_t)depth_pitch(w) * 4;
+         size_t pitch = (size_t)depth_pitch(prsc, w) * 4;
 
          for (unsigned y = y0; y < y1; y++)
             util_format_unpack_z_float(
@@ -2056,12 +2059,12 @@ encode_volume_slice(struct sgx_resource *res, unsigned level, unsigned z,
    size_t ps = sgx_tex_plane_stride(prsc);
    /* the temp holds one slice on the rows encode_rect writes it on: a word
     * format's are the plane's (word_index: a volume isn't a twiddled chain,
-    * so depth_pitch's 32-texel rows), not a linear level's (sgx_tex_row_pitch
+    * so depth_pitch's rows), not a linear level's (sgx_tex_row_pitch
     * on 8), and a volume's every level goes through here: an RGBA32F one's
     * mip chain wrote this temp four rows deep into the next level's
     * (sampler3d_float_fragment aborted with a corrupted heap) */
    bool word32 = sgx_tex_raw32(prsc->format);
-   size_t pitch = word32 ? (size_t)depth_pitch(dev_width(prsc->format, w)) * 4
+   size_t pitch = word32 ? (size_t)depth_pitch(prsc, dev_width(prsc->format, w)) * 4
                          : (size_t)sgx_tex_row_pitch(prsc, w, h) * bpp;
    uint32_t tx[256], ty[256], tz[256];
    uint8_t *tmp, *base;
@@ -2849,7 +2852,7 @@ tex_words(const struct pipe_sampler_view *view,
        * atlas is this strided surface six faces tall (sgx_lower_npot_cube), so
        * its words carry the pitch the program's level state needs. */
       unsigned dw = dev_width(prsc->format, w);
-      unsigned p = depth_pitch(dw) - 1;
+      unsigned p = depth_pitch(prsc, dw) - 1;
 
       sgx_pack(&t[0], TEXSTATE_STRIDED_WORD0, t0)
       {

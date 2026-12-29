@@ -1219,7 +1219,11 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    /* a linear texture's levels aren't a chain the TPU knows (chain_offset
     * stores them apart): its base level is sampled alone */
    bool chain = sgx_tex_ht_chain_needed(view->texture);
+   /* Depth is uploaded in F32 rows unless its levels form a twiddled
+    * chain. Match the sampler to the copy sgx_tex_encode_box wrote. */
    bool twiddled = chain || sgx_tex_twiddled(view->texture, w, h);
+   if (sgx_tex_depth(view->texture->format) && !sgx_tex_word_chain(view->texture))
+      twiddled = false;
 
    if (mips && (!res->texture || !twiddled))
       mips = false;
