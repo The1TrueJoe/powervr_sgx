@@ -684,8 +684,8 @@ static struct drm_gem_object *ta_client_bo(struct pvrsgx_vm *vm, u64 addr, u64 b
  * The client's background block into ta->bg, read through a mapping of only
  * the page or two of its BO that hold it (pvrsgx_gem_read()).
  */
-static int ta_bg_copy(struct pvrsgx_device *sdev, struct pvrsgx_vm *vm, struct pvrsgx_ta_ctx *ta,
-		      u64 addr)
+static int ta_bg_copy(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *cache,
+		      struct pvrsgx_vm *vm, struct pvrsgx_ta_ctx *ta, u64 addr)
 {
 	u64 off = 0;
 	struct drm_gem_object *obj = ta_client_bo(vm, addr, SGX544_TA_BG_BYTES, &off);
@@ -693,7 +693,8 @@ static int ta_bg_copy(struct pvrsgx_device *sdev, struct pvrsgx_vm *vm, struct p
 
 	if (!obj)
 		return -EINVAL;
-	err = pvrsgx_kobj_new(sdev, &ta->bg, PVRSGX_KRANGE_3DPARAMS, SGX544_TA_BG_BYTES, 0, vm);
+	err = pvrsgx_kobj_new_cached(sdev, cache, &ta->bg, PVRSGX_KRANGE_3DPARAMS,
+				     SGX544_TA_BG_BYTES, vm, true);
 	if (!err)
 		err = pvrsgx_gem_read(obj, off, kobj_cpu(ta->bg), SGX544_TA_BG_BYTES);
 	drm_gem_object_put(obj);
@@ -724,6 +725,7 @@ int pvrsgx_ta_job_init(struct pvrsgx_job *job)
 	struct pvrsgx_transfer_job *tj = &job->transfer;
 	const struct drm_powervr_sgx_ext_sgx544_ta *e = &tj->xfer.sgx544_ta;
 	struct pvrsgx_vm *vm = job->ctx->vm;
+	struct pvrsgx_kobj_cache *cache = &job->ctx->kobjs;
 	struct pvrsgx_ta_ctx *ta;
 	u32 tiles_x, tiles_y, big, m, err, ncores, tail_bytes;
 	struct pvrsgx_sgx544_tiling tiling;
@@ -773,30 +775,29 @@ int pvrsgx_ta_job_init(struct pvrsgx_job *job)
 		ta->frame_off = tail_bytes;
 		tail_bytes += SGX544_TA_FRAME_BUF_BYTES;
 	}
-	err = pvrsgx_kobj_new(sdev, &ta->state, PVRSGX_KRANGE_TADATA, SGX544_TA_STATE_BYTES, 0, vm);
-	err = err ?: pvrsgx_kobj_new(sdev, &ta->tail, PVRSGX_KRANGE_TADATA, tail_bytes, 0, vm);
+	/*
+	 * A transfer's (the last argument): freed or reused after a later
+	 * transfer, not a render, has finished. Counted against renders, which a
+	 * TA transfer never runs, each job's pair would keep its pages and its VM
+	 * until a restart or unbind. The context's idle ones are reused first.
+	 */
+	err = pvrsgx_kobj_new_cached(sdev, cache, &ta->state, PVRSGX_KRANGE_TADATA,
+				     SGX544_TA_STATE_BYTES, vm, true);
+	err = err ?: pvrsgx_kobj_new_cached(sdev, cache, &ta->tail, PVRSGX_KRANGE_TADATA,
+					    tail_bytes, vm, true);
 	if (err)
 		goto fail;
 	if (ta->frame_off)
 		memset((u8 *)kobj_cpu(ta->tail) + ta->frame_off, 0, SGX544_TA_FRAME_BUF_BYTES);
 	/*
-	 * A transfer's: freed after a later transfer, not a render, has
-	 * finished. Counted against renders, which a TA transfer never runs,
-	 * each job's pair would keep its pages and its VM until a restart or
-	 * unbind.
-	 */
-	ta->state->transfer = true;
-	ta->tail->transfer = true;
-	/*
 	 * A render's scene always gives the 3D the PB's base (sgx544-a31-plan.md,
 	 * stage 7), so its background block is always copied into its reach.
 	 */
 	if (scene) {
-		err = pvrsgx_kobj_new(sdev, &ta->areas, PVRSGX_KRANGE_TADATA, SGX544_TA_SCENE_BYTES,
-				      0, vm);
+		err = pvrsgx_kobj_new_cached(sdev, cache, &ta->areas, PVRSGX_KRANGE_TADATA,
+					     SGX544_TA_SCENE_BYTES, vm, true);
 		if (err)
 			goto fail;
-		ta->areas->transfer = true;
 		if (PVRSGX_PROBE(pvrsgx_sgx544_ta_render_dpm) & SGX544_TA_RENDER_DPM_04C0_FLAG) {
 			err = pvrsgx_kobj_new(sdev, &ta->buf_04c0, PVRSGX_KRANGE_TADATA,
 					      SGX544_TA_04C0_BYTES, 0, vm);
@@ -807,10 +808,9 @@ int pvrsgx_ta_job_init(struct pvrsgx_job *job)
 		}
 	}
 	if (scene || PVRSGX_PROBE(pvrsgx_sgx544_ta_bg_in_pb)) {
-		err = ta_bg_copy(sdev, vm, ta, tj->xfer.base.bg_block_addr);
+		err = ta_bg_copy(sdev, cache, vm, ta, tj->xfer.base.bg_block_addr);
 		if (err)
 			goto fail;
-		ta->bg->transfer = true;
 	}
 	/* Bring-up: the client's tail pointers, mapped to be logged during the pass. */
 	if (PVRSGX_PROBE(pvrsgx_sgx544_ta_dump_words) &&
@@ -840,14 +840,17 @@ fail:
 void pvrsgx_ta_job_fini(struct pvrsgx_job *job)
 {
 	struct pvrsgx_device *sdev = job->ctx->sdev;
+	struct pvrsgx_kobj_cache *cache = &job->ctx->kobjs;
 	struct pvrsgx_ta_ctx *ta = job->transfer.ta;
 
 	if (!ta)
 		return;
-	/* Never sent to the GPU: freed now. Sent: after the job has finished. */
-	pvrsgx_kobj_drop_sent(sdev, &ta->tail, ta->sent);
-	if (ta->areas)
-		pvrsgx_kobj_drop_sent(sdev, &ta->areas, ta->sent);
+	/*
+	 * Never sent to the GPU: freed now. Sent: kept for the context's next
+	 * jobs, or freed after the job has finished.
+	 */
+	pvrsgx_kobj_drop_cached(sdev, cache, &ta->tail, ta->sent);
+	pvrsgx_kobj_drop_cached(sdev, cache, &ta->areas, ta->sent);
 	if (ta->buf_04c0) {
 		u32 left = SGX544_TA_04C0_LOG_WORDS;
 
@@ -856,13 +859,12 @@ void pvrsgx_ta_job_fini(struct pvrsgx_job *job)
 				     &left);
 		pvrsgx_kobj_drop_sent(sdev, &ta->buf_04c0, ta->sent);
 	}
-	if (ta->bg)
-		pvrsgx_kobj_drop_sent(sdev, &ta->bg, ta->sent);
+	pvrsgx_kobj_drop_cached(sdev, cache, &ta->bg, ta->sent);
 	if (ta->tail_obj) {
 		drm_gem_vunmap(ta->tail_obj, &ta->tail_map);
 		drm_gem_object_put(ta->tail_obj);
 	}
-	pvrsgx_kobj_drop_sent(sdev, &ta->state, ta->sent);
+	pvrsgx_kobj_drop_cached(sdev, cache, &ta->state, ta->sent);
 	pvrsgx_tskip_job_fini(job);
 	if (ta->pb) {
 		pvrsgx_pb_put(ta->pb);

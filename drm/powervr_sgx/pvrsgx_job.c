@@ -674,6 +674,7 @@ static void context_release(struct kref *ref)
 	struct pvrsgx_context *ctx = container_of(ref, struct pvrsgx_context, ref);
 	struct pvrsgx_device *sdev = ctx->sdev;
 
+	pvrsgx_kobj_cache_fini(sdev, &ctx->kobjs);
 	pvrsgx_render_ctx_fini(sdev, ctx);
 	pvrsgx_transfer_ctx_fini(sdev, ctx);
 	/*
@@ -2011,6 +2012,7 @@ int pvrsgx_ioctl_create_context(struct drm_device *drm, void *data, struct drm_f
 	ctx->sdev = sdev;
 	ctx->type = args->type;
 	ctx->usage = pvrsgx_usage_get(sfile->usage);
+	pvrsgx_kobj_cache_init(&ctx->kobjs);
 	kref_init(&ctx->ref);
 	err = ctx->type == DRM_POWERVR_SGX_CTX_TYPE_RENDER ?
 	      pvrsgx_render_ctx_init(sdev, ctx, args->param_buffer_pages) :
