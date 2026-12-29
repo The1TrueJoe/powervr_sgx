@@ -471,8 +471,8 @@ struct sgx_pipe_shader {
    /* geometry: its passes for the vertex shaders it was drawn with */
    struct sgx_gs_variant *gs_variants;
    unsigned n_gs_variants;
-   /* a host-tiled core's vertex shader (sgx_draw530.c): st's NIR, kept for
-    * the draw module, and the draw module's shader from it */
+   /* A host-tiled core keeps the vertex NIR for the draw module and the
+    * fragment NIR for texture variants (sgx_fs_for_ht). */
    struct nir_shader *ht_nir;
    struct draw_vertex_shader *ht_dvs;
    /* and a compiled fragment program's: the winsys's record, and the VAR
