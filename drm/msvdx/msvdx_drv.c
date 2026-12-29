@@ -156,13 +156,14 @@ struct msvdx_bo {
 	struct drm_gem_shmem_object base;
 	struct msvdx_ctx *ctx;
 	struct drm_mm_node node;
+	atomic_t failed;		/* a job using it failed; BO_WAIT reports it once */
 };
 
 struct msvdx_job {
 	struct dma_fence base;
 	struct list_head node;
 	u16 fw_first, fw_last;
-	unsigned long queued;
+	unsigned long started;		/* when it was queued, or the job before it ended */
 	struct msvdx_ctx *ctx;
 	struct drm_gem_object **bos;
 	unsigned int nbos;
@@ -512,10 +513,22 @@ static inline bool fw_after(u16 a, u16 b)
 	return diff >= 0;
 }
 
+/*
+ * Fail a job, but keep that in its BOs: a later submit can replace the fence
+ * before anyone looks at it. Caller holds job_lock.
+ */
+static void job_fail_locked(struct msvdx_job *job, int error)
+{
+	for (unsigned int i = 0; i < job->nbos; i++)
+		atomic_set(&to_bo(job->bos[i])->failed, 1);
+	dma_fence_set_error(&job->base, error);
+}
+
 /* Signal the jobs a firmware message closes; caller holds job_lock. */
 static void complete_locked(struct msvdx_dev *m, u16 fence, int error, struct list_head *done)
 {
 	struct msvdx_job *job, *tmp;
+	bool ended = false;
 
 	list_for_each_entry_safe(job, tmp, &m->inflight, node) {
 		bool in_job = fw_after(fence, job->fw_first) && fw_after(job->fw_last, fence);
@@ -523,12 +536,17 @@ static void complete_locked(struct msvdx_dev *m, u16 fence, int error, struct li
 		if (!fw_after(fence, job->fw_first))
 			break;
 		if (error && in_job)
-			dma_fence_set_error(&job->base, error);
+			job_fail_locked(job, error);
 		if (fw_after(fence, job->fw_last) || (error && in_job)) {
+			ended = true;
 			dma_fence_signal_locked(&job->base);
 			list_move_tail(&job->node, done);
 		}
 	}
+	/* the next one's turn */
+	job = list_first_entry_or_null(&m->inflight, struct msvdx_job, node);
+	if (ended && job)
+		job->started = jiffies;
 }
 
 /*
@@ -544,7 +562,7 @@ static void halt_and_fail(struct msvdx_dev *m, int error, struct list_head *fail
 	fw_halt(m);
 	spin_lock_irqsave(&m->job_lock, flags);
 	list_for_each_entry(job, &m->inflight, node) {
-		dma_fence_set_error(&job->base, error);
+		job_fail_locked(job, error);
 		dma_fence_signal_locked(&job->base);
 	}
 	list_splice_tail_init(&m->inflight, failed);
@@ -614,7 +632,7 @@ static unsigned int poll_once(struct msvdx_dev *m)
 	}
 	/* a job the firmware never answered */
 	job = list_first_entry_or_null(&m->inflight, struct msvdx_job, node);
-	if (job && !m->fw_dead && time_after(jiffies, job->queued + JOB_TIMEOUT)) {
+	if (job && !m->fw_dead && time_after(jiffies, job->started + JOB_TIMEOUT)) {
 		drm_err_ratelimited(&m->drm, "decode timed out (fence %04x); restarting the firmware\n",
 				    job->fw_last);
 		m->fw_dead = true;
@@ -1103,7 +1121,7 @@ static int msvdx_ioctl_submit(struct drm_device *dev, void *data, struct drm_fil
 		dma_resv_add_fence(job->bos[i]->resv, &job->base, DMA_RESV_USAGE_WRITE);
 	drm_gem_unlock_reservations(job->bos, job->nbos, &ww);
 
-	job->queued = jiffies;
+	job->started = jiffies;
 	spin_lock_irqsave(&m->job_lock, flags);
 	dma_fence_get(&job->base);		/* the inflight list's reference */
 	list_add_tail(&job->node, &m->inflight);
@@ -1150,9 +1168,7 @@ out_msgs:
 static int msvdx_ioctl_bo_wait(struct drm_device *dev, void *data, struct drm_file *file)
 {
 	struct drm_msvdx_bo_wait *a = data;
-	struct dma_resv_iter it;
 	struct drm_gem_object *obj;
-	struct dma_fence *f;
 	unsigned long timeout;
 	long ret;
 	int err = 0;
@@ -1173,13 +1189,8 @@ static int msvdx_ioctl_bo_wait(struct drm_device *dev, void *data, struct drm_fi
 		err = -ETIME;
 	else if (ret < 0)
 		err = ret;
-	if (!err) {
-		dma_resv_iter_begin(&it, obj->resv, DMA_RESV_USAGE_READ);
-		dma_resv_for_each_fence_unlocked(&it, f)
-			if (f->ops == &job_fence_ops && f->error)
-				err = -EIO;
-		dma_resv_iter_end(&it);
-	}
+	if (!err && atomic_xchg(&to_bo(obj)->failed, 0))
+		err = -EIO;
 	drm_gem_object_put(obj);
 	return err;
 }
