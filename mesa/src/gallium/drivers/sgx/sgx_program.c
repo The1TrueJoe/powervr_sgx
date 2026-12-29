@@ -5856,6 +5856,7 @@ struct dep_lod_data {
    uint32_t units;  /* dep_mip */
    uint32_t planar; /* units read a plane at a time: dependent anyway */
    bool no_pds;     /* every sample dependent (no_pds_samples) */
+   uint32_t nearest; /* pick the nearer level before an explicit LOD sample */
 };
 
 /* the units a fragment shader's implicit-LOD dependent samples read */
@@ -6064,11 +6065,15 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
       nir_tex_instr_remove_src(tex, bi);
    }
    if (cube || vol) {
+      nir_def *lod = cube ? cube_lod(b, tex, coord, dx, dy, bi >= 0)
+                          : grad_lod(b, tex, dx, dy);
+
+      /* On SGX531 an explicit cube LOD of 0.6 or 0.8 selects level 0.
+       * Give a nearest mip filter the integer level, ties to the lower. */
+      if (d->nearest & u)
+         lod = nir_fceil(b, nir_fadd_imm(b, lod, -0.5f));
       tex->op = nir_texop_txl;
-      nir_tex_instr_add_src(
-         tex, nir_tex_src_lod,
-         cube ? cube_lod(b, tex, coord, dx, dy, bi >= 0)
-              : grad_lod(b, tex, dx, dy));
+      nir_tex_instr_add_src(tex, nir_tex_src_lod, lod);
       return true;
    }
    tex->op = nir_texop_txd;
@@ -8217,7 +8222,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       struct dep_lod_data d = {
          dep_mip,
          so->r32x4 | so->r32x2 | so->f16x2 | (so->srgb16 & ~so->n16_pds),
-         so->no_pds_samples};
+         so->no_pds_samples, so->ht_mip_nearest};
 
       nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_dep_lod,
@@ -9624,12 +9629,14 @@ sgx_create_shader_state(struct pipe_context *pctx,
       if (!fixed && so->ht_why)
          fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n",
                  so->ht_why);
-      /* At draw time a sampler can read a depth word or an NPOT cube
-       * atlas (sgx_fs_for_ht). Both need a different program. */
-      if (!BITSET_IS_EMPTY(ht_fs->info.textures_used))
+      /* The views and mip filters decide the program for depth and
+       * cube reads at draw time (sgx_fs_for_ht). */
+      if (!BITSET_IS_EMPTY(ht_fs->info.textures_used)) {
+         so->dep_lod_units = dep_lod_units(ht_fs, false);
          so->ht_nir = ht_fs;
-      else
+      } else {
          ralloc_free(ht_fs);
+      }
    }
 
    if ((sgx_drv_debug & SGX_DEBUG_NIR) || (!so->kind && !ctx->warned_shader)) {
@@ -10800,7 +10807,7 @@ struct sgx_pipe_shader *
 sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
 {
    struct sgx_pipe_shader **slot;
-   uint32_t m = 0, depth = 0;
+   uint32_t m = 0, depth = 0, dep_mip = 0, nearest = 0;
    unsigned unit;
 
    if (!fs->ht_nir)
@@ -10812,14 +10819,31 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
          continue;
       if (sgx_tex_depth(v->texture->format))
          depth |= 1u << unit;
-      if (v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture))
+      if (v->target != PIPE_TEXTURE_CUBE)
+         continue;
+      if (sgx_tex_npot_cube(v->texture)) {
          m |= 1u << unit;
+         continue;
+      }
+      /* A dependent cube sample's implicit LOD is coarse. Compute it
+       * from the direction before adding the bias (lower_dep_lod). */
+      const struct pipe_sampler_state *s = ctx->samplers[unit];
+      if ((fs->dep_lod_units >> unit & 1) && s &&
+          s->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+          v->u.tex.last_level > v->u.tex.first_level) {
+         dep_mip |= 1u << unit;
+         if (s->min_mip_filter == PIPE_TEX_MIPFILTER_NEAREST)
+            nearest |= 1u << unit;
+      }
    }
-   if (!m && !depth)
+   if (!m && !depth && !dep_mip)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && !fs->variants_srgb[i]->failed &&
-          fs->variants_srgb[i]->npot_cube == m && fs->variants_srgb[i]->depth == depth)
+          fs->variants_srgb[i]->npot_cube == m &&
+          fs->variants_srgb[i]->depth == depth &&
+          fs->variants_srgb[i]->dep_mip == dep_mip &&
+          fs->variants_srgb[i]->ht_mip_nearest == nearest)
          return fs->variants_srgb[i];
    }
    slot = &fs->variants_srgb[fs->next_variant_srgb++ % ARRAY_SIZE(fs->variants_srgb)];
@@ -10830,8 +10854,11 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
    (*slot)->depth_pa = -1;
    (*slot)->npot_cube = m;
    (*slot)->depth = depth;
-   (*slot)->ht_compiled = compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL,
-                                         false, depth, NULL, 0, 0, 0, 0, false, false);
+   (*slot)->dep_mip = dep_mip;
+   (*slot)->ht_mip_nearest = nearest;
+   (*slot)->ht_compiled =
+      compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL, false,
+                     depth, NULL, 0, 0, dep_mip, 0, false, false);
    if (!(*slot)->ht_compiled) {
       destroy_variant(ctx, *slot);
       *slot = NULL;

@@ -13,6 +13,8 @@
  *  1. textureCube(s, d * one): the coordinate computed in the program
  *  2. textureCube(s, vec3(-1, ..., ...)): a face's direction built from a
  *     vec2 in the program, mediump (dEQP's texture.specification cube shader)
+ *  3. a bias varying from -0.225 to 0.225.  log2(64 * 0.9 / width)
+ *     is 1.848 or 0.848, so both ends still round to the same level.
  * Every pixel is compared; GLES2, SGX_DEBUG unset.
  *
  *   sgx_cubelod
@@ -142,6 +144,9 @@ main(void)
        "void main(){ vec2 v = d.xy * 0.5 + 0.5;"
        " gl_FragColor = textureCube(s, vec3(-1.0, -(v.y * 2.0 - 1.0),"
        " v.x * 2.0 - 1.0)); }\n"},
+      {"3 varying bias",
+       "precision mediump float; uniform samplerCube s; varying vec3 d;\n"
+       "void main(){ gl_FragColor = textureCube(s, d, d.x * 0.25); }\n"},
    };
    static const int vws[] = {16, 32};
    static unsigned char a[W * W * 4], b[W * W * 4];
