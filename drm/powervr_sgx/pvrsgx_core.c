@@ -515,7 +515,8 @@ static const struct pvrsgx_core_family families[] = {
 		/* Its task's stores to EDMPROTECT pages fault. */
 		.data_no_edmprotect = true,
 		/* With edm_init. */
-		.event_pds_data = { SGX530_CR_EVENT_PDS_DATA0_INIT, SGX530_CR_EVENT_PDS_DATA1_INIT },
+		.event_pds_data = { SGX530_CR_EVENT_PDS_DATA0_INIT,
+				    SGX530_CR_EVENT_PDS_DATA1_INIT },
 		/*
 		 * The vendor stack's TA command for a 64x64 target on an OMAP3630
 		 * board: 4x4 tiles, so 16x16 ones; screen (h-1)<<12 | (w-1); TE AA 0;
@@ -593,7 +594,8 @@ static const struct pvrsgx_core_family families[] = {
 			  PVRSGX_QUIRK_CLOCKS_ON,
 		.event_pds_guessed = true,
 		.edm_launch = true,
-		.event_pds_data = { SGX530_CR_EVENT_PDS_DATA0_INIT, SGX530_CR_EVENT_PDS_DATA1_INIT },
+		.event_pds_data = { SGX530_CR_EVENT_PDS_DATA0_INIT,
+				    SGX530_CR_EVENT_PDS_DATA1_INIT },
 		.tile_w_log2 = 5,
 		.rtds_line = 64,
 		.screen_y_shift = 16,
