@@ -1394,7 +1394,10 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          clear_isp.a |= 1u << 20;
 
       if (load >= 0) {
-         const float uv[3][2] = {{2.0f * s->w / t->stride, 0}, {0, 2}, {0, 0}};
+         /* The triangle extends through the last tile. Keep a texel per
+          * pixel also when the last row of tiles is only partly covered. */
+         const float uv[3][2] = {
+            {2.0f * s->w / t->stride, 0}, {0, 2.0f * bottom / s->h}, {0, 0}};
 
          pds[2] = tex_prims[load];
          object_tex(w + HT_CLEAR / 4, pds, uv, NULL, &clear_isp, vtx, z, one);
