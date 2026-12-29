@@ -25,6 +25,7 @@
 #include "pvrsgx_device.h"
 #include "pvrsgx_fw.h"
 #include "pvrsgx_fwif.h"
+#include "pvrsgx_gem.h"
 #include "pvrsgx_job.h"
 #include "pvrsgx_kobj.h"
 #include "pvrsgx_mmu.h"
@@ -679,11 +680,13 @@ static struct drm_gem_object *ta_client_bo(struct pvrsgx_vm *vm, u64 addr, u64 b
 	return obj;
 }
 
-/* The client's background block into ta->bg, read through its BO's mapping. */
+/*
+ * The client's background block into ta->bg, read through a mapping of only
+ * the page or two of its BO that hold it (pvrsgx_gem_read()).
+ */
 static int ta_bg_copy(struct pvrsgx_device *sdev, struct pvrsgx_vm *vm, struct pvrsgx_ta_ctx *ta,
 		      u64 addr)
 {
-	struct iosys_map map;
 	u64 off = 0;
 	struct drm_gem_object *obj = ta_client_bo(vm, addr, SGX544_TA_BG_BYTES, &off);
 	int err;
@@ -692,11 +695,7 @@ static int ta_bg_copy(struct pvrsgx_device *sdev, struct pvrsgx_vm *vm, struct p
 		return -EINVAL;
 	err = pvrsgx_kobj_new(sdev, &ta->bg, PVRSGX_KRANGE_3DPARAMS, SGX544_TA_BG_BYTES, 0, vm);
 	if (!err)
-		err = drm_gem_vmap(obj, &map);
-	if (!err) {
-		iosys_map_memcpy_from(kobj_cpu(ta->bg), &map, off, SGX544_TA_BG_BYTES);
-		drm_gem_vunmap(obj, &map);
-	}
+		err = pvrsgx_gem_read(obj, off, kobj_cpu(ta->bg), SGX544_TA_BG_BYTES);
 	drm_gem_object_put(obj);
 	return err;
 }
