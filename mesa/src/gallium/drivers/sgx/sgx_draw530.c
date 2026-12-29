@@ -62,6 +62,8 @@ struct ht_stage {
    bool indexed; /* the draw's indices: only these take the vbuf path, where
                     shared vertices are made once (a list costs more there) */
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
+   bool vp_cut; /* cut to scissor[], visible bit or not: GLES points and
+                   lines, unclipped in x and y (ht_draw) */
    /* a varying color's program, for a triangle whose color leaves [0, 1]:
     * the core clamps a vertex's color before it interpolates */
    const struct sgxws_ht_prog *wide;
@@ -179,7 +181,11 @@ ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
    int sx1 = (int)st->scissor[2], sy1 = (int)st->scissor[3];
    int bx0 = sx0 / 16, by0 = sy0 / 16, bx1 = (sx1 - 1) / 16, by1 = (sy1 - 1) / 16;
    int ix0 = (sx0 + 15) / 16, iy0 = (sy0 + 15) / 16, ix1 = sx1 / 16 - 1, iy1 = sy1 / 16 - 1;
+   /* (whole only inside the core's coordinates: past them they clamp) */
    bool inner = ix0 <= ix1 && iy0 <= iy1;
+   for (unsigned i = 0; i < 3; i++)
+      inner &= in[i].v[0] >= -1024.0f && in[i].v[0] <= 3071.0f && in[i].v[1] >= -1024.0f &&
+               in[i].v[1] <= 3071.0f;
    unsigned ring[4][4], n_ring = 0;
 
    if (inner) {
@@ -316,9 +322,11 @@ ht_put(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
 {
    const struct ht_vtx *t[3] = {a, b, c};
 
-   for (int i = 0; st->scissored && !st->visible && i < 3; i++) {
+   for (int i = 0; ((st->scissored && !st->visible) || st->vp_cut) && i < 3; i++) {
       const float *p = t[i]->v;
 
+      if (!isfinite(p[0]) || !isfinite(p[1]))
+         return;
       if (p[0] < st->scissor[0] || p[1] < st->scissor[1] || p[0] > st->scissor[2] ||
           p[1] > st->scissor[3]) {
          struct ht_vtx in[3] = {*a, *b, *c};
@@ -773,6 +781,9 @@ ht_draw(struct sgx_context *ctx)
    /* a point is ht_point's quad, gl_PointCoord its corners': not the draw
     * module's sprites (which read a fragment shader it isn't given) */
    draw_enable_point_sprites(ctx->ht_draw, false);
+   /* GLES points and lines (point_line_tri_clip) skip the x and y clip: a
+    * wide one is drawn past the viewport's edge, then cut to it (vp_cut) */
+   draw_set_driver_clipping(ctx->ht_draw, false, false, false, true);
    if (!(sgx_drv_debug & SGX_DEBUG_NO_VBUF) && (st->vb = CALLOC_STRUCT(ht_render))) {
       struct vbuf_render *r = &st->vb->base;
 
@@ -1227,6 +1238,27 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       st->scissor[2] = sc->maxx, st->scissor[3] = sc->maxy;
    }
    st->visible = st->scissored && !ht_writes_zs(ctx);
+   /* GLES points and lines, unclipped in x and y (ht_draw): cut to the
+    * viewport, the target and the scissor */
+   st->vp_cut = u_reduced_prim(info->mode) != MESA_PRIM_TRIANGLES &&
+                ctx->rasterizer->base.point_line_tri_clip;
+   if (st->vp_cut) {
+      const struct pipe_viewport_state *vp = &ctx->viewport;
+      const float sx = fabsf(vp->scale[0]), sy = fabsf(vp->scale[1]);
+      const float r[4] = {vp->translate[0] - sx, vp->translate[1] - sy, vp->translate[0] + sx,
+                          vp->translate[1] + sy};
+      const float fb[4] = {0, 0, ctx->framebuffer.width, ctx->framebuffer.height};
+
+      for (unsigned i = 0; i < 4; i++) {
+         float c = i < 2 ? MAX2(roundf(r[i]), fb[i]) : MIN2(roundf(r[i]), fb[i]);
+
+         if (st->scissored)
+            c = i < 2 ? MAX2(c, st->scissor[i]) : MIN2(c, st->scissor[i]);
+         st->scissor[i] = c;
+      }
+      if (st->scissor[0] >= st->scissor[2] || st->scissor[1] >= st->scissor[3])
+         return;
+   }
 
    /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
     * the color mask; a blend's pass is translucent (o0 starts as the
