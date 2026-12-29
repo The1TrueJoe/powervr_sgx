@@ -610,6 +610,7 @@ struct sgxws_dev_options {
                              render at its end (0: one kick a frame) */
    bool state_always;     /* every draw its own programs and TA state */
    bool grow_rings;       /* frame rings start small and grow (sgx_frame.c) */
+   bool no_ring_cap;      /* SGX_DEBUG=noringcap: no cap on a ring's chunks over all slots */
    unsigned pb_pages;     /* the parameter buffer's size; the device's first
                              render context sizes it for everyone (0: the
                              kernel's default) */

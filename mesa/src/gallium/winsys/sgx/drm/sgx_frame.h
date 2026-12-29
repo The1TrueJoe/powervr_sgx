@@ -81,6 +81,7 @@ struct sgxws_dev {
    unsigned frame_gap_us;
    bool state_always; /* every draw its own programs and TA state */
    bool grow_rings;
+   bool no_ring_cap; /* SGX_DEBUG=noringcap (RING_SLOTS_CAP_BYTES) */
    unsigned slots;
    int dry_run;
    bool fprint;   /* SGX_DEBUG=fprint: log a fingerprint per job */
