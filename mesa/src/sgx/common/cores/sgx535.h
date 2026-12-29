@@ -74,6 +74,8 @@ static const struct sgx_core sgx_core_sgx535 = {
    .ht_one_tile_ends = true,
    /* without them a pixel task's temporaries drop every write [HW] */
    .ht_doutu1_temps = true,
+   /* the next level 1/8 early, biased or not (dEQP texture2d_bias) [HW] */
+   .ht_lod_down = 1,
    .twiddle_square_morton = true,
    .tex_old_layouts = true,
 
