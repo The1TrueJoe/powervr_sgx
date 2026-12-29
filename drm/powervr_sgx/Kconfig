@@ -66,6 +66,10 @@ config DRM_POWERVR_SGX_OF
 	  from a program written to it (edm_task, edm_code). =0 identifies
 	  the core and refuses it.
 
+	  The SGX531 of the MediaTek MT8377 is in bring-up and left alone
+	  unless powervr_sgx.sgx531=1 and powervr_sgx.allow_unisolated=1
+	  ask for it.
+
 	  Say N unless this kernel is for such an SoC.
 
 config DRM_POWERVR_SGX_SGX535

@@ -822,8 +822,9 @@ static uint32_t clear_color(uint32_t x, uint32_t y)
 /*
  * The core's words for sgxtex: an SGX530 (core id 0x0112) has 8-word PDS data,
  * 16-pixel-wide tiles, and the DOUTU form and code window DEV_QUERY reports.
- * An SGX535 (0x0113): 8-word PDS data, 16-wide tiles, the SGX530's transfer with
- * the SGX545's PBE word form.
+ * An SGX535 (0x0113), as a CE4100 measured: 8-word PDS data, 16-wide tiles, the
+ * SGX530's transfer with the SGX545's PBE word form. An SGX531 (0x0116): the SGX545's 2-dword PDS
+ * data, 16-wide tiles and the SGX530's transfer.
  */
 static void set_core(const struct drm_powervr_sgx_heap *use)
 {
@@ -837,6 +838,7 @@ static void set_core(const struct drm_powervr_sgx_heap *use)
 		.use_base = (uint32_t)heap_base[DRM_POWERVR_SGX_HEAP_USSE_PIXEL],
 		.use_window_log2 = use->usse_window_log2, .tile_w_log2 = 5,
 	};
+	uint32_t id;
 	int e;
 
 	if ((e = xioctl(DRM_IOCTL_POWERVR_SGX_DEV_QUERY, &q)))
@@ -847,20 +849,12 @@ static void set_core(const struct drm_powervr_sgx_heap *use)
 	if ((e = xioctl(DRM_IOCTL_POWERVR_SGX_DEV_QUERY, &q)))
 		die("DEV_QUERY limits", e);
 	c.doutu_offset_bytes = !!(lim.caps & DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES);
-	if (gi.core_id >> 16 == 0x0112) {
-		c.pds_8word = 1;
+	id = gi.core_id >> 16;
+	if (id == 0x0112 || id == 0x0113 || id == 0x0116) {
 		c.tile_w_log2 = 4;
 		c.sgx530 = 1;
-	}
-	/*
-	 * An SGX535 (0x0113), as a CE4100 measured: 8-word PDS data, 16-pixel tiles,
-	 * the SGX530's transfer with the PBE words in the SGX545's form.
-	 */
-	if (gi.core_id >> 16 == 0x0113) {
-		c.pds_8word = 1;
-		c.tile_w_log2 = 4;
-		c.sgx530 = 1;
-		c.pbe_words_545 = 1;
+		c.pds_8word = id != 0x0116;
+		c.pbe_words_545 = id == 0x0113;
 	}
 	if (doutu_bytes)
 		c.doutu_offset_bytes = 1;

@@ -120,21 +120,6 @@
 #define XFER_RENDER_TYPE_VAL_REGIONS	0
 
 /*
- * Word 101 (+0x194), which the microkernel ORs into DMS_CTRL's partition fields
- * (b22-26). Its bits are not understood beyond the counts below: on the SGX530,
- * 7 pixel partitions stall a transfer after a few tiles, and 3 vertex and
- * 3 pixel do not. The SGX535 takes the SGX530's: the most tiles per job of
- * the values tried on a CE4100 (docs/porting/cores/sgx535.md).
- */
-#define XFER_UNK194_RAW_SGX530		0x06c00000
-#define XFER_UNK194_RAW_DEFAULT		0x07c00000
-/*
- * The SGX544's field is b22-25, and a plain transfer's is b25 alone, which
- * starts the pixel side's PDS fetch (sgx544-a31.md, "Cache units").
- */
-#define XFER_UNK194_RAW_SGX544		0x02000000
-
-/*
  * An empty SGX544 region array: one entry, outside the target (no tile, no
  * stream), marked first and last (sgx544-a31.md: the TA marks a one-tile
  * array's entry 0 with both, b26 and b31|b28; b9 is an entry past the
@@ -647,11 +632,11 @@ int pvrsgx_transfer_sgx544_render_init(struct drm_file *file, struct pvrsgx_job 
 }
 
 /*
- * Bring-up (SGX530 and SGX544, default off): idx,value pairs that replace words
- * 0-16 of every transfer command, the ones the microkernel programs into the
- * 3D, word 101 (+0x194), the partition bits it ORs into 0xa74, or words 43 and
+ * Bring-up (SGX530, SGX531 and SGX544, default off): idx,value pairs that
+ * replace words 0-16 of every transfer command, the ones the microkernel
+ * programs into the 3D, word 101 (+0x194), the partition bits it ORs into 0xa74, or words 43 and
  * 44 (+0xac, +0xb0), values to test on the SGX544 that no microkernel reads yet.
- * Words 43, 44 and 101 are the SGX544's only.
+ * Words 43 and 44 are the SGX544's only, word 101 the SGX531's and SGX544's.
  */
 /* A reg,value pair is two words; the parameter takes 32 of them, 16 pairs. */
 #define PROBE_XFER_PAIR_WORDS		2
@@ -662,7 +647,7 @@ int pvrsgx_transfer_sgx544_render_init(struct drm_file *file, struct pvrsgx_job 
 static unsigned int probe_xfer[PROBE_XFER_WORDS];
 static int probe_xfer_n;
 module_param_array(probe_xfer, uint, &probe_xfer_n, 0444);
-MODULE_PARM_DESC(probe_xfer, "Bring-up (SGX530, SGX544): idx,value pairs for transfer command words 0-16, 43, 44 and 101 (default none)");
+MODULE_PARM_DESC(probe_xfer, "Bring-up (SGX530, SGX531, SGX544): idx,value pairs for transfer command words 0-16, 43, 44 and 101 (default none)");
 
 #define PROBE_XFER_DMS	(offsetof(struct pvrsgx_fw_transfer_cmd, unk_194) / sizeof(u32))
 #define PROBE_XFER_AC	(offsetof(struct pvrsgx_fw_transfer_cmd, pad_ac) / sizeof(u32))
@@ -673,14 +658,17 @@ static void probe_xfer_words(struct pvrsgx_device *sdev, struct pvrsgx_fw_transf
 	u32 core = sdev->family->core;
 	int n = READ_ONCE(probe_xfer_n);
 
-	for (int i = 0;
-	     (core == PVRSGX_CORE_SGX530 || core == PVRSGX_CORE_SGX544) &&
-	     i + PROBE_XFER_PAIR_WORDS <= n; i += PROBE_XFER_PAIR_WORDS) {
-		u32 w = probe_xfer[i];
-		bool sgx544_word = w == PROBE_XFER_DMS || w == PROBE_XFER_AC ||
-				   w == PROBE_XFER_AC + 1;
+	if (core != PVRSGX_CORE_SGX530 && core != PVRSGX_CORE_SGX531 &&
+	    core != PVRSGX_CORE_SGX544)
+		return;
 
-		if (w < PROBE_XFER_WORDS_3D || (core == PVRSGX_CORE_SGX544 && sgx544_word))
+	for (int i = 0; i + PROBE_XFER_PAIR_WORDS <= n; i += PROBE_XFER_PAIR_WORDS) {
+		u32 w = probe_xfer[i];
+
+		if (w < PROBE_XFER_WORDS_3D ||
+		    (w == PROBE_XFER_DMS && core != PVRSGX_CORE_SGX530) ||
+		    (core == PVRSGX_CORE_SGX544 &&
+		     (w == PROBE_XFER_AC || w == PROBE_XFER_AC + 1)))
 			((u32 *)cmd)[w] = probe_xfer[i + 1];
 	}
 }
@@ -1147,13 +1135,7 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	}
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
-	/* The microkernel ORs this into DMS_CTRL's partition fields (b22-26). */
-	cmd->unk_194 = job->ctx->sdev->family->core == PVRSGX_CORE_SGX530 ||
-		       job->ctx->sdev->family->core == PVRSGX_CORE_SGX535 ?
-			      XFER_UNK194_RAW_SGX530 : XFER_UNK194_RAW_DEFAULT;
-	/* The SGX544's field is b22-25, and a plain transfer's is b25 alone. */
-	if (job->ctx->sdev->family->core == PVRSGX_CORE_SGX544)
-		cmd->unk_194 = XFER_UNK194_RAW_SGX544;
+	cmd->unk_194 = job->ctx->sdev->family->xfer_dms_ctl;
 	probe_xfer_words(job->ctx->sdev, cmd);
 
 	/* No source syncs; one destination, the kernel's completion sync. */

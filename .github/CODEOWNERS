@@ -20,6 +20,13 @@
 /tools/isa/hwt530*                  @The1TrueJoe
 **/*omap3*                          @The1TrueJoe
 
+# SGX531
+**/*sgx531*                         @The1TrueJoe
+**/*sgx531*/                        @The1TrueJoe
+**/*531.c                           @The1TrueJoe
+**/*531.h                           @The1TrueJoe
+**/*mt8377*                         @The1TrueJoe
+
 # SGX535
 **/*sgx535*                         @The1TrueJoe
 **/*sgx535*/                        @The1TrueJoe

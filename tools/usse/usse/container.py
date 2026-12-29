@@ -54,8 +54,8 @@ LIMM_BITS = {1: (0x00000000, 0xFC200000), 2: (0x00000000, 0xFC200000)}
 
 # Each core's instruction set and whether it runs single-context (None: not
 # settled yet, the context rules are skipped). docs/USSE-FORMAT.md, "Core rules".
-CORES = {"sgx545": (1, False), "sgx530": (1, True), "sgx535": (1, False),
-         "sgx544": (2, False)}
+CORES = {"sgx545": (1, False), "sgx530": (1, True), "sgx531": (1, True),
+         "sgx535": (1, False), "sgx544": (2, False)}
 
 
 def bits(word, names):
