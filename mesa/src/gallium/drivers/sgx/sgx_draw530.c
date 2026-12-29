@@ -251,6 +251,16 @@ ht_load(const struct ht_stage *st, const struct vertex_header *vh,
         const struct vertex_header *pv, struct ht_vtx *v)
 {
    memcpy(v->v, vh->data[st->pos], 4 * sizeof(float));
+   /* a point's or a line's vertex past the viewport (no x and y clip,
+    * ht_draw) keeps its clip coordinates: map it as the draw module would */
+   if (vh->clipmask & 0xf) {
+      const struct pipe_viewport_state *vp = &st->ctx->viewport;
+      const float w = 1.0f / vh->clip_pos[3];
+
+      for (unsigned k = 0; k < 3; k++)
+         v->v[k] = vh->clip_pos[k] * w * vp->scale[k] + vp->translate[k];
+      v->v[3] = w;
+   }
    if (st->prog) {
       static const float zero[4];
 
