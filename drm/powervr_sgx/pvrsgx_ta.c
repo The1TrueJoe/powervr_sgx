@@ -159,15 +159,22 @@ static_assert(SGX544_TA_SCENE_DPM_HIGH_OFF +
 #define SGX544_TA_IRQ_SLICE_JIFFIES	1
 
 /*
+ * The default spin of a TA finish wait before it sleeps on the interrupt: 30 us,
+ * the value measured on the A31, S4 and Fire (run_job's CPU per job about 0.2
+ * to 0.75 ms less; an eight-submit frame 0.2 to 0.4 ms slower).
+ */
+#define SGX544_TA_IRQ_WAIT_DEFAULT_US	30
+
+/*
  * 0: a TA finish wait spins SGX544_TA_SPIN_US, then polls every
  * SGX544_TA_FINISH_POLL_US. N: it spins N microseconds, then sleeps until the
  * TA finish interrupt (pvrsgx_ta_irq_arm()). The poll costs the CPU the whole
  * TA's run; the interrupt one wake-up.
  */
-static unsigned int ta_irq_wait;
+static unsigned int ta_irq_wait = SGX544_TA_IRQ_WAIT_DEFAULT_US;
 module_param(ta_irq_wait, uint, 0644);
 MODULE_PARM_DESC(ta_irq_wait,
-		 "TA finish waits: 0 poll (default); N spin N us, then sleep until the TA finish interrupt");
+		 "TA finish waits: 0 poll; N (default 30) spin N us, then sleep until the TA finish interrupt");
 
 /* What a TA finish wait waits for, in the EVENT_STATUS it read (@st) and the cores' banks. */
 typedef bool (*ta_finish_done_fn)(struct pvrsgx_device *sdev, u32 st, const void *arg);
