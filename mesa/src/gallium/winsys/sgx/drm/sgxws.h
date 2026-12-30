@@ -937,6 +937,9 @@ void sgxws_ht_const_mem(struct sgxws_ctx *c, const struct sgxws_const_mem *m,
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */
 int sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms);
+/* drop the frame being recorded without submitting it (a replay that failed part way): its
+ * draws go, so the programs freed since the last kick are free once that kick is done */
+void sgxws_drop_frame(struct sgxws_ctx *c);
 /* wait for every submitted render.  On a core that isn't host-tiled the
  * waits go on past timeout_ms while jobs finish (frame_wait) */
 int sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms);

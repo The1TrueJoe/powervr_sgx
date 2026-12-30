@@ -43,6 +43,7 @@
 | 0029 | vulkan: the sgx Vulkan driver (`-Dvulkan-drivers=sgx`, `src/sgx/vulkan`), entered after `src/gallium`, whose sgx winsys it shares |
 | 0029 | gallivm: a sampler bit for c = 0.5, the min/mag switch-over GL ES 2.0 requires (the SGX530's vertex textures) |
 | 0030 | gallivm: a non-seamless cube map keeps its wrap modes |
+| 0031 | mesa: GL_EXT_separate_depth_stencil where st combines a depth-only and a stencil-only attachment (depth_stencil_combine) |
 
 ## Why 0013 is core and not the driver's
 
