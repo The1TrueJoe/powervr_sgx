@@ -790,7 +790,8 @@ usse_load(struct sgxws_ctx *c, const struct sgx_fixed_prog *pr, bool vertex)
  * same few words again and again: each thread keeps the last words of each,
  * by a key holding every input (as pds_movs keeps its own).  Keys have bit
  * 63 set, so 0 is an empty entry.  The tables live on the heap, one block a
- * thread: in static TLS they leave too little of it for a dlopen().
+ * thread, a pointer to it in TLS: the tables themselves in static TLS leave
+ * too little of it for a dlopen().
  */
 #define ENC_MEMO 64
 
@@ -809,6 +810,8 @@ struct enc_memo {
    uint32_t word[ENC_MEMO];
 };
 
+/* this thread's tables, which enc_tss frees when the thread ends */
+static _Thread_local struct enc_memo *enc_tables;
 static tss_t enc_tss;
 static bool enc_tss_ok;
 static once_flag enc_once = ONCE_FLAG_INIT;
@@ -819,25 +822,31 @@ enc_tss_init(void)
    enc_tss_ok = tss_create(&enc_tss, free) == thrd_success;
 }
 
+static struct enc_memo *
+enc_tables_new(void)
+{
+   struct enc_memo *m;
+
+   call_once(&enc_once, enc_tss_init);
+   if (!enc_tss_ok || !(m = calloc(ENC_KINDS, sizeof(*m))))
+      return NULL;
+   if (tss_set(enc_tss, m) != thrd_success) {
+      free(m);
+      return NULL;
+   }
+   return enc_tables = m;
+}
+
 /* key's word in this thread's table of kind, its entry claimed for it: *hit
  * when the word is already there; NULL without a table */
 static uint32_t *
 enc_word(enum enc_kind kind, uint64_t key, bool *hit)
 {
-   struct enc_memo *m;
+   struct enc_memo *m = enc_tables;
    unsigned h;
 
-   call_once(&enc_once, enc_tss_init);
-   if (!enc_tss_ok)
+   if (unlikely(!m) && !(m = enc_tables_new()))
       return NULL;
-   m = tss_get(enc_tss);
-   if (!m) {
-      m = calloc(ENC_KINDS, sizeof(*m));
-      if (!m || tss_set(enc_tss, m) != thrd_success) {
-         free(m);
-         return NULL;
-      }
-   }
    m += kind;
    h = (unsigned)(key ^ key >> 17 ^ key >> 31 ^ key >> 47) & (ENC_MEMO - 1);
    *hit = m->key[h] == key;
