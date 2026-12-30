@@ -1066,7 +1066,8 @@ ht_wrap(enum pipe_tex_wrap w)
  * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
  * one after the other (sgx_tex_offset); an NPOT cube's level 0 is an atlas,
  * its faces one under the other, read as a linear w x 6h 2D texture
- * (sgx_program.c lower_npot_cube_ht) */
+ * (sgx_program.c lower_npot_cube_ht).  A 1D texture is a 2D one a texel
+ * high, as the program samples it (lower_1d) */
 static bool
 ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
 {
@@ -1078,7 +1079,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
 
    if (!view || !view->texture ||
        (view->target != PIPE_TEXTURE_2D && view->target != PIPE_TEXTURE_RECT &&
-        view->target != PIPE_TEXTURE_CUBE) ||
+        view->target != PIPE_TEXTURE_CUBE && view->target != PIPE_TEXTURE_1D) ||
        !sgx_resource_sampleable(res = sgx_resource(view->texture)))
       return false;
    cube = view->target == PIPE_TEXTURE_CUBE;
