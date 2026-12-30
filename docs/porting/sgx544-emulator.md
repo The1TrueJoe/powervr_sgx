@@ -197,6 +197,37 @@ float is ever computed by code the emitter wrote, so the float results cannot di
 construction. On a host that is not x86-64 Linux, or where no executable memory can be
 mapped, mode 2 falls back to mode 1.
 
+#### The SGX545's instructions in the code cache
+
+The words the hardware probes of 2026-12-27 settled (below, "The SGX545's instructions on the SGX544")
+have handlers of the cache's own, from `sgxemu_usse_describe()`'s fields, so with the cache
+on none of them is fetched and decoded by the interpreter: lock and release, smoa, smbo,
+imo and smr, depthf, byte and halfword ld/st, ima8, adif, adifsum, rlp and the visibility
+no-ops. fdp2 and fscalar's h21 and h18 forms are float words, kept as
+`sgxemu_usse2_float_decode()` forms like the rest of their class. Where a word's run would
+stop the task (a lock already held, an ima8 byte past 255, rlp's predicate set, a depthf
+[end] with no phase 1 named), the handler leaves that word to the interpreter before
+doing anything, so the error and the counters are the interpreter's own. The memory side
+of a byte or halfword ld/st and the lock's wait and sharing are usse2.c's own functions
+(`sgxemu_usse_sub_access()`, `sgxemu_usse_lock_op()`), called by both.
+
+In a quad's private stretches: release is private, since a stretch never holds a lock word
+(lock reaches out: its wait and the quad's sharing depend on the order the four instances
+reach it), and releases end the same in any order. adif, adifsum, the visibility no-ops,
+depthf with no predicate and no [end], and smoa, smbo and imo are private; ima8 and rlp are
+not (each may stop on what its task holds, which the probe can't see). smoa, smbo and imo
+end a stretch, so the offsets a stretch starts with hold to its end. A task with offsets
+set no longer runs on the interpreter: the quad runs stretches of the words that run
+alike under offsets (no register operand they move, or a limm into r, whose handler moves
+its destination), and in mode 2 those are their own functions, with limm a call of its
+handler; a word the offsets stop goes to the interpreter, which stops the task as before.
+Mode 2 writes a release (the lock's bit, quad and tasks cleared) and smoa and smbo (the
+four offsets in one store) as host code; the others are calls of their handlers.
+`SGXEMU_JIT_CHECK=1` now compares the locks too, `sgxemu-jit-test` runs random forms of
+each of these words with random offsets, locks and quads, and `test_hunt_jit_quad` runs
+five programs of them in a quad's four tasks on all three modes, 24 random seeds each, and
+compares the tasks, locks, memory, counts and errors.
+
 The mode comes from the `SGXEMU_JIT` environment variable (0 off, 1 cache, 2 native), and
 `make JIT=N` sets the default when the variable is unset. The default is 2, since the full
 dEQP-GLES2 run ended every case as the interpreter did; `SGXEMU_JIT=0` is the way back
@@ -757,7 +788,8 @@ are numbered here as emulator probes 1 to 16; the GL ones are the programs in
     write as the core's, so such words run in lock step.
   - str's predicate from h9-10 (pred2); ldr ignores h9-11.
   - ima32's h20: src1's high half, the product shifted up 16.
-  - The other group's op 5 (`fd200000`, `fd200001`) done at once.
+  - The other group's op 5 (`fd200000`, `fd200001`) done at once. (Superseded on
+    2026-12-27: it is lock #0, below.)
   - 0x4d10 reading 5 at power-on, 0x4d2c setting its b1, 0x4d14 clearing the bits written
     (b1, b2), 0x4d34 reading 0xf0 at power-on.
   sgxemu-edm now keeps one device for all its lines, with `prereset=never` skipping the
@@ -765,9 +797,10 @@ are numbered here as emulator probes 1 to 16; the GL ones are the programs in
   run's own counts and error (`sgxemu_clear_error()`). On round 4's lines it gives the
   tablet's words except where listed at the top of tests/edm-round4.lines: the stale
   register an ima32 h17 operand read, older sa contents the tablet held where both dropped
-  the writes, the SLC wait (done at once), the timer register's value and the time-bound
-  counts, and two stores into the program's own page that faulted on the tablet (the
-  model maps it writable).
+  the writes, the timer register's value and the time-bound counts, and two stores into
+  the program's own page that faulted on the tablet (the model maps it writable). Since
+  2026-12-27 the o5-* lines are lock #0 and match the tablet; `power=on` marks each batch's
+  first line, the module load's power-up.
 
 - **Round 5 of the EDM questions** (C 2026-12-26, on the GT-I9500's SGX544MP3 and then the
   A31, which gave the same words; sgx544-a31.md "Round 5"; the EDM-task ones have cases in
@@ -812,7 +845,135 @@ are numbered here as emulator probes 1 to 16; the GL ones are the programs in
       as it is, word 1 included, since the model draws the TA's triangles from its own
       scene and those streams carry the host's objects.
 
+- **depthf writes the pixel's depth** (2026-12-27, probes on the A31;
+  usse2-isa.md "Writing pixel depth" and sgx544-a31.md "Several color targets on the
+  A31"). `(p1) depthf pa1, sa3, sa4 [end]` (`f0004184 fb340404`, and `fb340004` with no
+  predicate) in a discarding program's atst8 slot makes pa1's float the pixel's depth under
+  ISP pass type 5 and 4; under pass type 0 no depth is written. It is group 3 op 3 of the
+  special class, the SGX545 form. The model decodes and prints it (usse2.c
+  `USSE_DEPTHF_*`), runs it in the interpreter, and the code cache runs it with a handler
+  of its own that sets the same task fields the 3D reads ("The SGX545's instructions in
+  the code cache", below). With no predicate or a true
+  one it kills nothing; a false predicate kills the pixel as atst8's does (A31
+  2026-12-27: a discard's rows kept the clear's depth and color), and its [end] ends
+  phase 0 as atst8's does. sgx544_3d.c writes the depth it gave in place of the
+  interpolated one when a pass type 5 or 4 draw's deferred depth update is made
+  (`test_depthf_task`, `test_depthf_render` on all three `SGXEMU_JIT` modes). Its own
+  choices:
+  - model: pass type 5 (the SGX530's depth-feedback pass type) defers its depth and
+    stencil updates past the pixel task, as pass type 4 does, so a killed pixel makes
+    none. Only depthf, and an atst8 that kept every pixel, were run under it.
+  - The depth test of a pass type 5 draw runs after the pixel task, with the depth depthf
+    gave (or the interpolated one where none ran), and a failing pixel takes the zfail
+    stencil op (2026-12-28, the Vulkan driver's dEQP runs: the 17 depth_stencil_write_conditions cases pass on the
+    A31). model: the written value is used as is, with no polygon offset.
+  - model: the sa words are not read (only the kill's were used on the hardware); pass
+    types 1, 2, 6 and 7 with a depthf write no depthf value.
+  - The earlier guess for a false predicate (`SGXEMU_GUESS_DEPTHF_FALSE_PRED`, no
+    depth and nothing killed) is gone: the hardware killed the pixel.
+- **The SGX545's instructions on the SGX544** (2026-12-27, probes on the A31;
+  usse2-isa.md "The SGX545's instructions on the SGX544", the words in Mesa's
+  sgx2 usse2.txt). Modeled in the interpreter (usse2.c, usse2_float.c), with unit tests
+  (`test_hunt_*` in sgxemu-test.c, the fdp2 and fscalar cases in usse2-float-test.c):
+  - Eight GPU-wide locks: the other group's op 5 with l0 clear is `lock #n`, with l0 set
+    `release #n`, n in l4-6 (`USSE_LOCK_*`, `K_LOCK`). A lock waits while held, and is not
+    recursive: a task's second lock of the same n waits for ever. A lock stays held past
+    its task's end and through the soft reset; only a release (by any task) or the
+    power-up (`sgxemu_power_on()`) frees it; a free lock's release goes on. The four
+    instances of a pixel quad share one lock (each passes it once; `lock_quad`,
+    `lock_tasks`, the quad's `serial`). model: a wait that no running task can end is an
+    error (the task stops), since the model runs tasks one at a time. This replaces the
+    round-4 "SLC wait"; round 4's o5-* lines now match the tablet.
+  - fdp2, class 0x01 sub-op 7 (was "fop7", failed): `a.x * b.x + a.y * b.y` into every lane
+    the mask enables, with b's negate and abs and l18's b.x broadcast. Run only in the
+    forms the hardware ran (pairs of registers, a as a vector, no |a|, two lanes); the
+    others fail. model: summed in double and rounded once.
+  - Byte and halfword ld/st (`ld.a.b`, `.w`, sizes 2 and 1): with [moe] the offset counts
+    units of the size, without it the address is one unit further (as for dwords). Loads
+    zero-extend; stores write only their bytes. Repeats, pre/post-increment and a
+    register offset with them were not run and stop the task.
+  - The two-dword load (`ld.a.q`, size 3; hardware A31 2026-12-27, usse2-isa.md "A load of
+    two dwords"): d and d + 1 from base + n bytes with [moe], base + 8 + n without. The
+    store of that size, repeats, increments, a register offset and the MOE's offsets were
+    not run and stop the task. The compiler loads a pair a word this way, so without it
+    every Vulkan uniform read from memory stopped in the model.
+  - ima8 (class 0x13, per byte src0 + src1 * src2; a byte past 255 was not run and
+    stops), adif (class 0x16, per byte |src1 - src2|) and adifsum (class 0x16 with h6
+    set: the four differences summed, plus src0's low half), rlp (class 0x0e: src1 << 1
+    with pN in bit 0, repeats step the registers; a set predicate was not run).
+  - The MOE's operand offsets (`K_SMOA`, `K_SMBO`, `K_IMO`, `moe_off`): smoa and smbo set
+    them, imo adds (cumulative; imo #0 undoes nothing). A [moe] store's data register
+    moves by the src2 offset, a [moe] load's destination by the dst offset, and a limm's r
+    destination by the dst offset. smr showed no effect and is a no-op (model: marked as
+    such). model: every other instruction, a non-[moe] ld/st, repeats and the other
+    operands' offsets stop the task while an offset is set (not run on the hardware).
+  - fscalar (class 0x06): h21 writes an F16 result into both halves of the first
+    destination register (the second kept); h18 ends the program; h20 stops the task.
+    GUESS, opt-in: whether an h18 word writes its own result was not seen (nothing after
+    it ran). By default it writes nothing; `SGXEMU_GUESS_FSCALAR_END_WRITES=1` writes
+    first. h17, h19, h22, l13 and l27 change things not decoded and fail.
+  - fdual (class 0x04 with h22 clear, 2026-12-27, usse2-isa.md "Class 0x04: fdual"; the
+    A31, the S4 and the Fire gave the same results): a primary op on lanes of i(ai) and
+    i(bi) (orders asw, bsw) into r, pop 3 a pair, the others one register; a secondary
+    rcp, rsq or mov of rS into the smask lanes of i(sd); route, both negates, i2.x as
+    mad's third operand; every source read before either writes, and smask 0 writes
+    nothing at all. Lane codes never run, l14-15, l20, h9, h10, h16-21, h25 and a
+    destination bank other than r fail. GUESS, opt-in (`SGXEMU_GUESS_FDUAL=1`): secondary
+    ops 0-4 (only beside pop 3, whose operand change was seen), S's bank l30-31 as o, pa
+    or sa, B's order code 6, pop 0 writing 0, and sneg beside rsq, ops 0-4 or a route;
+    `SGXEMU_GUESS_FDUAL_H24=1` skips an h24 word (else it fails);
+    `SGXEMU_GUESS_FDUAL_H22=1` makes the h22-set form write 0 to both destinations (else
+    it fails). model: computed in double, rounded once; rsq rounds to nearest, where the
+    hardware gave 1/sqrt(101) one ulp lower. The code cache runs it from its kept decode,
+    and the native code calls that handler, as for every float word.
+  - the four-lane F16 ops (class 0x02, 2026-12-28, usse2-isa.md "Class 0x02 on
+    hardware", the A31's pixel tasks): the op l12-14 over the four F16 halves
+    of a register pair, all eight values run: fmul16 A * B, fadd16 A + B,
+    fsubfl16 B - floor(A), fsub16b and fsub16 B - A (the two give the same
+    values), fmin16, fmax16, and fdp4_16 the dot product A.B written to every
+    lane the mask enables; with B's select a lane (its x y z w, 0.0, 1.0,
+    0.5), A's swizzle codes 0, 4, 5 and 12, |A|, |B|, a negate in a multiply,
+    and the write mask. GUESS, opt-in (`SGXEMU_GUESS_F16=1`): B's select 6 as
+    2.0, and h5 negating A in an add or beside |A|. A's other codes, h11, h17,
+    h19-20, h23-26 and bank 3 on A or the destination fail. model: a result
+    past the F16 range is +-65504, as class 0x00's F16 form gives, and one
+    below the normals is zero; the dot sums the four products in double and
+    rounds once; min and max take a NaN as class 0x01's do (the other operand,
+    not run in this class); bank 1 (o) on A and the destination, not run here,
+    is as in the other pair classes.
+  - The pack (class 0x08 with h22 clear) with h18 set ends the program after writing its
+    destination (hardware, usse2-isa.md "So h18 ends the program in class 0x10 and in the
+    pack"). h18 in vmov and movi is unknown and ignored.
+  - Group 5 of the special class and the word `00000000 f8080200` (op0x98) stop the task
+    on the hardware: modeled as an error. The visibility group's ops other than atst8
+    (1) and depthf (3) are no-ops that do not end phase 0; one with [end] stops (not
+    run).
+- **Several PBE emits in one end-of-tile task** (2026-12-27, probes on the A31;
+  sgx544-a31.md "Several color targets on the A31"). Every emit stores o0, whatever r3
+  holds; each emit's r0 gives its own format; r5 b31 is set on every emit but the last.
+  Without b31 on an emit another follows, each tile gets only one of them and the GPU
+  wedges; with an even number of emits a tile the render never finishes, and an empty
+  emit (r4 1, r5 0) at the end pads the count to odd. The model already stored o0 at each
+  emit in that emit's format; it now counts a pixel-event task's PBE emits
+  (`pbe_emit_check()`, sgx544_3d.c `EOT_R5_CHAIN_FLAG`) and reports both hangs as
+  errors (`sgxemu_last_error()`), naming the tile. model: it does not hang; the stores are
+  made as asked and the render finishes (`test_pbe_emits_task`, `test_pbe_emit_counts`).
+  o1 is not a second color of the pixel on the A31 (a pixel task that wrote o1 read back
+  the previous render's color); the model still keeps o0-o3 per pixel, a known
+  difference, since what the hardware's o1 is remains open.
+
 ### Settled from the tablet's own results, through our driver
+
+- **Iteration from the first vertex** (2026-12-28, the Vulkan driver's dEQP runs on the A31). A set's value at a pixel is the
+  first vertex's plus the weighted differences of the other two from it (sgx544_3d.c
+  `interp`): a constant color then comes back exactly (bind_buffers_2, where the weighted
+  sum was one ulp off), and an infinity at all three vertices gives NaN, which the A31
+  stores as 0x7fffffff (16bit_storage.input_output_float_16_to_32.scalar0_vert; the model
+  gives that NaN for every NaN the iteration makes).
+- **A block without ISP words keeps the two-faced mode** (2026-12-28, the Vulkan driver's dEQP runs on the A31). The driver's
+  PDS-only block for a draw with the previous one's ISP state names no ISP group; the A31
+  keeps both groups (extended_dynamic_state stencil_state_extra_pipeline_face_front_*, 48 of
+  48); the model changes the mode only with a block that carries the first face's ISPA.
 
 - **The facing sense on the SGX544** (2026-12-23, no new tablet run). g16 bit 0 is set for
   a primitive wound counter-clockwise in memory (rows down), and an ISP word pair's second
@@ -840,14 +1001,13 @@ are numbered here as emulator probes 1 to 16; the GL ones are the programs in
 - What fa440700 is, and whether a worker task needs it too.
 - Whether `ba` counts from the code window or the program.
 - Round 4's open ones: who, if anyone, serves the suspend word's register-write request
-  (not the core); what the other group's op 5 waits for exactly, and why a task's own str
-  to 0x4d2c does not release it (the model does not wait at all); what h11 of str's
-  predicate field does; what index register 0 is for, the index registers' power-on value,
-  and the indexed banks other than sa (the model reads r, o and pa as testmask's
-  numbering, untried); the PDS ALU's destination and S2 numbering (no result of it was
-  seen at all; the model still writes them); h19 on loads; why a polling task saw a CPU
-  write within 110 ms in round 4 and about 1.5 s in round 1; the restart's memory-counter
-  lag.
+  (not the core); what h11 of str's predicate field does (the other group's op 5 is
+  answered: a lock, 2026-12-27); what index register 0 is for, the index registers'
+  power-on value, and the indexed banks other than sa (the model reads r, o and pa as
+  testmask's numbering, untried); the PDS ALU's destination and S2 numbering (no result of
+  it was seen at all; the model still writes them); h19 on loads; why a polling task saw a
+  CPU write within 110 ms in round 4 and about 1.5 s in round 1; the restart's
+  memory-counter lag.
 - Round 3's open ones: what EVENT_KICKER's word is for; core 1's doorbell (its own event
   program, not modeled); the emit control's b8-12 and the odd result of control
   0x00800000 with h7; DOUTU's third word and b6-7; a DOUTD-only (h7) program as the last
@@ -933,6 +1093,6 @@ are numbered here as emulator probes 1 to 16; the GL ones are the programs in
   meanwhile: it differs from the tablet only at exact
   ties, which real content seldom hits (dEQP's basic.lines is the one case it changes,
   QualityWarning on the emulator against Pass on the tablet).
-- The projective sample forms, and fop7.
+- The projective sample forms. (fop7 is fdp2, 2026-12-27.)
 - A PCI ID for the emulated device: `1b36:5440` is a placeholder under QEMU's vendor ID, not
   an allocated one; for upstream QEMU it would need a real allocation or a different scheme.
