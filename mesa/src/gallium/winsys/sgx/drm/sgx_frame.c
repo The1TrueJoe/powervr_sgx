@@ -832,13 +832,37 @@ doutu_w0(struct sgxws_ctx *c, uint32_t va, bool vertex, uint32_t temps)
    return *w;
 }
 
+/* DOUTI word 0, through the memo */
+static uint32_t
+douti_w0(const struct sgx_pds_douti *i)
+{
+   static _Thread_local struct enc_memo memo;
+   uint64_t key = 1ull << 63 | (uint64_t)i->sample_set << 40 |
+                  (uint64_t)i->src << 32 | (uint64_t)i->comps << 24 |
+                  (uint64_t)i->b25_26 << 16 | (uint64_t)i->w1 << 8 |
+                  i->dim2 << 7 | i->proj << 6 | i->last_sample << 5 |
+                  i->color_prec << 4 | i->iterate << 3 | i->prec2 << 2 |
+                  i->prec1 << 1 | i->last_iter;
+   bool hit;
+   uint32_t *w = enc_word(&memo, key, &hit);
+
+   if (!hit)
+      *w = sgx_pds_douti_w0(i);
+   return *w;
+}
+
 /* DOUTU word 1 of a pixel task (PDS.md) */
 static uint32_t
 doutu_w1_pixel(bool iterations, bool samples)
 {
-   return sgx_pds_doutu_w1(&(struct sgx_pds_doutu){.pixel = true,
-                                                   .iterations = iterations,
-                                                   .samples = samples});
+   static _Thread_local uint32_t w[4];
+   unsigned k = iterations | samples << 1;
+
+   /* (bit 2 is set in every word: a pixel task) */
+   if (!w[k])
+      w[k] = sgx_pds_doutu_w1(&(struct sgx_pds_doutu){
+         .pixel = true, .iterations = iterations, .samples = samples});
+   return w[k];
 }
 
 /* LIMM rN, #v (ISA.md) */
@@ -1154,7 +1178,7 @@ pds_pixel(struct sgxws_ctx *c, uint32_t task_w0, uint32_t task_w1,
    pds_d0(&p, 0, task_w0);
    pds_d0(&p, 1, task_w1);
    pds_d1(&p, 0, 0);
-   pds_d1(&p, 1, n_douti ? sgx_pds_douti_w0(&douti[0]) : 0);
+   pds_d1(&p, 1, n_douti ? douti_w0(&douti[0]) : 0);
    CODE(&p, pds_movs(MV, 0, 0, 0, 1, 2, 3, DOUTU));
    for (unsigned i = 0; i < n_douti; i++) {
       unsigned r1 = d0++, r2 = 0;
@@ -1162,7 +1186,7 @@ pds_pixel(struct sgxws_ctx *c, uint32_t task_w0, uint32_t task_w1,
       if (i) {
          r2 = d1++;
          pds_d1(&p, 2 * r2, 0);
-         pds_d1(&p, 2 * r2 + 1, sgx_pds_douti_w0(&douti[i]));
+         pds_d1(&p, 2 * r2 + 1, douti_w0(&douti[i]));
       }
       pds_d0(&p, 2 * r1, sgx_pds_douti_w1(&douti[i]));
       pds_d0(&p, 2 * r1 + 1, 0);
