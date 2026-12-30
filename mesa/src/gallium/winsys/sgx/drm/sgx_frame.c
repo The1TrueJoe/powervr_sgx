@@ -23,6 +23,7 @@
 
 #include <xf86drm.h>
 
+#include "c11/threads.h"
 #include "util/log.h"
 #include "util/macros.h"
 #include "util/u_debug.h"
@@ -788,22 +789,57 @@ usse_load(struct sgxws_ctx *c, const struct sgx_fixed_prog *pr, bool vertex)
  * The encoders (src/sgx/pds) walk their field tables, and a draw asks for the
  * same few words again and again: each thread keeps the last words of each,
  * by a key holding every input (as pds_movs keeps its own).  Keys have bit
- * 63 set, so 0 is an empty entry.
+ * 63 set, so 0 is an empty entry.  The tables live on the heap, one block a
+ * thread: in static TLS they leave too little of it for a dlopen().
  */
 #define ENC_MEMO 64
+
+enum enc_kind {
+   ENC_DOUTU0,
+   ENC_DOUTU1,
+   ENC_DOUTI0,
+   ENC_ALU,
+   ENC_SHIFT,
+   ENC_DOUTD,
+   ENC_KINDS,
+};
 
 struct enc_memo {
    uint64_t key[ENC_MEMO];
    uint32_t word[ENC_MEMO];
 };
 
-/* key's word, its entry claimed for it: *hit when the word is already there */
-static inline uint32_t *
-enc_word(struct enc_memo *m, uint64_t key, bool *hit)
-{
-   unsigned h = (unsigned)(key ^ key >> 17 ^ key >> 31 ^ key >> 47) &
-                (ENC_MEMO - 1);
+static tss_t enc_tss;
+static bool enc_tss_ok;
+static once_flag enc_once = ONCE_FLAG_INIT;
 
+static void
+enc_tss_init(void)
+{
+   enc_tss_ok = tss_create(&enc_tss, free) == thrd_success;
+}
+
+/* key's word in this thread's table of kind, its entry claimed for it: *hit
+ * when the word is already there; NULL without a table */
+static uint32_t *
+enc_word(enum enc_kind kind, uint64_t key, bool *hit)
+{
+   struct enc_memo *m;
+   unsigned h;
+
+   call_once(&enc_once, enc_tss_init);
+   if (!enc_tss_ok)
+      return NULL;
+   m = tss_get(enc_tss);
+   if (!m) {
+      m = calloc(ENC_KINDS, sizeof(*m));
+      if (!m || tss_set(enc_tss, m) != thrd_success) {
+         free(m);
+         return NULL;
+      }
+   }
+   m += kind;
+   h = (unsigned)(key ^ key >> 17 ^ key >> 31 ^ key >> 47) & (ENC_MEMO - 1);
    *hit = m->key[h] == key;
    m->key[h] = key;
    return &m->word[h];
@@ -815,7 +851,6 @@ enc_word(struct enc_memo *m, uint64_t key, bool *hit)
 static uint32_t
 doutu_w0(struct sgxws_ctx *c, uint32_t va, bool vertex, uint32_t temps)
 {
-   static _Thread_local struct enc_memo memo;
    uint32_t off = usse_heap_off(c, va, vertex);
    struct sgx_pds_doutu u = {
       .base = (off >> USSE_WINDOW_SHIFT) + c->dev->usse_base_index[vertex],
@@ -825,8 +860,10 @@ doutu_w0(struct sgxws_ctx *c, uint32_t va, bool vertex, uint32_t temps)
    uint64_t key = 1ull << 63 | (uint64_t)u.base << 40 |
                   (uint64_t)u.temps4 << 32 | u.offset;
    bool hit;
-   uint32_t *w = enc_word(&memo, key, &hit);
+   uint32_t *w = enc_word(ENC_DOUTU0, key, &hit);
 
+   if (!w)
+      return sgx_pds_doutu_w0(&u);
    if (!hit)
       *w = sgx_pds_doutu_w0(&u);
    return *w;
@@ -836,7 +873,6 @@ doutu_w0(struct sgxws_ctx *c, uint32_t va, bool vertex, uint32_t temps)
 static uint32_t
 douti_w0(const struct sgx_pds_douti *i)
 {
-   static _Thread_local struct enc_memo memo;
    uint64_t key = 1ull << 63 | (uint64_t)i->sample_set << 40 |
                   (uint64_t)i->src << 32 | (uint64_t)i->comps << 24 |
                   (uint64_t)i->b25_26 << 16 | (uint64_t)i->w1 << 8 |
@@ -844,8 +880,10 @@ douti_w0(const struct sgx_pds_douti *i)
                   i->color_prec << 4 | i->iterate << 3 | i->prec2 << 2 |
                   i->prec1 << 1 | i->last_iter;
    bool hit;
-   uint32_t *w = enc_word(&memo, key, &hit);
+   uint32_t *w = enc_word(ENC_DOUTI0, key, &hit);
 
+   if (!w)
+      return sgx_pds_douti_w0(i);
    if (!hit)
       *w = sgx_pds_douti_w0(i);
    return *w;
@@ -855,14 +893,17 @@ douti_w0(const struct sgx_pds_douti *i)
 static uint32_t
 doutu_w1_pixel(bool iterations, bool samples)
 {
-   static _Thread_local uint32_t w[4];
-   unsigned k = iterations | samples << 1;
+   const struct sgx_pds_doutu u = {
+      .pixel = true, .iterations = iterations, .samples = samples};
+   bool hit;
+   uint32_t *w =
+      enc_word(ENC_DOUTU1, 1ull << 63 | iterations | samples << 1, &hit);
 
-   /* (bit 2 is set in every word: a pixel task) */
-   if (!w[k])
-      w[k] = sgx_pds_doutu_w1(&(struct sgx_pds_doutu){
-         .pixel = true, .iterations = iterations, .samples = samples});
-   return w[k];
+   if (!w)
+      return sgx_pds_doutu_w1(&u);
+   if (!hit)
+      *w = sgx_pds_doutu_w1(&u);
+   return *w;
 }
 
 /* LIMM rN, #v (ISA.md) */
@@ -966,7 +1007,6 @@ static uint32_t
 pds_alu(enum sgx_pds_opc op, struct sgx_pds_reg src1, struct sgx_pds_reg src2,
         struct sgx_pds_reg dst)
 {
-   static _Thread_local struct enc_memo memo;
    const struct sgx_pds_instr in = {.opc = op,
                                     .cc = SGX_PDS_CC_ALWAYS,
                                     .dst = dst,
@@ -977,10 +1017,12 @@ pds_alu(enum sgx_pds_opc op, struct sgx_pds_reg src1, struct sgx_pds_reg src2,
 
    if ((unsigned)op > 0xff)
       return sgx_pds_encode(&in);
-   w = enc_word(&memo,
+   w = enc_word(ENC_ALU,
                 1ull << 63 | (uint64_t)op << 51 | reg_key(src1) << 34 |
                    reg_key(src2) << 17 | reg_key(dst),
                 &hit);
+   if (!w)
+      return sgx_pds_encode(&in);
    if (!hit)
       *w = sgx_pds_encode(&in);
    return *w;
@@ -990,7 +1032,6 @@ static uint32_t
 pds_shift(enum sgx_pds_opc op, struct sgx_pds_reg src, unsigned n,
           struct sgx_pds_reg dst)
 {
-   static _Thread_local struct enc_memo memo;
    const struct sgx_pds_instr in = {.opc = op,
                                     .cc = SGX_PDS_CC_ALWAYS,
                                     .dst = dst,
@@ -1001,10 +1042,12 @@ pds_shift(enum sgx_pds_opc op, struct sgx_pds_reg src, unsigned n,
 
    if ((unsigned)op > 0xff)
       return sgx_pds_encode(&in);
-   w = enc_word(&memo,
+   w = enc_word(ENC_SHIFT,
                 1ull << 63 | (uint64_t)op << 51 | reg_key(src) << 34 |
                    reg_key(dst) << 17 | in.amount,
                 &hit);
+   if (!w)
+      return sgx_pds_encode(&in);
    if (!hit)
       *w = sgx_pds_encode(&in);
    return *w;
@@ -1236,7 +1279,6 @@ pds_secondary(struct sgxws_ring *r, uint32_t src, uint32_t dma_ctrl,
 static uint32_t
 dma_ctrl(uint32_t dwords, uint32_t reg, uint32_t kind, int secondary)
 {
-   static _Thread_local struct enc_memo memo;
    const struct sgx_pds_doutd d = {.dwords = dwords,
                                    .reg = reg,
                                    .kind = kind,
@@ -1246,10 +1288,12 @@ dma_ctrl(uint32_t dwords, uint32_t reg, uint32_t kind, int secondary)
 
    if (dwords > 0xfff || reg > 0xffff)
       return sgx_pds_doutd_ctrl(&d);
-   w = enc_word(&memo,
+   w = enc_word(ENC_DOUTD,
                 1ull << 63 | (uint64_t)dwords << 32 | reg << 16 |
                    (uint32_t)d.kind << 1 | d.secondary,
                 &hit);
+   if (!w)
+      return sgx_pds_doutd_ctrl(&d);
    if (!hit)
       *w = sgx_pds_doutd_ctrl(&d);
    return *w;
