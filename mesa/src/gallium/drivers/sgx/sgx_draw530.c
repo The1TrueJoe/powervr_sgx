@@ -1280,7 +1280,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       if (!fs->ht_compiled) {
          if (!ctx->warned_shader) {
             fprintf(stderr, "sgx: a blend or color mask needs a program this core can't "
-                            "run yet\n");
+                            "run yet (%s)\n", fs->ht_why ? fs->ht_why : "not compiled");
             ctx->warned_shader = true;
          }
          return;

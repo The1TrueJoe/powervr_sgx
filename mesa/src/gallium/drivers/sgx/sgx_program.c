@@ -8412,10 +8412,11 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (vertex && !screen->core->host_tiled)
       sgx_nir_sanitize_nan_varyings(nir);
    /* (names the variables the way the list does) */
+   /* (no color set on a host-tiled core: its draw makes a set flat) */
    assign_varyings(nir, &vary, false, !screen->core->host_tiled,
                    screen->core->host_tiled || nir->info.separate_shader,
                    screen->core->usse == SGX_USSE2,
-                   screen->core->usse != SGX_USSE2);
+                   screen->core->usse != SGX_USSE2 && !screen->core->host_tiled);
    vary.n_sum = n_sum;
    memcpy(vary.sum, sums, n_sum * sizeof(sums[0]));
    bool sprite = fs_vary && fs_vary->point_size;
