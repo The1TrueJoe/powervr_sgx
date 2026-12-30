@@ -107,8 +107,12 @@ struct sgx544_code_heap {
 #define SGX544_TA_ATTRS_MAX         (SGX544_TA_STREAMS_MAX * SGX544_TA_STREAM_ATTRS_MAX)
 /* the vertex task registers an attribute takes, whatever dwords it is fetched as */
 #define SGX544_VTX_ATTR_REGS        4u
+/* the index masks one vertex program's streams may AND their index with (struct
+ * sgx544_vertex_stream index_mask): DS1 words after the strides */
+#define SGX544_VERTEX_PDS_MASKS_MAX 2u
+/* (a masked stream's AND is a third code word) */
 #define SGX544_VERTEX_PDS_WORDS_MAX (SGX544_PDS_ROW_WORDS * (SGX544_TA_STREAMS_MAX + 1u) + \
-                                     2u * SGX544_TA_STREAMS_MAX + 2u)
+                                     3u * SGX544_TA_STREAMS_MAX + 2u)
 /* the terminate frame: the empty update, three updates, the terminate, the
  * end */
 #define SGX544_TA_TERM_FRAME_WORDS  (SGX544_VDM_ENTRY_WORDS * \
@@ -126,6 +130,10 @@ struct sgx544_vertex_stream {
    uint32_t stride;    /* bytes from one vertex to the next */
    unsigned dwords;    /* dwords a vertex */
    unsigned reg;       /* the first PA register they land in */
+   /* 0: the index as it is; else the index ANDed with it first (a batch of instances whose
+    * indices are instance << k | vertex: the vertex's bits, or the instance's with the stride
+    * times 2^k) */
+   uint32_t index_mask;
 };
 
 /* ---- the builders ---- */

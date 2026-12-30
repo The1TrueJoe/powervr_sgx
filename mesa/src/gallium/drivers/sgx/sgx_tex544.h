@@ -109,6 +109,9 @@ bool sgx544_tex_format(enum pipe_format format, struct sgx544_tex_fmt *out);
 /* a texture's format as it is stored: sgx544_tex_format's, but for an sRGB 8888 texture with SGX_ES3 that
  * is never a render target, display or shared buffer, whose texels are kept decoded as half floats */
 bool sgx544_tex_res_format(const struct pipe_resource *prsc, struct sgx544_tex_fmt *out);
+/* the stored-decoded form of an sRGB 8888 format (four half floats a texel, decoded by the CPU copy);
+ * false for any other format */
+bool sgx544_tex_srgb_half_format(enum pipe_format format, struct sgx544_tex_fmt *out);
 /* whether prsc is stored decoded (sgx544_tex_res_format) */
 bool sgx544_tex_srgb_half(const struct pipe_resource *prsc);
 /* SGX_ES3's switch for the above, set with the screen */

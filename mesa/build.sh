@@ -31,12 +31,9 @@
 #   debian  a native build on Debian (mesa/debian: CI) for /opt/sgx, for users;
 #           $SGX_MESA_LIBDIR (default lib) is its libdir under /opt/sgx: the
 #           i386 package uses lib/i386-linux-gnu, beside amd64's lib.
-#           $SGX_MESA_MESON_ARGS adds meson setup options (a cross file, werror),
-#           $SGX_MESA_C_ARGS and $SGX_MESA_CPP_ARGS compiler flags, and
-#           $SGX_NINJA_ARGS ninja's (-k 0).
-# Every x86 build probes each page of a frame bigger than one
-# (-fstack-clash-protection): a thread stack overflow faults at its guard
-# page instead of writing over whatever lies below it.
+	f="'-mcpu=cortex_a8'"
+	case $arch in armhf|armhf-glibc) ;; *) f="'$SC'" ;; esac
+	sed -i.bak "s|^c = \[\(.*\)\]|c = [\1, $f]|; s|^cpp = \[\(.*\)\]|cpp = [\1, $f]|" "$O/cross.ini"
 # Installs into $SGX_MESA_BUILD/<arch>/install (lib/libEGL.so.1,
 # lib/libGLESv2.so.2, lib/libgallium-<ver>.so, ...), and copies the winsys
 # tests (sgx_frame_test, sgx_hwt) next to it.
@@ -205,7 +202,7 @@ for arch in $ARCHES; do
 		meson setup "$O/build" "$TREE" --cross-file "$O/cross.ini" \
 			--buildtype=release --prefix=/usr --libdir=lib \
 			$platforms \
-			-Dgallium-drivers=sgx -Dvulkan-drivers= \
+			-Dgallium-drivers=sgx -Dvulkan-drivers=${SGX_VULKAN_DRIVERS:-} \
 			$api -Dgles1=enabled -Dgles2=enabled -Degl=enabled \
 			-Dgbm=enabled $llvm -Dxmlconfig=disabled -Dexpat=disabled \
 			-Dzstd=disabled -Dzlib=enabled -Dzlib:default_library=static -Dshader-cache=enabled -Dvalgrind=disabled \
