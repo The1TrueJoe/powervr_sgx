@@ -29,8 +29,7 @@ find the SGX (a unit test on the sysfs layout of a real Cedarview). A render
 node neither describes still leaves the display the software EGLDevice.
 
 An X server's GLX (AIGLX) loads <display driver>_dri.so: dril stubs for
-simpledrm, vkms (a virtual display, for a board with none), gma500, ce5300
-and sgx.
+simpledrm, gma500, ce5300 and sgx.
 
 diff --git a/meson.build b/meson.build
 index 4d7a363..6baab45 100644
@@ -174,16 +173,15 @@ index b5ba518..f8b5bb5 100644
  DEFINE_LOADER_DRM_ENTRYPOINT(hdlcd)
  DEFINE_LOADER_DRM_ENTRYPOINT(hx8357d)
  DEFINE_LOADER_DRM_ENTRYPOINT(ili9163)
-@@ -676,6 +678,8 @@ DEFINE_LOADER_DRM_ENTRYPOINT(rcar_du)
+@@ -676,6 +678,7 @@ DEFINE_LOADER_DRM_ENTRYPOINT(rcar_du)
  DEFINE_LOADER_DRM_ENTRYPOINT(repaper)
  DEFINE_LOADER_DRM_ENTRYPOINT(rockchip)
  DEFINE_LOADER_DRM_ENTRYPOINT(rzg2l_du)
 +DEFINE_LOADER_DRM_ENTRYPOINT(simpledrm)
-+DEFINE_LOADER_DRM_ENTRYPOINT(vkms)
  DEFINE_LOADER_DRM_ENTRYPOINT(ssd130x)
  DEFINE_LOADER_DRM_ENTRYPOINT(st7586)
  DEFINE_LOADER_DRM_ENTRYPOINT(st7735r)
-@@ -687,3 +691,4 @@ DEFINE_LOADER_DRM_ENTRYPOINT(zynqmp_dpsub)
+@@ -687,3 +690,4 @@ DEFINE_LOADER_DRM_ENTRYPOINT(zynqmp_dpsub)
  DEFINE_LOADER_DRM_ENTRYPOINT(lima)
  DEFINE_LOADER_DRM_ENTRYPOINT(d3d12)
  DEFINE_LOADER_DRM_ENTRYPOINT(zink)
@@ -203,16 +201,15 @@ index 55f10dc..902b990 100644
                 'hdlcd',
                 'hx8357d',
                 'ili9163',
-@@ -91,6 +93,8 @@ foreach d : [[with_gallium_kmsro, [
+@@ -91,6 +93,7 @@ foreach d : [[with_gallium_kmsro, [
                 'repaper',
                 'rockchip',
                 'rzg2l-du',
 +               'simpledrm',
-+               'vkms',
                 'ssd130x',
                 'st7586',
                 'st7735r',
-@@ -124,6 +128,7 @@ foreach d : [[with_gallium_kmsro, [
+@@ -124,6 +127,7 @@ foreach d : [[with_gallium_kmsro, [
               [with_gallium_lima, ['lima']],
               [with_gallium_d3d12, ['d3d12']],
               [with_gallium_zink, ['zink']],
