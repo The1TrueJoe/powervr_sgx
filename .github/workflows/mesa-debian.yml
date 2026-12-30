@@ -377,11 +377,28 @@ jobs:
             zig cc -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -Wall \
               -I build/mesa/mesa-*/include -o $K/$t mesa/tests/$t.c -L $I -lEGL -lGLESv2
           done
+          # The kit sits in a 478 MB board's tmpfs (two tarballs and one unpacked
+          # kit), where dEQP's 2048x2048 textures have 50 MB to spare: strip the
+          # driver's symbols out of it, 17 MB unpacked.  They stay in the symbols
+          # artifact, for a backtrace.
+          mkdir -p symbols
+          apt-get install -y --no-install-recommends binutils-arm-linux-gnueabihf
+          for f in $K/lib/libgallium-*.so; do
+            cp $f symbols/
+            arm-linux-gnueabihf-strip --strip-unneeded -o $f.stripped $f
+            [ "$(nm -D --defined-only $f | wc -l)" = "$(nm -D --defined-only $f.stripped | wc -l)" ]
+            mv $f.stripped $f
+          done
           tar -C $K -czf mesa-sgx-armhf-musl.tar.gz .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mesa-sgx-armhf-musl
           path: mesa-sgx-armhf-musl.tar.gz
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mesa-sgx-armhf-musl-symbols
+          path: symbols
           retention-days: 14
 
   # The CE5300 board host's gate kit: x86_64 glibc (2.36 ABI) Mesa with no LLVM,
