@@ -65,6 +65,7 @@ struct ht_stage {
    float cut[4]; /* what ht_put cuts to: the scissor without the visible bit */
    bool vp_cut;  /* and to the viewport: GLES points and lines, unclipped in
                     x and y (ht_draw) */
+   bool vp_part; /* vp_cut, and cut[] leaves out part of the target */
    /* a varying color's program, for a triangle whose color leaves [0, 1]:
     * the core clamps a vertex's color before it interpolates */
    const struct sgxws_ht_prog *wide;
@@ -172,6 +173,29 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
  * cuts, and near 45 degrees that moves the line's steps far from the cut
  * (#330). The tiles its edges cross take the triangle clipped to it, a fan,
  * its attributes interpolated perspective-correct, as the core does */
+/* ht_clip's tile window: inside the scissor's when the visible bit keeps it
+ * (ht_scissor), else NULL; whether any tile is left */
+static bool
+ht_clip_window(struct ht_stage *st, const unsigned *win)
+{
+   unsigned w[4];
+
+   if (!st->visible) {
+      sgxws_ht_tile_window(st->ctx->hw, win);
+      return true;
+   }
+   w[0] = (unsigned)st->scissor[0] / 16, w[1] = (unsigned)st->scissor[1] / 16;
+   w[2] = ((unsigned)st->scissor[2] - 1) / 16, w[3] = ((unsigned)st->scissor[3] - 1) / 16;
+   if (win) {
+      w[0] = MAX2(w[0], win[0]), w[1] = MAX2(w[1], win[1]);
+      w[2] = MIN2(w[2], win[2]), w[3] = MIN2(w[3], win[3]);
+   }
+   if (w[0] > w[2] || w[1] > w[3])
+      return false;
+   sgxws_ht_tile_window(st->ctx->hw, w);
+   return true;
+}
+
 static void
 ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
 {
@@ -192,8 +216,8 @@ ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
    if (inner) {
       const unsigned win[4] = {ix0, iy0, ix1, iy1};
 
-      sgxws_ht_tile_window(st->ctx->hw, win);
-      ht_emit(st, &in[0], &in[1], &in[2]);
+      if (ht_clip_window(st, win))
+         ht_emit(st, &in[0], &in[1], &in[2]);
       if (iy0 > by0)
          memcpy(ring[n_ring++], (unsigned[4]){bx0, by0, bx1, iy0 - 1}, sizeof(ring[0]));
       if (iy1 < by1)
@@ -240,11 +264,12 @@ ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
       cnt = out;
    }
    for (unsigned w = 0; cnt >= 3 && w < n_ring; w++) {
-      sgxws_ht_tile_window(st->ctx->hw, ring[w]);
+      if (!ht_clip_window(st, ring[w]))
+         continue;
       for (unsigned i = 1; i + 1 < cnt; i++)
          ht_emit(st, &buf[0][0], &buf[0][i], &buf[0][i + 1]);
    }
-   sgxws_ht_tile_window(st->ctx->hw, NULL);
+   ht_clip_window(st, NULL);
 }
 
 /* a vertex's position and attributes (a color, the provoking vertex pv's
@@ -332,13 +357,19 @@ ht_put(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
        const struct ht_vtx *c, unsigned n)
 {
    const struct ht_vtx *t[3] = {a, b, c};
+   const bool cut = (st->scissored && !st->visible) || st->vp_part;
 
-   for (int i = 0; ((st->scissored && !st->visible) || st->vp_cut) && i < 3; i++) {
+   /* a point's or a line's triangle is cut too where it leaves the core's
+    * coordinates; past the target it's binned to the tiles inside */
+   for (int i = 0; (cut || st->vp_cut) && i < 3; i++) {
       const float *p = t[i]->v;
 
-      if (!isfinite(p[0]) || !isfinite(p[1]))
+      if (st->vp_cut && (!isfinite(p[0]) || !isfinite(p[1])))
          return;
-      if (p[0] < st->cut[0] || p[1] < st->cut[1] || p[0] > st->cut[2] || p[1] > st->cut[3]) {
+      if ((cut && (p[0] < st->cut[0] || p[1] < st->cut[1] || p[0] > st->cut[2] ||
+                   p[1] > st->cut[3])) ||
+          (st->vp_cut && (p[0] < -1024.0f || p[0] > 3071.0f || p[1] < -1024.0f ||
+                          p[1] > 3071.0f))) {
          struct ht_vtx in[3] = {*a, *b, *c};
 
          ht_clip(st, in, n);
@@ -1273,7 +1304,9 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       }
       if (st->cut[0] >= st->cut[2] || st->cut[1] >= st->cut[3])
          return;
+      st->vp_part = st->cut[0] > 0 || st->cut[1] > 0 || st->cut[2] < fb[2] || st->cut[3] < fb[3];
    } else {
+      st->vp_part = false;
       memcpy(st->cut, st->scissor, sizeof(st->cut));
    }
 
