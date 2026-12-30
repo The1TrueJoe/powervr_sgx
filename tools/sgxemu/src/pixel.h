@@ -14,6 +14,11 @@
 
 #define SGXEMU_TILE_PX			32	/* the SGX544's tiles (sgx544_words.h SGX544_TILE_PX) */
 #define SGXEMU_TILE_PIXELS		(SGXEMU_TILE_PX * SGXEMU_TILE_PX)
+/* a 4x render's tile: 16 pixels a side, its 2 x 2 samples a pixel 32 a side (sgx544_words.h
+ * SGX544_MS_TILE_SPLIT; the region array's tiles at 4x are 16 pixels) */
+#define SGXEMU_MS_SPLIT			2
+#define SGXEMU_TILE_MS_PX		(SGXEMU_TILE_PX / SGXEMU_MS_SPLIT)
+#define SGXEMU_MS_SAMPLES		(SGXEMU_MS_SPLIT * SGXEMU_MS_SPLIT)
 #define SGXEMU_PIXEL_OUTPUTS		4	/* output registers kept per pixel (o0-o3) */
 #define SGXEMU_PDS_DOUTIS_MAX		16
 #define SGXEMU_PDS_DOUTTS_MAX		8
@@ -57,6 +62,7 @@ int sgxemu_pds544_run(struct sgxemu *e, unsigned int core, uint32_t addr, int da
 		      const uint32_t in[2], uint32_t conds, enum sgxemu_pds544_side side,
 		      struct sgxemu_pds_out *out);
 /* the DOUTU's code address: word 0's base index and offset (a vertex task's field is a bit wider) */
+uint32_t sgxemu_pds544_doutu_base(struct sgxemu *e, unsigned int core, uint32_t w0);
 uint32_t sgxemu_pds544_doutu_pc(struct sgxemu *e, unsigned int core, uint32_t w0, bool vertex);
 /* the temporaries word 0 asks for */
 unsigned int sgxemu_pds544_doutu_temps(uint32_t w0);
@@ -84,6 +90,7 @@ struct sgxemu_ta_prim {
 	size_t sets;				/* the vertices' sets in the pool: [vertex][set][comp] */
 	unsigned int tx0, ty0, tx1, ty1;	/* the tiles its box touches */
 	bool back;				/* wound clockwise in memory (y down) */
+	bool point;				/* one of a point's two triangles */
 };
 
 struct sgxemu_ta_scene {
@@ -112,7 +119,21 @@ struct sgxemu_tile {
 	float depth[SGXEMU_TILE_PIXELS];
 	uint8_t stencil[SGXEMU_TILE_PIXELS];
 	bool visible[SGXEMU_TILE_PIXELS];	/* the ISP's visible bits (pass type 3) */
+	/*
+	 * A 4x render (SGX544_CR_3D_SAMPLE_POS not the 1x value): the tile is SGXEMU_TILE_MS_PX
+	 * pixels a side, and depth, stencil and visible hold its samples as one grid of samples
+	 * twice as wide and high (sample (sx, sy) of pixel (px, py) at 2 px + sx, 2 py + sy, as the
+	 * ZLS stores them, docs/TEX.md); o is the pixel programs' per pixel, and so each sample's
+	 * stored color (o0), averaged by the end-of-tile emit's resolve
+	 */
+	bool ms;
+	unsigned int px;			/* pixels a side: SGXEMU_TILE_PX, or at 4x SGXEMU_TILE_MS_PX */
+	uint32_t so[SGXEMU_TILE_PIXELS];
 	unsigned int stores;			/* end-of-tile stores made */
+	/* the PBE emits of the pixel-event task running (sgx544_3d.c pbe_emit_check()), and
+	 * whether the last one so far had r5 b31 */
+	unsigned int pbe_emits;
+	bool pbe_chained;
 	bool render_ended;			/* the end of render's emit ran */
 };
 

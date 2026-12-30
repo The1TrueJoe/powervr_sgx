@@ -2449,14 +2449,13 @@ The same program form discards on the SGX544, with no `pcoeff` and no depth-plan
 iteration: `phas.i #<phase 1>, #<temps/4> [wait=1]`, the keep test into p1,
 `(p1) atst8 pa0, pa0, sa3, sa4 [end]` (`f0000184 f9340406`) ending phase 0, phase 1 without
 `end`, then `phas.i #0, #0 [end wait=7]`; the draw's secondary loads sa3 = `0x0000e008`, sa4
-= 0, and the ISPA pass type is 4 ([usse2-isa.md](porting/cores/usse2-isa.md), "Control flow
-from the compiler"). On the SGX544
+= 0, and the ISPA pass type is 4 (docs/porting/cores/usse2-isa.md "discard"). On the SGX544
 the render also has to be set up as the stock driver's: its pixel-event program's third
 path (neither cc3 nor cc4) must start a task that only ends (`phas.i #0, #0 [end wait=7]`,
 0 temporaries) with data word 6 = 0 and its DOUTU's third word from src2 row 1. With the
 transfer's form (a second end-of-tile store there) the punch-through render timed out on
 both cores after each core's first tile; with the render's form it completes and kills
-exactly the left half (**hardware**, the same section).
+exactly the left half (**hardware**, docs/porting/sgx2-vector.md "Discard on the SGX544").
 
 ## What a compiler needs
 
@@ -2577,6 +2576,10 @@ backed above; this section only collects it.
   from one vertex ID to the next, every vertex looped as many times as the
   even one. The groups don't follow the IDs in fours or eights: n
   alternating every 8 IDs still came out wrong for 408 of 4,096 vertices.
+  On the SGX544 the four vertices of a task go with the first (the tablet,
+  2026-12-27): a Vulkan CTS program that switches on `gl_VertexIndex / 6`
+  around an `ld.a.d` gave vertices 6 and 7 the side of vertex 4, and 18 and
+  19 that of 16; 0 to 3 and 12 to 15, which agree, were right.
   Our compiler runs a loop with a divergent break and a known bound to that
   bound for every instance and holds each instance's values once it is
   done (`sgx_nir.c`, `quad_loops`). In a vertex program, a loop with no
@@ -2852,11 +2855,10 @@ backed above; this section only collects it.
 The SGX544, and the SGX543 and SGX554 after it, run USSE2. It is a different instruction set
 from the SGX545's, though many classes keep its encoding. This section is the summary: what
 carries over, what changes, and how each encoding is known. The word-by-word evidence is
-[docs/porting/cores/usse2-isa.md](porting/cores/usse2-isa.md), the USSE2 fact sheet. Mesa's
-USSE2 description (`sgx2.xml`, with its assembler and disassembler) and the SGX544 microkernel
-are written from it; they come to this tree in later pull requests. Its section names are
-given below as "§name". The bit names, the operand slots and the text notation are this
-page's.
+[docs/porting/cores/usse2-isa.md](porting/cores/usse2-isa.md), the USSE2 fact sheet, which
+Mesa's USSE2 description (`mesa/src/sgx/isa/sgx2.xml`, with `sgx2-asm` and `sgx2-disasm`)
+and the SGX544 microkernel are written from. Its section names are given below as "§name".
+The bit names, the operand slots and the text notation are this page's.
 
 ### How the USSE2 facts are established
 
@@ -2864,12 +2866,12 @@ The fact sheet's tags map to [CLEANROOM.md](CLEANROOM.md)'s like this:
 
 | Fact sheet | CLEANROOM | What it means for USSE2 |
 |---|---|---|
-| **corpus**, **rewrite** | `oracle` | The SGX544's own shader compiler (DDK 1.9, from the A31 tablet's Android) runs on a PC under `qemu-arm` as a black box (the harness, `tools/usse2`, comes with the ISA tools). We write the shaders, record the finished words, and compare two shaders that differ in one thing. **rewrite**: a UniFlex program edited before the compiler finishes it, for ops GLSL ES 1.00 can't express (the bitwise ops). |
+| **corpus**, **rewrite** | `oracle` | The SGX544's own shader compiler (DDK 1.9, from the A31 tablet's Android) runs on a PC under `qemu-arm` as a black box (`tools/usse2`). We write the shaders, record the finished words, and compare two shaders that differ in one thing. **rewrite**: a UniFlex program edited before the compiler finishes it, for ops GLSL ES 1.00 can't express (the bitwise ops). |
 | **usse1-fit** | `oracle` | The SGX545's field is in the same place, and every USSE2 word of the class decodes with the SGX545 tables, with no unexplained bit and operands that fit the shader. It settles where a field is. Its meaning stays the SGX545's until hardware confirms it. |
-| fieldmap runs (the harness's `fieldmap.sh`) | `oracle` | One field swept across its values through the compiler, with every word decoded. |
+| fieldmap runs (`tools/usse2/fieldmap.sh`) | `oracle` | One field swept across its values through the compiler, with every word decoded. |
 | **hardware**, **C** with a date | `hardware` | Run on the A31's SGX544MP2. Most of these runs are EDM tasks (debugfs `edm_task`) or a pixel task of the `--copy` blit that writes `o0`. Each result is read back on all 4096 pixels. |
 | **O**, the stock driver's uploaded programs | `capture` | The vendor driver's programs and state, read from its copies in memory while it ran (for example §"The jellyfish program as the stock driver uploads it"). Fields and counts only. |
-| **probable**, **inferred**, **guess**, **open** | (none) | Not yet a fact. Shipping code may rely on one only where it is marked as such (a guessed word, such as `end_guess` below). |
+| **probable**, **inferred**, **guess**, **open** | (none) | Not yet a fact. Shipping code relies on one only where `sgx2.xml` marks it (a guessed word, `end_guess`). |
 
 A fact sheet heading's tag is that section's latest kind of evidence. The tag on each field
 in the body is the one that counts: some sections dated **C** still hold oracle-only fields.
@@ -2881,7 +2883,7 @@ The word is 64 bits, stored low word first, with the class in h27-31 (corpus). P
 | Class | SGX545 (USSE1) | On USSE2 | Encoding | How known |
 |---|---|---|---|---|
 | 0x00 | fmad | `fma`: `a*b+c` (add and mul as forms of it) over one register **pair**, two lanes a word, so a vec4 is two words | re-encoded | oracle; hardware for the operand pairs, the lanes and the high bits (§"fma on hardware", §"The fma's high bits") |
-| 0x01 | scalar functions | two-source float ops | re-encoded | oracle; hardware for the ops listed under "What is settled enough to describe" (§"Ops on hardware") |
+| 0x01 | scalar functions | two-source float ops | re-encoded | oracle; hardware for the ops `sgx2.xml` describes (§"Ops on hardware") |
 | 0x02 | dot products | F16 arithmetic, two lanes a word | re-encoded | oracle (§"F16 arithmetic") |
 | 0x03 | min/max | dot products; widths 2 and 6 are the float add and multiply into internal registers | re-encoded | hardware (§"The dot products on hardware", §"Class 0x03 widths 2 and 6 on the tablet"); the operand fields oracle |
 | 0x05 | moves | the if-converted select | re-encoded | hardware for the mask register and its numbering (§"0x05: select"); the rewritten form is open |
@@ -2901,8 +2903,8 @@ The word is 64 bits, stored low word first, with the class in h27-31 (corpus). P
 Each item is **hardware** unless it says otherwise:
 
 - **h18 ends the program** in `nop`. Without it the USSE fetches past the end of the program
-  and faults. Where the SGX545 has `end` at h18 in other classes, it is `end_guess` until a
-  test settles it.
+  and faults. Where the SGX545 has `end` at h18 in other classes, `sgx2.xml` prints it as
+  `end_guess` until a test settles it.
 - **Branch targets are 20 bits** (l0-19). They are relative to the branch and sign-extended
   from bit 19. Forward and backward branches, call (`br [link]`) and return (`lapc`) all
   work. Whether `ba #n` counts from the code window or from the program start is open.
@@ -2927,12 +2929,12 @@ Each item is **hardware** unless it says otherwise:
   control word limits that task to ten memory operations. Its bits 8-12 must be nonzero, and
   what else they mean is open. An event task also needs `00000000 fa440700` after the
   `emit` and before its end, or the core starts no further event task until a reset. What
-  that word is remains open; it is named by its bits.
+  that word is remains open; `sgx2.xml` names it by its bits.
 - **gl_FrontFacing is special register g16**, bit 0 (oracle, §"gl_FrontFacing").
 
-### What is settled enough to describe, and what is still open
+### What sgx2.xml describes, and what is still open
 
-Settled enough for an ISA description (the next pull request's `sgx2.xml`):
+`sgx2.xml` describes:
 
 - the kept classes, as `sgx.xml` does with the differences above;
 - the float forms the fact sheet settles: fma (0x00), the two-source ops (0x01: add, sub,
@@ -2940,9 +2942,10 @@ Settled enough for an ISA description (the next pull request's `sgx2.xml`):
   functions (0x06: rcp, rsq, log2, exp2) and the vector moves and pack;
 - `smp` (0x1c), `smlsi`, `phas`, `fa440700`, and `atst8`, the discard's kill.
 
-A field the fact sheet has no meaning for is named by its bits. Classes 0x02, 0x04, 0x0e,
-0x13, 0x16, 0x17 and 0x1b are not settled enough to describe: a disassembler should print
-them as raw words.
+Each bitset's doc says which of its fields ran on the hardware. A field the page has no
+meaning for is named by its bits, and it prints only when it differs from the words seen.
+Classes 0x02, 0x04, 0x0e, 0x13, 0x16, 0x17 and 0x1b are not described: they disassemble as
+raw words (`unknown.c02` and so on).
 
 Open, with the test that would settle each, in the fact sheet's §"Still unknown, for the
 microkernel" and in the open items of each class section:

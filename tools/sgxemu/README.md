@@ -24,7 +24,13 @@ What runs today:
 - On a PC our GLES driver for the SGX544 ends dEQP-GLES2's cases as the tablet does,
   but for a handful the design doc lists, and our Vulkan driver's clear, triangle,
   varying and culling cases pass over it.
-- Lines, points, projective reads, 4x MSAA resolves and the lowp forms the docs leave
+- 4x MSAA (`SGXEMU_RT_SAMPLES=4` for libfakegpu-emu): 16-pixel tiles, coverage, depth and
+  stencil per sample at the 3D's sample positions (0x04c8), the pixel program once a
+  pixel, and the PBE's resolve the mean of each byte rounded down, as the 4x captures
+  show; ZLS at 4x is the 1x layout of a target twice as wide and high, and a store
+  without the resolve writes the tile's samples, as the A31 does. Shading once a pixel
+  is a guess.
+- Lines, points, projective reads and the lowp forms the docs leave
   undefined don't run yet; each says so on stderr.
 - The SGX545 (`ce5300` profile): the USSE1 instruction set runs (`src/usse1*.c`), as far
   as docs/ISA.md and `sgx.xml` define it, and each word's text matches sgx-disasm's. The
@@ -68,15 +74,24 @@ All it needs is C11 and make. `O=DIR` puts the build outside the tree.
 ## Headless CI
 
     tools/sgxemu/ci/run-ci.sh            # build and the unit tests
+    SGXEMU_CI_VK=DIR SGXV_ICD=libvulkan_sgx.so tools/sgxemu/ci/run-ci.sh
+                                         # + the Vulkan cases and their reference images
     SGXEMU_CI_DEQP=DIR SGXEMU_CI_GL=LIBDIR tools/sgxemu/ci/run-ci.sh
                                          # + dEQP-GLES2's smoke list against the tablet
     SGXEMU_CI_DEQP=DIR SGXEMU_CI_GL=LIBDIR SGXEMU_CI_DEQP_TABLET=results.csv tools/sgxemu/ci/run-ci.sh
                                          # + a whole tablet run's cases, against its results
+    SGXEMU_CI_DEQP3=DIR SGXEMU_CI_GL3=LIBDIR SGXEMU_CI_GL21=sgx_gl21_544 tools/sgxemu/ci/run-ci.sh
+                                         # + dEQP-GLES3's varying list and sgx_gl21_544's
+                                         #   integer cases with ES 3.0 on, against the tablet
     tools/sgxemu/ci/guest-ci.sh LINUX powervr_sgx_test
                                          # the kernel driver and the microkernel in a QEMU guest
 
 run-ci.sh needs no display, hardware or QEMU, and exits non-zero when a check fails.
-`ci/deqp-gles2-cases.txt` holds 302 dEQP-GLES2 cases (clears, depth, stencil and
+`ci/vk-cases.txt` lists the Vulkan driver's cases. Each one must report a pass, the
+last frame it leaves must match its checksum in `ci/ref-images.sha256`, and the CRC of
+the pixels it read back (its CHECK lines) must be the one the tablet printed, in
+`ci/vk-checks.txt`. `--update` writes the checksums again after a change you have checked
+by eye; the frames stay in `build-ci/frames`. `ci/deqp-gles2-cases.txt` holds 302 dEQP-GLES2 cases (clears, depth, stencil and
 two-sided stencil, blend, polygon offset, texture formats, cube wrapping and corner
 levels, points and lines, swizzles, dynamic indexing, discard, clipping).
 `ci/deqp-gles2-expected.csv` is the tablet's result for each one, so a case that ends
@@ -91,7 +106,17 @@ counts as a difference, never as agreement. The run prints each emulator/tablet 
 pair that differs and leaves the cases in `build-ci/deqp-gles2-join.csv`. Use the GLES
 driver built from the same source revision as the tablet run, or the two compare
 different compilers. A full run (17,165 cases) takes about 90 minutes of one CPU
-thread, as run-ci.sh runs it, or 30 minutes split over three dEQP processes.
+thread, as run-ci.sh runs it, or 30 minutes split over three dEQP processes; see
+docs/porting/sgx544-emulator.md for the latest numbers.
+
+`ci/deqp-gles3-cases.txt` is the tablet's 26-case dEQP-GLES3 varying list (basic and
+struct integer varyings, flat interpolation and flat shading) and
+`ci/deqp-gles3-expected.csv` its results there. The cases run one a run with SGX_ES3=1,
+Mesa's 3.0 override and SGX_NATIVE_INTS=1, as on the tablet: dEQP's reset after a case
+makes a 2D array texture, so a batch stops after its first case. `ci/gl21-cases.txt`
+holds sgx_gl21_544's intvary and flatbits, run with the same settings. Both want a GLES
+driver with ES 3.0 (SGXEMU_CI_GL3, default SGXEMU_CI_GL), built from the revision the
+tablet ran: 07557fbe for the lists here.
 
 `ci/guest-ci.sh` builds QEMU 8.2.2 with the device (x86-64 only), powervr_sgx out of tree
 against a built kernel with the emulated IDs, and the SGX544 microkernel from `ukernel/`.
@@ -180,6 +205,28 @@ ran, and `TIME_TA_TILE_NS` for each tile each triangle is binned into.
 `TIME_TA_REGION_NS`, a part for each region header, is kept but set to 0, because the fit
 did not need it. The model runs one vertex task an index, where the hardware may reuse
 a vertex, so the word cost also covers that.
+
+### The sa operand reads (`SGXEMU_TIME_SA=1`)
+
+`SGXEMU_TIME_SA=1`, with `SGXEMU_TIME`, adds to each pixel's units what its fma and two-lane
+falu words' sa (bank 3) operands cost past the word, from the 2026-12-28 timing probes (96-word
+bodies of one form at full occupancy, on the A31, the S4 and the Fire, which agree within 0.01
+word). The cost depends on the operands' places, not on the sa index. Without it they cost
+nothing, as before.
+
+| form (fma is A * B + C) | extra words | source |
+|---|---|---|
+| fma r, r, sa, sa / r, r, sa, r / r, r, r, sa | 0.22 / 0.06 / 0.17 | C 2026-12-28 |
+| fma r, pa, sa, sa / r, pa, sa, r / r, pa, r, sa | 0.13 / 0.07 / 0.29 | C 2026-12-28 |
+| fmul, fadd, fmax r, r, sa | 0.22 | C 2026-12-28 |
+| fmul r, pa, sa | 0.13 | C 2026-12-28; fadd and fsub with a pa A take the same: ASSUMPTION |
+| fmax pa, pa, sa and fmin pa, pa, sa | 0.22 | C 2026-12-28 (a chain of the two) |
+| a pa destination | as an r one (0.02) | C 2026-12-28 |
+| an sa A in falu, four-lane words | 0 | not measured |
+
+The table is measured at a window of 44. At 56 (past the step) the same forms cost a little
+more relative to a word (fma r, r, sa, sa 0.31) and the fmax/fmin chain less (0.07): **U**,
+the model uses the full-speed values everywhere.
 
 ### The measured window (`SGXEMU_TIME_OCC=1`)
 
@@ -305,7 +352,9 @@ SGX545, which `sgxemu-pci` gives the CE5300's own PCI ID, 8086:089b, so the driv
 it as that part) and `omap3630` (the SGX530: on `sgxemu-pci` it has QEMU's vendor ID and
 device 0x5300, which a module built with `CONFIG_DRM_POWERVR_SGX_EMU` binds; there it has
 no OCP wrapper, so its interrupt needs no bypass bit), and `ce4100` (the SGX535, with the
-CE4100's PCI ID, 8086:2e5b). `cedarview` has identity and registers only. The
+CE4100's PCI ID, 8086:2e5b). `cedarview` has identity and registers only.
+Each profile says its pipes a core (`sgxemu_profile_pipes()`); the time estimate's pixel
+words cost the fitted SGX544's x 4 / pipes. The
 `trace=` property takes `SGXEMU_TRACE_*` flags, which go to QEMU's `-d unimp` log: 1
 register accesses, 2 tasks (each event's EVENT_STATUS and STATUS2, PDS DOUTU and DOUTD
 words, the pixel event's inputs, each PBE store's words, sideband and tile, and a stalled
@@ -435,8 +484,9 @@ To add a core, say the SGX545 or the SGX530:
    pattern, but don't call into them: the register layouts differ.
 3. Name every register and field in `src/sgxemu_hw.h` with the core's prefix
    (`SGX545_CR_...`), following docs/NAMING.md.
-4. Add the new files to the Makefile's `SRCS` and to the meson list in
-   `qemu/qemu-8.2.2-sgxemu.patch`.
+4. Add the new files to the Makefile's `SRCS`, to the meson list in
+   `qemu/qemu-8.2.2-sgxemu.patch`, and to the loop in `qemu/build-qemu.sh` that brings
+   an older patched tree up to date.
 5. Add unit tests to `tests/sgxemu-test.c`. Check that `powervr_sgx_test`'s device
    queries pass for the new profile in a guest.
 

@@ -4,7 +4,7 @@
  */
 
 /*
- * sgx_tri544: the SGX544's first Mesa triangle, and the cases that came after it. Clears an N x N RGBA texture (stored BGRA8888;
+ * sgx_tri544: the SGX544's first Mesa triangle. Clears an N x N RGBA texture (stored BGRA8888;
  * size=N, 64 by default, 128 or 256) to blue through an FBO, draws one red
  * triangle (8,8) (F,8) (8,F) with a constant-color program, reads the
  * pixels back and counts them. F is the far vertex of the blit's working

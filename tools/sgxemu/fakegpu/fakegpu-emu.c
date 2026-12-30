@@ -28,12 +28,15 @@
  * once on stderr.
  */
 #define _GNU_SOURCE
+#include <pthread.h>
+#include <time.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -50,6 +53,11 @@
 #define FAKE_VA_BITS       32u
 #define FAKE_PB_PAGES      1024u
 #define FAKE_MAX_TA_KICKS  64u
+/* SGXEMU_RT_SAMPLES=4: the limits say the kernel makes 4x renders, as the A31's powervr_sgx does with
+ * sgx544_msaa=1, so Mesa offers 4 samples (desktop GL 3.0 asks GL_MAX_SAMPLES >= 4); unset, 1 sample a pixel,
+ * as before. A 4x render's sample positions go in 0x04c8 as the kernel writes them (sgx544_3d.c models 4x) */
+#define FAKE_RT_SAMPLES_ENV "SGXEMU_RT_SAMPLES"
+#define FAKE_RT_SAMPLES_4X  4u
 #define FAKE_PAGE_LOG2     12u
 #define FAKE_PAGE_BYTES    (1u << FAKE_PAGE_LOG2)
 #define FAKE_WINDOW_LOG2   19u
@@ -70,12 +78,13 @@
 #define EMU_PHYS_BYTES     0x40000000ull
 #endif
 /* (page 0 stays unused: a directory list base of 0 is none) */
-#define EMU_PD_PA          FAKE_PAGE_BYTES
-#define EMU_PT_PA          (EMU_PD_PA + FAKE_PAGE_BYTES)	/* the 1024 tables follow the directory */
 #define EMU_PD_ENTRIES     1024u
 #define EMU_PT_ENTRIES     1024u
 #define EMU_PT_BYTES       (EMU_PD_ENTRIES * FAKE_PAGE_BYTES)
-#define EMU_PRIV_PA        (EMU_PT_PA + EMU_PT_BYTES)	/* this file's own page */
+/* a VM context's directory page, then its 1024 tables */
+#define EMU_VM_BYTES       (FAKE_PAGE_BYTES + EMU_PT_BYTES)
+#define EMU_VMS_MAX        64u
+#define EMU_PRIV_PA        FAKE_PAGE_BYTES	/* this file's own page */
 /*
  * the occlusion-query results' page (pvrsgx_transfer.c sgx544_vis_setup): every render's
  * SGX544_CR_VIS_RESULTS_BASE, cleared before it; room for all the ISP B word's indices
@@ -223,15 +232,63 @@ emu_w32(uint64_t pa, uint32_t v)
    memcpy(fake_mem + pa, &v, sizeof(v));
 }
 
-/* One page of the GPU's address space: va to pa, or unmapped (pa 0, valid false). */
+/* The VM contexts, an address space each as the kernel's: the directory's address (0: none yet)
+ * and the handle (0: free, its directory and tables all 0) */
+static struct { uint64_t pd; uint32_t handle; } emu_vms[EMU_VMS_MAX];
+static uint32_t emu_ctx_vm[FAKE_BOS_MAX]; /* a context's VM context, by handle */
+
+/* the directory of the VM context handle, 0 if there is none */
+static uint64_t
+emu_vm_pd(uint32_t handle)
+{
+   for (unsigned i = 0; handle && i < EMU_VMS_MAX; i++)
+      if (emu_vms[i].handle == handle)
+         return emu_vms[i].pd;
+   return 0;
+}
+
+/* One page of the address space of the directory at dir: va to pa, or unmapped (pa 0, valid false). */
 static void
-emu_map_page(uint32_t va, uint64_t pa, bool valid)
+emu_map_page(uint64_t dir, uint32_t va, uint64_t pa, bool valid)
 {
    uint32_t pd = va >> EMU_PD_INDEX_SHIFT, pt = (va >> EMU_PT_INDEX_SHIFT) & EMU_PT_INDEX_MASK;
-   uint64_t table = EMU_PT_PA + (uint64_t)pd * FAKE_PAGE_BYTES;
+   uint64_t table = dir + FAKE_PAGE_BYTES + (uint64_t)pd * FAKE_PAGE_BYTES;
 
-   emu_w32(EMU_PD_PA + 4u * pd, (uint32_t)table | EMU_PTE_VALID_FLAG);
+   emu_w32(dir + 4u * pd, (uint32_t)table | EMU_PTE_VALID_FLAG);
    emu_w32(table + 4u * pt, valid ? ((uint32_t)pa | EMU_PTE_VALID_FLAG) : 0);
+}
+
+static int
+emu_vm_create(uint32_t *handle)
+{
+   for (unsigned i = 0; i < EMU_VMS_MAX; i++) {
+      if (emu_vms[i].handle)
+         continue;
+      if (!emu_vms[i].pd) {
+         if (fake_next_offset + EMU_VM_BYTES > EMU_PHYS_BYTES)
+            return ENOMEM;
+         emu_vms[i].pd = fake_next_offset;
+         fake_next_offset += EMU_VM_BYTES;
+      }
+      *handle = emu_vms[i].handle = fake_next_handle++;
+      emu_map_page(emu_vms[i].pd, EMU_PRIV_VA, EMU_PRIV_PA, true);
+      for (uint32_t off = 0; off < EMU_VIS_BYTES; off += FAKE_PAGE_BYTES)
+         emu_map_page(emu_vms[i].pd, EMU_VIS_VA + off, EMU_VIS_PA + off, true);
+      return 0;
+   }
+   return ENOMEM;
+}
+
+static void
+emu_vm_destroy(uint32_t handle)
+{
+   for (unsigned i = 0; handle && i < EMU_VMS_MAX; i++) {
+      if (emu_vms[i].handle != handle)
+         continue;
+      fallocate(fake_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)emu_vms[i].pd,
+                (off_t)EMU_VM_BYTES);
+      emu_vms[i].handle = 0;
+   }
 }
 
 static uint32_t
@@ -254,7 +311,6 @@ emu_setup(void)
    }
    sgxemu_write(emu, SGX_CR_BIF_CTRL, 0);
    sgxemu_write(emu, SGX_CR_BIF_BANK0, 0);
-   sgxemu_write(emu, SGX_CR_BIF_DIR_LIST_BASE0, EMU_PD_PA);
    for (uint32_t i = 0; i < CODE_BASE_PIXEL_BASES; i++)
       sgxemu_write(emu, SGX_CR_USE_CODE_BASE_0 + 4 * i,
                    code_base_val(px->base + (i << px->usse_window_log2), CODE_BASE_DM_VAL_PIXEL));
@@ -265,9 +321,6 @@ emu_setup(void)
                    code_base_val(vx->base + (i << vx->usse_window_log2), 0));
    /* the empty region array core 1 walks on a one-array render */
    emu_w32(EMU_PRIV_PA, RGN_EMPTY_W0_RAW);
-   emu_map_page(EMU_PRIV_VA, EMU_PRIV_PA, true);
-   for (uint32_t off = 0; off < EMU_VIS_BYTES; off += FAKE_PAGE_BYTES)
-      emu_map_page(EMU_VIS_VA + off, EMU_VIS_PA + off, true);
 }
 
 __attribute__((constructor)) static void
@@ -405,14 +458,47 @@ drmGetCap(int fd, uint64_t capability, uint64_t *value)
    return 0;
 }
 
-/* ---- syncobjs: every job is done when its submit returns ---- */
+/* ---- syncobjs: every job is done when its submit returns, so a timeline's points are all reached;
+ * a binary syncobj is unsignaled until the client signals it (a Vulkan fence's wait, from another
+ * thread than the submit's) ---- */
+
+#define FAKE_SYNCOBJS_MAX  65536u /* handles past this many read as signaled */
+#define FAKE_NSEC_PER_SEC  1000000000ll
+
+static bool fake_unsignaled[FAKE_SYNCOBJS_MAX];
+static pthread_mutex_t fake_sync_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t fake_sync_cond;
+static pthread_once_t fake_sync_once = PTHREAD_ONCE_INIT;
+
+static void
+fake_sync_init(void)
+{
+   pthread_condattr_t a;
+
+   pthread_condattr_init(&a);
+   pthread_condattr_setclock(&a, CLOCK_MONOTONIC); /* (the timeouts' clock) */
+   pthread_cond_init(&fake_sync_cond, &a);
+   pthread_condattr_destroy(&a);
+}
+
+static void
+fake_sync_set(const uint32_t *handles, uint32_t n, bool unsignaled)
+{
+   pthread_once(&fake_sync_once, fake_sync_init);
+   pthread_mutex_lock(&fake_sync_lock);
+   for (uint32_t i = 0; i < n; i++)
+      if (handles[i] < FAKE_SYNCOBJS_MAX)
+         fake_unsignaled[handles[i]] = unsignaled;
+   pthread_cond_broadcast(&fake_sync_cond);
+   pthread_mutex_unlock(&fake_sync_lock);
+}
 
 int
 drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
 {
    (void)fd;
-   (void)flags;
    *handle = fake_next_handle++;
+   fake_sync_set(handle, 1, !(flags & DRM_SYNCOBJ_CREATE_SIGNALED));
    return 0;
 }
 
@@ -421,21 +507,6 @@ drmSyncobjDestroy(int fd, uint32_t handle)
 {
    (void)fd;
    (void)handle;
-   return 0;
-}
-
-int
-drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points, unsigned num_handles,
-                       int64_t timeout_nsec, unsigned flags, uint32_t *first_signaled)
-{
-   (void)fd;
-   (void)handles;
-   (void)points;
-   (void)num_handles;
-   (void)timeout_nsec;
-   (void)flags;
-   if (first_signaled)
-      *first_signaled = 0;
    return 0;
 }
 
@@ -453,11 +524,50 @@ int
 drmSyncobjWait(int fd, uint32_t *handles, unsigned num_handles, int64_t timeout_nsec,
                unsigned flags, uint32_t *first_signaled)
 {
+   const struct timespec until = {
+      .tv_sec = timeout_nsec > 0 ? timeout_nsec / FAKE_NSEC_PER_SEC : 0,
+      .tv_nsec = timeout_nsec > 0 ? timeout_nsec % FAKE_NSEC_PER_SEC : 0,
+   };
+   int e = 0;
+
    (void)fd;
-   (void)handles;
-   (void)num_handles;
-   (void)timeout_nsec;
-   (void)flags;
+   pthread_once(&fake_sync_once, fake_sync_init);
+   pthread_mutex_lock(&fake_sync_lock);
+   for (;;) {
+      unsigned n = 0, first = 0;
+
+      for (unsigned i = num_handles; i-- > 0;)
+         if (handles[i] >= FAKE_SYNCOBJS_MAX || !fake_unsignaled[handles[i]])
+            n++, first = i;
+      if (flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL ? n == num_handles : n) {
+         if (first_signaled)
+            *first_signaled = first;
+         e = 0;
+         break;
+      }
+      if (e)
+         break;
+      /* (one more look after the time is up) */
+      if (pthread_cond_timedwait(&fake_sync_cond, &fake_sync_lock, &until) == ETIMEDOUT)
+         e = -ETIME;
+   }
+   pthread_mutex_unlock(&fake_sync_lock);
+   if (e)
+      errno = ETIME;
+   return e;
+}
+
+/* (point 0 of a binary syncobj: Mesa's wait for a semaphore's signal to be submitted) */
+int
+drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points, unsigned num_handles,
+                       int64_t timeout_nsec, unsigned flags, uint32_t *first_signaled)
+{
+   bool binary = true;
+
+   for (unsigned i = 0; i < num_handles; i++)
+      binary = binary && !points[i];
+   if (binary)
+      return drmSyncobjWait(fd, handles, num_handles, timeout_nsec, flags, first_signaled);
    if (first_signaled)
       *first_signaled = 0;
    return 0;
@@ -467,8 +577,7 @@ int
 drmSyncobjReset(int fd, const uint32_t *handles, uint32_t handle_count)
 {
    (void)fd;
-   (void)handles;
-   (void)handle_count;
+   fake_sync_set(handles, handle_count, true);
    return 0;
 }
 
@@ -476,8 +585,7 @@ int
 drmSyncobjSignal(int fd, const uint32_t *handles, uint32_t handle_count)
 {
    (void)fd;
-   (void)handles;
-   (void)handle_count;
+   fake_sync_set(handles, handle_count, false);
    return 0;
 }
 
@@ -608,8 +716,6 @@ emu_zls(const struct drm_powervr_sgx_job *j, const struct drm_powervr_sgx_cmd_re
    if (z->flags & DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG)
       ctl |= SGX544_ZLS_CTL_FORCE_LOAD_FLAG | SGX544_ZLS_CTL_STENCIL_LOAD_FLAG |
              SGX544_ZLS_CTL_DEPTH_LOAD_FLAG;
-   if (samples > 1)
-      emu_note("ZLS of a 4x target: the model's tiles are 1x, so its planes are not right");
    sgxemu_write(emu, SGX_CR_BIF_ZLS_REQ_BASE, base);
    sgxemu_write(emu, SGX544_CR_ZLS_DEPTH_LOAD, depth - base);
    sgxemu_write(emu, SGX544_CR_ZLS_DEPTH_STORE, depth - base);
@@ -649,6 +755,7 @@ emu_render(const struct drm_powervr_sgx_job *j)
    const struct drm_powervr_sgx_cmd_render *c = (const void *)(uintptr_t)j->cmd;
    const struct drm_powervr_sgx_ext_sgx544_render *r;
    const struct drm_powervr_sgx_ext_vis_results *vis;
+   const struct drm_powervr_sgx_ext_sgx544_depth_bias *dbias;
    struct emu_3d k = {0};
 
    if (!c)
@@ -664,7 +771,22 @@ emu_render(const struct drm_powervr_sgx_job *j)
    if (j->ta_kicks.count)
       emu_ta_kicks(j, r);
    emu_zls(j, c, ext_find(c->head.extensions, DRM_POWERVR_SGX_EXT_SGX544_ZLS));
-   sgxemu_write(emu, SGX544_CR_DEPTH_BIAS, SGX544_DEPTH_BIAS_OURS); /* as the kernel, every render */
+   /* as the kernel, every render: its sample positions (pvrsgx_transfer.c, 0x04c8) */
+   {
+      uint32_t samples = 1;
+
+      for (unsigned i = 0; i < fake_n_rts; i++)
+         if (fake_rts[i].handle == j->rt_dataset_handle)
+            samples = fake_rts[i].samples;
+      sgxemu_write(emu, SGX544_CR_3D_SAMPLE_POS, samples > 1 ? SGX544_SAMPLE_POS_4X_VAL : SGX544_SAMPLE_POS_1X_VAL);
+   }
+   /* as the kernel, every render: the render's polygon-offset unit (DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS),
+    * else its default */
+   dbias = ext_find(c->head.extensions, DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS);
+   if (dbias && (dbias->unit_log2 < INT8_MIN || dbias->unit_log2 > INT8_MAX))
+      return EINVAL;
+   sgxemu_write(emu, SGX544_CR_DEPTH_BIAS,
+                dbias ? (uint32_t)dbias->unit_log2 & SGX544_DEPTH_BIAS_LOG2_MASK : SGX544_DEPTH_BIAS_OURS);
    k.bg_block = (uint32_t)r->bg_block_addr;
    k.bg_depth = c->bg_depth_f32;
    k.render_type = SGX544_RENDER_TYPE_VAL_REGIONS;
@@ -708,6 +830,7 @@ emu_transfer(const struct drm_powervr_sgx_job *j)
       k.last_tile = c->last_tile_x << XFER_TILE_X_SHIFT | c->last_tile_y << XFER_TILE_Y_SHIFT;
    }
    sgxemu_write(emu, SGX544_CR_ZLS_CTL, 0); /* a transfer writes 0x0480 = 0 */
+   sgxemu_write(emu, SGX544_CR_3D_SAMPLE_POS, SGX544_SAMPLE_POS_1X_VAL);
    emu_kick_3d(&k);
    return 0;
 }
@@ -747,8 +870,14 @@ emu_submit(const struct drm_powervr_sgx_ioctl_submit_jobs_args *a)
    for (uint32_t i = 0; i < a->jobs.count; i++) {
       const struct drm_powervr_sgx_job *j =
          (const void *)(uintptr_t)(a->jobs.array + (uint64_t)i * a->jobs.stride);
+      const uint64_t pd = j->context_handle < FAKE_BOS_MAX ? emu_vm_pd(emu_ctx_vm[j->context_handle]) : 0;
       int e = 0;
 
+      if (j->type != DRM_POWERVR_SGX_JOB_TYPE_NULL) {
+         if (!pd)
+            return EINVAL;
+         sgxemu_write(emu, SGX_CR_BIF_DIR_LIST_BASE0, (uint32_t)pd);
+      }
       switch (j->type) {
       case DRM_POWERVR_SGX_JOB_TYPE_RENDER:
          e = emu_render(j);
@@ -772,6 +901,10 @@ emu_submit(const struct drm_powervr_sgx_ioctl_submit_jobs_args *a)
 static int
 emu_bind(const struct drm_powervr_sgx_ioctl_vm_bind_args *a)
 {
+   const uint64_t pd = emu_vm_pd(a->vm_context_handle);
+
+   if (!pd)
+      return EINVAL;
    for (uint32_t i = 0; i < a->ops.count; i++) {
       const struct drm_powervr_sgx_vm_bind_op *op =
          (const void *)(uintptr_t)(a->ops.array + (uint64_t)i * a->ops.stride);
@@ -780,7 +913,7 @@ emu_bind(const struct drm_powervr_sgx_ioctl_vm_bind_args *a)
       if (map && (op->handle >= FAKE_BOS_MAX || op->bo_offset + op->size > fake_bo_size[op->handle]))
          return EINVAL;
       for (uint64_t off = 0; off < op->size; off += FAKE_PAGE_BYTES)
-         emu_map_page((uint32_t)(op->device_addr + off),
+         emu_map_page(pd, (uint32_t)(op->device_addr + off),
                       map ? fake_bo_offset[op->handle] + op->bo_offset + off : 0, map);
    }
    return 0;
@@ -803,7 +936,9 @@ fake_query(struct drm_powervr_sgx_ioctl_dev_query_args *q)
       *(struct drm_powervr_sgx_dev_query_limits *)out = (struct drm_powervr_sgx_dev_query_limits){
          .rt_max_width = FAKE_RT_MAX,
          .rt_max_height = FAKE_RT_MAX,
-         .rt_max_samples = 1,
+         .rt_max_samples = getenv(FAKE_RT_SAMPLES_ENV) && atoi(getenv(FAKE_RT_SAMPLES_ENV)) == FAKE_RT_SAMPLES_4X
+                              ? FAKE_RT_SAMPLES_4X
+                              : 1,
          .pb_min_pages = 1,
          .pb_default_pages = FAKE_PB_PAGES,
          .pb_max_pages = FAKE_PB_PAGES,
@@ -825,6 +960,7 @@ fake_query(struct drm_powervr_sgx_ioctl_dev_query_args *q)
          .render_exts = 1ull << DRM_POWERVR_SGX_EXT_SGX544_RENDER |
                         1ull << DRM_POWERVR_SGX_EXT_VIS_RESULTS |
                         1ull << DRM_POWERVR_SGX_EXT_SGX544_ZLS |
+                        1ull << DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS |
                         1ull << DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS,
          .ta_kick_exts = 1ull << DRM_POWERVR_SGX_EXT_SGX544_TA,
          .transfer_exts = 1ull << DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS |
@@ -894,11 +1030,16 @@ fake_ioctl(unsigned long request, void *arg)
       return 0;
    }
    case DRM_IOCTL_POWERVR_SGX_CREATE_VM_CONTEXT:
-      ((struct drm_powervr_sgx_ioctl_create_vm_context_args *)arg)->handle = fake_next_handle++;
+      return emu_vm_create(&((struct drm_powervr_sgx_ioctl_create_vm_context_args *)arg)->handle);
+   case DRM_IOCTL_POWERVR_SGX_CREATE_CONTEXT: {
+      struct drm_powervr_sgx_ioctl_create_context_args *a = arg;
+
+      a->handle = fake_next_handle++;
+      if (a->handle >= FAKE_BOS_MAX)
+         return ENOMEM;
+      emu_ctx_vm[a->handle] = a->vm_context_handle;
       return 0;
-   case DRM_IOCTL_POWERVR_SGX_CREATE_CONTEXT:
-      ((struct drm_powervr_sgx_ioctl_create_context_args *)arg)->handle = fake_next_handle++;
-      return 0;
+   }
    case DRM_IOCTL_POWERVR_SGX_CREATE_RT_DATASET: {
       struct drm_powervr_sgx_ioctl_create_rt_dataset_args *a = arg;
 
@@ -935,6 +1076,8 @@ fake_ioctl(unsigned long request, void *arg)
    case DRM_IOCTL_POWERVR_SGX_SUBMIT_JOBS:
       return emu_submit(arg);
    case DRM_IOCTL_POWERVR_SGX_DESTROY_VM_CONTEXT:
+      emu_vm_destroy(((struct drm_powervr_sgx_ioctl_destroy_vm_context_args *)arg)->handle);
+      return 0;
    case DRM_IOCTL_POWERVR_SGX_DESTROY_CONTEXT:
    case DRM_IOCTL_POWERVR_SGX_DESTROY_RT_DATASET:
       return 0;

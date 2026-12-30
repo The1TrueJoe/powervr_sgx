@@ -84,7 +84,8 @@ assumes a kernel that reports the core id and revision and runs a render job.
   (`docs/ISA.md`, `docs/COMPILER-UPSTREAM.md`).
 - **Tools:**
   - `SGX_DUMP_CODE=dir` writes every program (`.code`, and `.code1` for a
-    split program's second phase);
+    split program's second phase; a USSE2 program's constant map in
+    `.code.consts`, which `usse_sim.py --compare` reads);
   - `SGX_DEBUG=nir` prints the NIR each compile gets;
   - `tools/isa/dis.py` disassembles.
 - **Done:** dEQP `functional.shaders.*` near the vendor driver's rate.

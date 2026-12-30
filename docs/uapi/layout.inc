@@ -215,6 +215,11 @@ FIELD(drm_powervr_sgx_ext_sgx544_zls, base, 0x00, 16)
 FIELD(drm_powervr_sgx_ext_sgx544_zls, flags, 0x10, 4)
 FIELD(drm_powervr_sgx_ext_sgx544_zls, _padding_14, 0x14, 4)
 
+STRUCT(drm_powervr_sgx_ext_sgx544_depth_bias, 24)
+FIELD(drm_powervr_sgx_ext_sgx544_depth_bias, base, 0x00, 16)
+FIELD(drm_powervr_sgx_ext_sgx544_depth_bias, unit_log2, 0x10, 4)
+FIELD(drm_powervr_sgx_ext_sgx544_depth_bias, _padding_14, 0x14, 4)
+
 STRUCT(drm_powervr_sgx_ext_sgx544_transfer_regions, 32)
 FIELD(drm_powervr_sgx_ext_sgx544_transfer_regions, base, 0x00, 16)
 FIELD(drm_powervr_sgx_ext_sgx544_transfer_regions, flags, 0x10, 4)

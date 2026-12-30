@@ -1,0 +1,8 @@
+# sgx_vk544's CHECK lines (CASE, then the CHECK line's name and CRC of the read-back pixels) as the
+# tablet printed them (2026-12-23, the driver at 07557fbe), every case passing there; run-ci.sh
+# wants the emulator's to be the same
+clear clear 603429f6
+tri tri edcca0ba
+vary vary 145f2466
+cull cull_front_cw edcca0ba
+cull cull_front_ccw 603429f6

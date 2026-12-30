@@ -240,6 +240,25 @@ sgx_tex_raw32(enum pipe_format format)
    }
 }
 
+/* the same of a resource's rows: an SGX544 render target's texels of one or two words are kept as
+ * they are (sgx544_rt_words) */
+unsigned
+sgx_tex_planes(const struct pipe_resource *prsc)
+{
+   const unsigned n = sgx_screen(prsc->screen)->core->usse == SGX_USSE2 ? sgx544_rt_words(prsc->format) : 0;
+
+   return n ? n : sgx_tex_raw32(prsc->format);
+}
+
+/* whether those words are not the format's own */
+static bool
+words_converted(const struct pipe_resource *prsc)
+{
+   const unsigned n = sgx_tex_planes(prsc);
+
+   return n && util_format_get_blocksize(prsc->format) != n * 4;
+}
+
 /* A float (or 10-bit) format no sampler format is known for (docs/GL3.md,
  * H2): stored as the F32 planes of its channels, converted from the CPU
  * copy's format on upload and back on readback.  A 16- or 10-bit integer
@@ -366,7 +385,8 @@ sgx_tex_zls_fits(const struct pipe_resource *prsc)
           util_is_power_of_two_nonzero(prsc->width0) &&
           util_is_power_of_two_nonzero(prsc->height0) &&
           !(sgx_drv_debug & SGX_DEBUG_NO_ZLS_SAMPLE) &&
-          sgx_screen(prsc->screen)->core->zls_morton;
+          sgx_screen(prsc->screen)->core->zls_morton &&
+          sgx_screen(prsc->screen)->core->usse != SGX_USSE2;
 }
 
 bool
@@ -414,8 +434,8 @@ sgx_tex_npot_cube(const struct pipe_resource *prsc)
    return prsc->target == PIPE_TEXTURE_CUBE &&
           /* the SGX530 has no native integers and its level-0 path
            * (lower_npot_cube_ht) has no plane offset: keep the word formats
-           * on its old stopgap (tex_old_layouts).  On the SGX545 they take
-           * the atlas. */
+           * on its old stopgap (tex_old_layouts).  On the SGX545 they take the
+           * atlas. */
           sgx_screen(prsc->screen)->core->usse != SGX_USSE2 &&
           (sgx_screen(prsc->screen)->core->tex_old_layouts
               ? !sgx_tex_word32(prsc->format)
@@ -482,7 +502,7 @@ word_1d(const struct pipe_resource *prsc)
 {
    return (prsc->target == PIPE_TEXTURE_1D ||
            prsc->target == PIPE_TEXTURE_1D_ARRAY) &&
-          sgx_tex_raw32(prsc->format) &&
+          sgx_tex_planes(prsc) &&
           !sgx_screen(prsc->screen)->core->tex_old_layouts;
 }
 
@@ -535,7 +555,7 @@ sgx_tex_word_chain(const struct pipe_resource *prsc)
           sgx_screen(prsc->screen)->core->tex_old_layouts))
       return true;
    /* a 2D array's layers each such a chain, at the layer stride */
-   return sgx_tex_raw32(prsc->format) &&
+   return sgx_tex_planes(prsc) &&
           (((prsc->target == PIPE_TEXTURE_2D ||
              prsc->target == PIPE_TEXTURE_2D_ARRAY || word_1d(prsc) ||
              flat_3d(prsc)) &&
@@ -561,7 +581,7 @@ sgx_tex_flat_chain(const struct pipe_resource *prsc)
     * the program's, sgx_tex_level_select) */
    return (prsc->target == PIPE_TEXTURE_2D ||
            (prsc->target == PIPE_TEXTURE_2D_ARRAY &&
-            sgx_tex_raw32(prsc->format)) ||
+            sgx_tex_planes(prsc)) ||
            word_1d(prsc) || flat_3d(prsc)) &&
           prsc->last_level > 0 &&
           sgx_tex_bpp(prsc->format) == 4 &&
@@ -593,6 +613,14 @@ sgx_tex_row_pitch(const struct pipe_resource *prsc, unsigned w, unsigned h)
 {
    return sgx_tex_flat_chain(prsc) ? flat_even(w, h)
                                    : align(w, sgx_tex_row_align(prsc->screen));
+}
+
+/* the row pitch, in texels, a level's rows are rendered at: F32 words' on 32 (word_index) */
+unsigned
+sgx_tex_target_pitch(const struct pipe_resource *prsc, unsigned w, unsigned h)
+{
+   return sgx_tex_word32(prsc->format) && !sgx_tex_word_chain(prsc) ? depth_pitch(w)
+                                                                    : sgx_tex_row_pitch(prsc, w, h);
 }
 
 /* a linear level's rows on the device */
@@ -735,7 +763,7 @@ face_stride_levels(const struct pipe_resource *prsc, unsigned levels)
     * at (c * layers + l) * face_stride, the offset the shader builds from
     * the layer stride and the layer count it has (sgx_program.c
     * lower_tex_array), so the planes need no constant of their own. */
-   if (layer_stack(prsc) && sgx_tex_raw32(prsc->format) > 1)
+   if (layer_stack(prsc) && sgx_tex_planes(prsc) > 1)
       st = align64(st, 4096);
    return st;
 }
@@ -753,8 +781,8 @@ face_stride(const struct pipe_resource *prsc)
 size_t
 sgx_tex_cube0_size(const struct pipe_resource *prsc)
 {
-   if (sgx_tex_raw32(prsc->format) > 1)
-      return sgx_tex_raw32(prsc->format) * sgx_tex_plane_stride(prsc);
+   if (sgx_tex_planes(prsc) > 1)
+      return sgx_tex_planes(prsc) * sgx_tex_plane_stride(prsc);
    return prsc->array_size * face_stride_levels(prsc, 1);
 }
 
@@ -774,6 +802,16 @@ bool
 sgx_tex_volume(const struct pipe_resource *prsc)
 {
    return prsc->target == PIPE_TEXTURE_3D && prsc->depth0 > 1;
+}
+
+bool
+sgx_tex_layer_rt(const struct pipe_resource *prsc)
+{
+   return sgx_tex_volume(prsc) ||
+          (sgx_screen(prsc->screen)->core->usse == SGX_USSE2 &&
+           (prsc->target == PIPE_TEXTURE_3D || sgx544_tex_is_array(prsc->target) ||
+            (prsc->target == PIPE_TEXTURE_CUBE &&
+             (prsc->format == PIPE_FORMAT_R8_UNORM || prsc->format == PIPE_FORMAT_R8G8_UNORM))));
 }
 
 static bool
@@ -902,12 +940,12 @@ sgx_tex544_layout(const struct pipe_resource *prsc)
 {
    /* (st binds a BGRA8 array as a target though sgx_is_format_supported refuses one: no layer is
     * drawn into, so its layout is the sampler's all the same) */
-   const unsigned target = prsc->target == PIPE_TEXTURE_2D_ARRAY ? 0 : PIPE_BIND_RENDER_TARGET;
+   const unsigned target = sgx544_tex_is_array(prsc->target) ? 0 : PIPE_BIND_RENDER_TARGET;
 
    return sgx_screen(prsc->screen)->core->usse == SGX_USSE2 &&
           ((sgx544_tex_is_2d(prsc->target) && prsc->array_size == 1) ||
            (prsc->target == PIPE_TEXTURE_CUBE && prsc->array_size == SGX544_CUBE_FACES) ||
-           prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
+           sgx544_tex_is_array(prsc->target)) &&
           !(prsc->bind & (target | PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)) &&
           sgx544_tex_res_format(prsc, NULL);
 }
@@ -919,21 +957,24 @@ sgx_tex544_layer_stride(const struct pipe_resource *prsc)
 
    if (!sgx544_tex_res_format(prsc, &f))
       return 0;
-   return prsc->target == PIPE_TEXTURE_2D_ARRAY
+   return sgx544_tex_is_array(prsc->target)
              ? sgx544_tex_layer_stride(&f, prsc->width0, prsc->height0, prsc->last_level)
              : sgx544_tex_face_stride(&f, prsc->width0, prsc->height0, prsc->last_level);
 }
 
 /* A texture whose texel is stored as planes (sgx544_tex_fmt.halves: RGBA32F as two RG32F): plane h
- * of layer l (or face) at h * this + l * the layer stride, every layer of plane 0 first; 0 for a
- * texture of one plane */
+ * of layer l (or face) at h * this + l * the layer stride, every layer of plane 0 first; a 3D
+ * texture's slices (sgx_tex544_slices) a whole tile image a plane; 0 for a texture of one plane */
 size_t
 sgx_tex544_plane_stride(const struct pipe_resource *prsc)
 {
    struct sgx544_tex_fmt f;
+   struct sgx_slices s;
 
    if (!sgx544_tex_res_format(prsc, &f) || f.halves < 2)
       return 0;
+   if (sgx_tex544_slices(prsc, &s))
+      return ALIGN_POT(sgx544_tex_slices_bytes(&f, &s), (size_t)SGX544_ARRAY_LAYER_ALIGN);
    return (size_t)MAX2(prsc->array_size, 1) * sgx_tex544_layer_stride(prsc);
 }
 
@@ -1159,14 +1200,27 @@ sgx_tex544_bo_writable(struct sgx_context *ctx, struct sgx_resource *res)
    return res->bo.va != va;
 }
 
+/* A copy of an sRGB texture has room for either form (sgx544_tex_copy_half), so the other one is
+ * written over it: what a copy of this form's bytes is multiplied by */
+#define COPY_HALF_PER_BYTES 2u /* the decoded form's four half floats to the four bytes */
+
+static unsigned
+copy_forms_scale(const struct sgx_resource *res, bool half)
+{
+   return !half && sgx544_tex_copy_half(&res->base, res->base.format) ? COPY_HALF_PER_BYTES : 1u;
+}
+
 uint32_t
-sgx_tex544_shadow(struct sgx_context *ctx, struct sgx_resource *res, const char **why)
+sgx_tex544_shadow(struct sgx_context *ctx, struct sgx_resource *res, bool half, const char **why)
 {
    struct sgx_screen *screen = sgx_screen(res->base.screen);
    struct sgx544_tex_fmt f;
    size_t bytes;
 
-   if (!sgx544_tex_res_format(&res->base, &f) || !res->data || !res->texture) {
+   /* (made by the GPU from the rows as they are: sgx_state.c sgx_tex544_gpu_shadow) */
+   if (sgx_tex544_gpu_shadow_current(res, half))
+      return res->shadow544.va;
+   if (!sgx544_tex_copy_format(&res->base, half, &f) || !res->data || !res->texture) {
       *why = "it has no CPU copy to make the sampled layout from";
       return 0;
    }
@@ -1181,7 +1235,7 @@ sgx_tex544_shadow(struct sgx_context *ctx, struct sgx_resource *res, const char 
    const unsigned halves = MAX2(f.halves, 1);
 
    /* (a planar texel's planes, each after the last face: sgx_tex544_plane_stride) */
-   bytes = faces * face_stride * halves;
+   bytes = faces * face_stride * halves * copy_forms_scale(res, half);
    if (!res->shadow544.va) {
       int e;
 
@@ -1194,10 +1248,14 @@ sgx_tex544_shadow(struct sgx_context *ctx, struct sgx_resource *res, const char 
          return 0;
       }
       res->shadow544_gen = res->write_gen544 - 1;
+      res->shadow544_bytes = align(MAX2(bytes, 1), 4096);
    }
-   if (res->shadow544_gen != res->write_gen544) {
+   if (res->shadow544_gen != res->write_gen544 || res->shadow544_half != half || res->shadow544_gpu) {
       copy_writable(ctx, &res->shadow544, align(MAX2(bytes, 1), SGX_TEX544_COPY_ALIGN),
                     &res->shadow544_seq);
+      /* (a fresh one has the copy's size; the old one is at least that) */
+      res->shadow544_bytes = MIN2(res->shadow544_bytes, align(MAX2(bytes, 1), SGX_TEX544_COPY_ALIGN));
+      res->shadow544_gpu = false;
       for (unsigned p = 0; p < halves * faces; p++) {
          const unsigned face = p % faces;
 
@@ -1215,6 +1273,7 @@ sgx_tex544_shadow(struct sgx_context *ctx, struct sgx_resource *res, const char 
          }
       }
       res->shadow544_gen = res->write_gen544;
+      res->shadow544_half = half;
    }
    if (tex_fprint_is_gpu(res))
       res->content_fprint = SGX_FPRINT_TEX_GPU_WRITTEN;
@@ -1282,15 +1341,23 @@ sgx_tex544_shared_shadow(struct sgx_context *ctx, struct sgx_resource *res, cons
 /* A cube map with mip levels, sampled without mipmapping (SGX544): the sampler then spaces the
  * faces by level 0 alone (docs/TEX.md "Mip levels sampled without mipmapping"), so it samples
  * a copy of the six level-0 faces, back to back, in res->cube0 (the same copy the SGX530's path
- * keeps, there in its own layout). Made again when level 0 has been written. 0 and a reason if
+ * keeps, there in its own layout). A planar texel's (sgx544_tex_fmt.halves: RGBA32F, RGBA32I and
+ * RGBA32UI as two F32F32 planes) has plane h's six faces at h times the cube's own plane stride
+ * (sgx_tex544_plane_stride), since the program's second read adds that stride to whichever base
+ * it is given (lower_tex_halves); the copy was once plane 0's faces alone, and that read went past
+ * its end into an unmapped page (the GPU's page faults in dEQP-GLES3 texture.units).
+ * A view from a later BASE_LEVEL is the same: the faces' stride follows from T1's size, so it samples
+ * a copy of its levels, first to last, laid out as a cube of level first's size.
+ * Made again when one of its levels has been written, or for another view's levels. 0 and a reason if
  * it cannot be made. */
 uint32_t
-sgx_tex544_cube0(struct sgx_context *ctx, struct sgx_resource *res, const char **why)
+sgx_tex544_cube0(struct sgx_context *ctx, struct sgx_resource *res, unsigned first, unsigned last, bool half,
+                 const char **why)
 {
    struct sgx_screen *screen = sgx_screen(res->base.screen);
    struct sgx544_tex_fmt f;
 
-   if (!sgx544_tex_res_format(&res->base, &f) || !res->data || !res->texture) {
+   if (!sgx544_tex_copy_format(&res->base, half, &f) || !res->data || !res->texture) {
       *why = "it has no CPU copy to make the level-0 faces from";
       return 0;
    }
@@ -1298,37 +1365,57 @@ sgx_tex544_cube0(struct sgx_context *ctx, struct sgx_resource *res, const char *
       *why = "it was rendered into, and a cube map's level 0 is not sampled where it lies";
       return 0;
    }
-   size_t face_stride = sgx544_tex_face_stride(&f, res->base.width0, res->base.height0, 0);
-
+   const unsigned w0 = u_minify(res->base.width0, first), h0 = u_minify(res->base.height0, first);
+   const size_t face_stride = sgx544_tex_face_stride(&f, w0, h0, last - first);
+   /* (level0_gen counts cube0_level's writes alone) */
+   const uint32_t gen = last > first ? res->write_gen544 : res->level0_gen;
+   const unsigned planes = MAX2(f.halves, 1);
+   const size_t plane_stride = planes > 1 ? sgx_tex544_plane_stride(&res->base) : 0;
+   /* room for the largest copy a view can ask for, so that another view's is written over it: level 0's
+    * faces, or for a small cube level 1's chain, whose faces are 2 KiB apart */
+   const size_t most = MAX2(sgx544_tex_face_stride(&f, res->base.width0, res->base.height0, 0),
+                            sgx544_tex_face_stride(&f, u_minify(res->base.width0, 1),
+                                                   u_minify(res->base.height0, 1), 1));
+   const size_t bytes = ((planes - 1) * plane_stride + SGX544_CUBE_FACES * most) * copy_forms_scale(res, half);
    if (!res->cube0.va) {
       int e;
 
       simple_mtx_lock(&screen->lock);
       e = sgxws_bo_alloc(screen->dev, &res->cube0, SGXWS_MEM_TEXTURE,
-                         align(MAX2(SGX544_CUBE_FACES * face_stride, 1), 4096), 0x1000);
+                         align(MAX2(bytes, 1), 4096), 0x1000);
       simple_mtx_unlock(&screen->lock);
       if (e) {
          memset(&res->cube0, 0, sizeof(res->cube0));
          *why = "the level-0 copy could not be allocated";
          return 0;
       }
-      res->cube0_gen = res->level0_gen - 1;
+      res->cube0_gen = gen - 1;
    }
-   if (res->cube0_gen != res->level0_gen) {
-      size_t stride = util_format_get_stride(res->base.format, res->base.width0);
-
-      copy_writable(ctx, &res->cube0,
-                    align(MAX2(SGX544_CUBE_FACES * face_stride, 1), SGX_TEX544_COPY_ALIGN),
+   if (res->cube0_gen != gen || res->cube0_half != half || res->cube0_level != first || res->cube0_last != last) {
+      copy_writable(ctx, &res->cube0, align(MAX2(bytes, 1), SGX_TEX544_COPY_ALIGN),
                     &res->cube0_seq);
-      for (unsigned face = 0; face < SGX544_CUBE_FACES; face++)
-         sgx544_tex_encode_box(&f, res->base.width0, res->base.height0,
-                               (uint8_t *)res->cube0.map + face * face_stride,
-                               (const uint8_t *)res->data + res->level_offset[0] +
-                                  face * stride * util_format_get_nblocksy(res->base.format,
-                                                                            res->base.height0),
-                               stride, 0, 0, ~0u, ~0u);
-      res->cube0_gen = res->level0_gen;
-      sgx_tex_update_cube0_fprint(res, (size_t)SGX544_CUBE_FACES * face_stride);
+      for (unsigned p = 0; p < planes * SGX544_CUBE_FACES; p++) {
+         const unsigned face = p % SGX544_CUBE_FACES;
+
+         f.half = p / SGX544_CUBE_FACES;
+         for (unsigned l = first; l <= last; l++) {
+            const unsigned w = u_minify(res->base.width0, l), h = u_minify(res->base.height0, l);
+            const size_t stride = util_format_get_stride(res->base.format, w);
+
+            sgx544_tex_encode_level(&f, w0, h0, l - first,
+                                    (uint8_t *)res->cube0.map + f.half * plane_stride + face * face_stride +
+                                       sgx544_tex_level_offset(&f, w0, h0, l - first),
+                                    (const uint8_t *)res->data + res->level_offset[l] +
+                                       face * stride * util_format_get_nblocksy(res->base.format, h),
+                                    stride, 0, 0, ~0u, ~0u);
+         }
+      }
+      f.half = 0;
+      res->cube0_gen = gen;
+      res->cube0_half = half;
+      res->cube0_level = first;
+      res->cube0_last = last;
+      sgx_tex_update_cube0_fprint(res, bytes);
    }
    return res->cube0.va;
 }
@@ -1377,7 +1464,7 @@ sgx_tex_dev_last(const struct pipe_resource *prsc)
 size_t
 sgx_tex_plane_stride(const struct pipe_resource *prsc)
 {
-   if (sgx_tex_raw32(prsc->format) < 2)
+   if (sgx_tex_planes(prsc) < 2)
       return 0;
    /* an NPOT cube's planes are whole atlases (six faces, all levels), not
     * the face chains a power-of-two cube has; the program adds plane c's
@@ -1403,23 +1490,24 @@ sgx_tex_size(const struct pipe_resource *prsc)
    struct sgx_slices s544;
 
    if (sgx_tex544_slices(prsc, &s544) && sgx544_tex_res_format(prsc, &f544))
-      return sgx544_tex_slices_bytes(&f544, &s544);
+      return (MAX2(f544.halves, 1) - 1) * sgx_tex544_plane_stride(prsc) +
+             sgx544_tex_slices_bytes(&f544, &s544);
    if (sgx_tex544_layout(prsc) && sgx544_tex_res_format(prsc, &f544))
       return (size_t)prsc->array_size * sgx_tex544_layer_stride(prsc) * MAX2(f544.halves, 1);
    if (sgx_tex_volume(prsc))
-      return sgx_tex_raw32(prsc->format) > 1
-                ? (size_t)sgx_tex_raw32(prsc->format) *
+      return sgx_tex_planes(prsc) > 1
+                ? (size_t)sgx_tex_planes(prsc) *
                      sgx_tex_plane_stride(prsc)
                 : vol_offset(prsc, vol_levels(prsc));
    /* a planar NPOT cube's planes are whole atlases: its size is the plane
     * stack, not the face chains the power-of-two cube has */
    if (sgx_tex_npot_cube(prsc))
-      return sgx_tex_raw32(prsc->format) > 1
-                ? (size_t)sgx_tex_raw32(prsc->format) *
+      return sgx_tex_planes(prsc) > 1
+                ? (size_t)sgx_tex_planes(prsc) *
                      sgx_tex_plane_stride(prsc)
                 : atlas_offset(prsc, prsc->last_level + 1);
-   if (sgx_tex_raw32(prsc->format) > 1)
-      return sgx_tex_raw32(prsc->format) * sgx_tex_plane_stride(prsc);
+   if (sgx_tex_planes(prsc) > 1)
+      return sgx_tex_planes(prsc) * sgx_tex_plane_stride(prsc);
    return prsc->array_size > 1 ? prsc->array_size * face_stride(prsc)
                                : chain_offset(prsc, sgx_tex_dev_last(prsc) + 1);
 }
@@ -1632,15 +1720,15 @@ copy_rect_s(struct sgx_resource *res, unsigned level, int plane,
       }
       return;
    }
-   if (sgx_tex_raw32(prsc->format)) {
+   if (sgx_tex_planes(prsc)) {
       /* word c of each texel into plane c, an R32 row each or a twiddled
        * level (sgx_tex_word_chain); a single plane, into a dst that points
        * at it */
       size_t ps = sgx_tex_plane_stride(prsc);
-      unsigned n = sgx_tex_raw32(prsc->format);
+      unsigned n = sgx_tex_planes(prsc);
       unsigned c0 = plane >= 0 ? (unsigned)plane : 0,
                c1 = plane >= 0 ? (unsigned)plane + 1 : n;
-      bool conv = sgx_tex_f32_conv(prsc->format);
+      bool conv = words_converted(prsc);
       bool twid = sgx_tex_word_chain(prsc) && twiddled(w, h);
       /* strided rows: word (x, y) at y * pitch + x (word_index) */
       size_t pitch = twid ? 0 : word_index(prsc, w, h, 0, 1);
@@ -1999,7 +2087,7 @@ encode_volume_slice(struct sgx_resource *res, unsigned level, unsigned z,
    unsigned bpp = sgx_tex_bpp(prsc->format);
    /* a planar (32-bit word) volume: a whole volume a channel, its slice
     * encoded on its own into the plane's copy (sgx_tex_plane_stride) */
-   unsigned n = sgx_tex_raw32(prsc->format), nplane = MAX2(n, 1);
+   unsigned n = sgx_tex_planes(prsc), nplane = MAX2(n, 1);
    size_t ps = sgx_tex_plane_stride(prsc);
    /* the temp holds one slice on the rows encode_rect writes it on: a word
     * format's are the plane's (word_index: a volume isn't a twiddled chain,
@@ -2007,7 +2095,7 @@ encode_volume_slice(struct sgx_resource *res, unsigned level, unsigned z,
     * on 8), and a volume's every level goes through here: an RGBA32F one's
     * mip chain wrote this temp four rows deep into the next level's
     * (sampler3d_float_fragment aborted with a corrupted heap) */
-   bool word32 = sgx_tex_raw32(prsc->format);
+   bool word32 = sgx_tex_planes(prsc);
    size_t pitch = word32 ? (size_t)depth_pitch(dev_width(prsc->format, w)) * 4
                          : (size_t)sgx_tex_row_pitch(prsc, w, h) * bpp;
    uint32_t tx[256], ty[256], tz[256];
@@ -2147,10 +2235,15 @@ sgx_tex_encode_box(struct sgx_resource *res, unsigned level, unsigned layer,
       const size_t stride =
          util_format_get_stride(res->base.format, u_minify(res->base.width0, level));
 
-      sgx544_tex_encode_slice(&f544, &s544, level, layer, (uint8_t *)res->bo.map,
-                              (const uint8_t *)res->data + res->level_offset[level] +
-                                 (size_t)layer * stride * u_minify(res->base.height0, level),
-                              stride, x0, y0, x1, y1);
+      const size_t plane = sgx_tex544_plane_stride(&res->base);
+
+      /* (each plane of a planar texel a tile image of its own: sgx_tex544_plane_stride) */
+      for (f544.half = 0; f544.half < MAX2(f544.halves, 1); f544.half++)
+         sgx544_tex_encode_slice(&f544, &s544, level, layer,
+                                 (uint8_t *)res->bo.map + f544.half * plane,
+                                 (const uint8_t *)res->data + res->level_offset[level] +
+                                    (size_t)layer * stride * u_minify(res->base.height0, level),
+                                 stride, x0, y0, x1, y1);
       return;
    }
    if (sgx_tex544_layout(&res->base) && sgx544_tex_res_format(&res->base, &f544)) {
@@ -2416,10 +2509,10 @@ sgx_tex_decode_box(struct sgx_resource *res, unsigned level, unsigned layer,
    if (x0 >= x1 || y0 >= y1 || sgx_tex_depth(prsc->format) ||
        sgx_tex_volume(prsc))
       return;
-   if (sgx_tex_raw32(prsc->format)) {
+   if (sgx_tex_planes(prsc)) {
       size_t ps = sgx_tex_plane_stride(prsc);
-      unsigned n = sgx_tex_raw32(prsc->format);
-      bool conv = sgx_tex_f32_conv(prsc->format);
+      unsigned n = sgx_tex_planes(prsc);
+      bool conv = words_converted(prsc);
 
       for (unsigned y = y0; y < y1; y++)
          for (unsigned x = x0; x < x1; x++) {
@@ -2922,7 +3015,7 @@ sgx_tex_level_select(const struct pipe_sampler_view *view,
       return false;
    /* (RG16F's one plane is a pair: planar, as RG32's) */
    if (sgx_tex_word32(prsc->format))
-      return ((sgx_tex_raw32(prsc->format) == 1 &&
+      return ((sgx_tex_planes(prsc) == 1 &&
                !sgx_tex_half_pairs(prsc->format)) ||
               depth) &&
              !sgx_tex_word_chain(prsc);

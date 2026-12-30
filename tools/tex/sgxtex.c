@@ -30,6 +30,17 @@ static uint32_t ds_word(uint32_t reg)
 	return (k >> 3) * 16 + ds1 * 8 + (k & 7);
 }
 
+/*
+ * A DOUTU of data row r (words 0 and 1 of the row, word 2 from src2 row 0). The USSE2 core
+ * (SGX544) takes the form of the working TA programs' DOUTUs, src2 row 0 and selects
+ * (0, 0, 3, 1), the only DOUTUs of ours known to deliver their words there; the SGX545 keeps
+ * (0, 1, 2, 0) (docs/porting/cores/sgx544-a31.md).
+ */
+uint32_t sgxtex_doutu_movs(uint32_t row)
+{
+	return (core.usse2 ? 0x070001a5u : 0x07000305u) | row << 18;
+}
+
 uint32_t sgxtex_pds_rows(uint32_t rows)
 {
 	return rows ? ds_word(0x40 + rows * 2 - 1) / 4 + 1 : 0;
@@ -248,14 +259,29 @@ void sgxtex_blit_command(uint32_t *c, const struct sgxtex_blit_ctx *x, uint32_t 
 	c[15] = PDS_BASE;
 }
 
+/*
+ * A background block's PDS word: rows << 26 | offset from the PDS heap >> 4, or the SGX544's
+ * form; prog 0 is the secondary (word 0), 1 the primary (word 2)
+ */
+static uint32_t bg_pds_word(uint32_t addr, uint32_t rows, int prog)
+{
+	if (core.bg_pds_full) {
+		uint32_t r = core.bg_rows_set ? core.bg_rows[prog] : sgxtex_pds_rows(rows);
+
+		return addr >> 4 | (core.bg_rows_shift ? r << core.bg_rows_shift : 0);
+	}
+	return sgxtex_pds_rows(rows) << 26 | (addr - PDS_BASE) >> 4;
+}
+
 void sgxtex_blit_bg(uint32_t *b, const struct sgxtex_blit_ctx *x, uint32_t w, uint32_t h)
 {
 	memset(b, 0, SGXTEX_BLIT_BG_WORDS * 4);
-	b[0] = sgxtex_pds_rows(1) << 26 | (x->pds_secondary - PDS_BASE) >> 4;
+	b[0] = bg_pds_word(x->pds_secondary, 1, 0);
 	/* the pixel control word; the SGX530 needs a PDS task size (b25-29, 8 blocks) or its
-	 * 3D stalls (docs/log 2026-11-29), the SGX535 2 blocks (sgx535.md, 2026-12-25) */
-	b[1] = core.pbe_words_545 ? 0x04030001 : core.sgx530 ? 0x10030001 : 0x00030001;
-	b[2] = sgxtex_pds_rows(3) << 26 | (x->pds_primary - PDS_BASE) >> 4;
+	 * 3D stalls (docs/log 2026-11-29), the SGX535 2 blocks (sgx535.md, 2026-12-25); bg_pctl a value
+	 * to test */
+	b[1] = core.bg_pctl ? core.bg_pctl : core.pbe_words_545 ? 0x04030001 : core.sgx530 ? 0x10030001 : 0x00030001;
+	b[2] = bg_pds_word(x->pds_primary, 3, 1);
 	b[5] = b[8] = 0x3f800000;
 	b[10] = 0x202;
 	b[15] = 0x100000;
@@ -263,11 +289,11 @@ void sgxtex_blit_bg(uint32_t *b, const struct sgxtex_blit_ctx *x, uint32_t w, ui
 	b[18] = ((w + 0x1000) * 0x100) << 8 | 0x10;
 	b[20] = (h + 0x1000) * 0x100;
 	b[21] = 0x1000;
-	if (core.sgx530) {
+	if (core.sgx530 || core.bg_object) {
 		/* The background as an object, as the stock render has it (O): the (u, v)
 		 * of words 3-8 stay; then 2, 0 and three vertices of x << 16 | y in 16ths of
 		 * a pixel from 0x4000, each with depth 1.0 (C: the copy is transposed with x
-		 * low) */
+		 * low). bg_object: the same on another core, to test */
 		memset(b + 9, 0, (SGXTEX_BLIT_BG_WORDS - 9) * 4);
 		b[9] = 2;
 		b[11] = 0x40004000;
@@ -292,6 +318,7 @@ void sgxtex_blit_pixel_program(uint32_t *p, const struct sgxtex_blit_ctx *x, uin
 	p[8] = sgxtex_t0_stride(src_pitch);
 	p[9] = sgxtex_t1(SGXTEX_FMT_BGRA8888, SGXTEX_LAYOUT_STRIDED, w, h);
 	memcpy(p + 12, code, sizeof code);
+	p[12] = sgxtex_doutu_movs(0);
 }
 
 /* ---- general blits ---- */
@@ -335,12 +362,18 @@ void sgxtex_blit_source(uint32_t tex[4], const struct sgxtex_surface *src, int f
 
 void sgxtex_clear_pixel_program(uint32_t *p, uint32_t use_addr)
 {
+	sgxtex_clear_pixel_program_temps(p, use_addr, 0);
+}
+
+void sgxtex_clear_pixel_program_temps(uint32_t *p, uint32_t use_addr, uint32_t temps)
+{
 	static const uint32_t code[4] = { 0x07000305, 0xaf000000 };	/* DOUTU; HALT */
 
 	memset(p, 0, SGXTEX_BLIT_PDS_WORDS * 4);
-	p[0] = sgxtex_doutu(use_addr, 0);
+	p[0] = sgxtex_doutu(use_addr, temps);
 	p[1] = 0x00000004;	/* an untextured pixel task */
 	memcpy(p + 12, code, sizeof code);	/* after 3 rows, as the textured program's */
+	p[12] = sgxtex_doutu_movs(0);
 }
 
 static void pixel_program_tex(uint32_t *p, const struct sgxtex_blit_ctx *x, const uint32_t tex[4])
@@ -356,6 +389,7 @@ static void pixel_program_tex(uint32_t *p, const struct sgxtex_blit_ctx *x, cons
 	p[8] = tex[0];
 	p[9] = tex[1];
 	memcpy(p + 12, code, sizeof code);
+	p[12] = sgxtex_doutu_movs(0);
 	if (core.sgx530) {
 		/*
 		 * The primary program (C: copies and texture reads come out exact): DOUTU ds0[0], ds0[1], ds1[0];
@@ -487,7 +521,7 @@ void sgxtex_xctx_secondary(uint32_t *p, uint32_t nop_use)
 	memset(p, 0, SGXTEX_SECONDARY_WORDS * 4);
 	p[0] = sgxtex_doutu(nop_use, 0);
 	p[1] = 0x00000004;
-	p[4] = 0x07000305;	/* DOUTU ds0[0..1] */
+	p[4] = sgxtex_doutu_movs(0);	/* DOUTU ds0[0..1] */
 	p[5] = 0xaf000000;	/* HALT */
 }
 
@@ -619,3 +653,68 @@ static void pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use, uint32
 
 const uint32_t sgxtex_nop_shader[4] = { 0x00000000, 0xfa440700, 0x00000000, 0xf8040140 };
 const uint32_t sgxtex_emit_shader[6] = { 0x00000000, 0xfa440700, 0x00000000, 0xfca00000, 0x80200000, 0xfb260040 };
+
+/* ---- USSE2: words from sgx2-asm (mesa/src/sgx/isa/sgx2.xml), low word first ---- */
+
+static const uint32_t u2_st[2] = { 0x80000001, 0xf0220000 };	/* st.a.d r0, #0, r1 [moe] */
+static const uint32_t u2_imae[2] = { 0x8000c080, 0xa8020080 };	/* imae r0, r3, #1, r0 [t2=u32] */
+static const uint32_t u2_test[2] = { 0x20568101, 0x48010280 };	/* test.isubu16.ne p0, r2, r2, #1 */
+static const uint32_t u2_br_back3[2] = { 0x000ffffd, 0xf9000040 };	/* (p0) br #-3 */
+static const uint32_t u2_wdf[2] = { 0x00000000, 0xf9200000 };	/* wdf */
+static const uint32_t u2_endword[2] = { 0x00000000, 0xfa440700 };	/* fa440700 */
+static const uint32_t u2_nop_end[2] = { 0x00000000, 0xf8040140 };	/* nop [end] */
+static const uint32_t u2_nop[2] = { 0x00000000, 0xf8000140 };	/* nop */
+
+void sgxtex_usse2_limm(uint32_t *out, uint32_t reg, uint32_t imm)
+{
+	/* bits 0-20 in l0-20, the register in l21-27; bits 21-25 in h4-8, 26-31 in h12-17 */
+	out[0] = (imm & 0x1fffff) | (reg & 0x7f) << 21;
+	out[1] = 0xfc200000 | ((imm >> 21) & 0x1f) << 4 | (imm >> 26) << 12;
+}
+
+void sgxtex_usse2_probe_store(uint32_t *out, uint32_t addr, uint32_t val)
+{
+	sgxtex_usse2_limm(out, 0, addr);
+	sgxtex_usse2_limm(out + 2, 1, val);
+	memcpy(out + 4, u2_st, 8);
+	memcpy(out + 6, u2_wdf, 8);
+}
+
+uint32_t sgxtex_usse2_nop(uint32_t *out, int end_word)
+{
+	uint32_t n = 0;
+
+	if (end_word) {
+		memcpy(out, u2_endword, 8);
+		n = 2;
+	}
+	memcpy(out + n, u2_nop_end, 8);
+	return n + 2;
+}
+
+uint32_t sgxtex_usse2_clear_stores(uint32_t *out, uint32_t max_words, uint32_t addr, uint32_t color,
+				   uint32_t w, uint32_t h, uint32_t pitch, int end_word)
+{
+	const int one = pitch == w;
+	const uint32_t rows = one ? 1 : h, count = one ? w * h : w;
+	const uint32_t need = 2 * (2 + rows * 6 + 1 + 2 + 16);
+	uint32_t n = 0;
+
+	if (!w || !h || count > 0xffff || (one && h > 0xffff / w) || need > max_words)
+		return 0;
+	sgxtex_usse2_limm(out + n, 1, color), n += 2;
+	sgxtex_usse2_limm(out + n, 3, 4), n += 2;
+	for (uint32_t y = 0; y < rows; y++) {
+		sgxtex_usse2_limm(out + n, 0, addr + y * pitch * 4), n += 2;
+		sgxtex_usse2_limm(out + n, 2, count), n += 2;
+		memcpy(out + n, u2_st, 8), n += 2;
+		memcpy(out + n, u2_imae, 8), n += 2;
+		memcpy(out + n, u2_test, 8), n += 2;
+		memcpy(out + n, u2_br_back3, 8), n += 2;
+	}
+	memcpy(out + n, u2_wdf, 8), n += 2;
+	n += sgxtex_usse2_nop(out + n, end_word);
+	for (int i = 0; i < 16; i++)
+		memcpy(out + n, u2_nop, 8), n += 2;
+	return n;
+}

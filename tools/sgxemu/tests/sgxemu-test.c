@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "../src/pixel.h"
+#include "../src/usse2_jit.h"
 #include "testmem.h"
 
 static int failures, checks;
@@ -461,6 +462,28 @@ static void test_edm_store_rules(void)
 	CHECK_EQ(testmem_r32(r.mem, T_PROBE_VA + 4), 17u, "second kick ran");
 	CHECK_EQ(sgxemu_read(r.e, 0x8000 + SGX544_CR_EDM_BUSY_A) & SGX544_CR_EDM_BUSY_A_ENDS_MASK, 2u,
 		 "0x0b10 counts the fa440700 ends");
+	CHECK_EQ(sgxemu_last_error(r.e)[0], 0, "no error");
+	rig_close(&r);
+}
+
+static void test_edm_local(void)
+{
+	/* p1: limm r1, #0x30000; limm r3, #(16 << 16 | 8); limm r2, #34; st.l.d r1, r3, r2 [moe];
+	 *     ld.l.d r4, r1, r3 [moe]; wdf; st.a.d r1, #0, r4 [moe]; fa440700; nop [end] (our
+	 *     assembler's words): an `l` access is base + slot x S + the byte offset, an event
+	 *     task's slot 0 (usse2.c LD_AM_VAL_L) */
+	static const uint32_t p1[] = {
+		0x00230000, 0xfc200000, 0x00700008, 0xfc200000, 0x00400022, 0xfc200000,
+		0x00004182, 0xf0200400, 0x20804180, 0xe8210400, 0x00000000, 0xf9200000,
+		0x80004004, 0xf0220000, 0x00000000, 0xfa440700, 0x00000000, 0xf8040140,
+	};
+	struct rig r;
+
+	rig_open(&r, "a31-mp2");
+	edm_setup(&r, p1, sizeof(p1) / 4);
+	kick(&r);
+	CHECK_EQ(testmem_r32(r.mem, T_PROBE_VA + 8), 34u, "st.l.d: base + the offset's low half in bytes");
+	CHECK_EQ(testmem_r32(r.mem, T_PROBE_VA), 34u, "ld.l.d reads it back");
 	CHECK_EQ(sgxemu_last_error(r.e)[0], 0, "no error");
 	rig_close(&r);
 }
@@ -1428,6 +1451,8 @@ static void test_ta_stream_offsets(void)
 #define T_TEX_T0_WRAP_CLAMP	(2u << 3 | 2u << 6)
 #define T_TEX_T0_NO_MIPS	(0x3ffu << 17)
 #define T_TEX_T0_MIPS		(0x3fcu << 17)
+#define T_TEX_T0_LAST_LEVEL_1	(0x3f1u << 17)
+#define T_TEX_T0_BIAS_MINUS_1	((55u << 4 | 0xcu) << 17)
 #define T_TEX_T0_LINEAR		(1u << 10 | 1u << 12)
 #define T_TEX_T3_B13		(1u << 13)
 #define T_TEX_TEXEL(x, y, l)	(0xff000000u | (uint32_t)(l) << 16 | (uint32_t)(y) << 8 | (uint32_t)(x))
@@ -1502,6 +1527,10 @@ static void test_tex(void)
 	tc.lod_known = true;
 	tc.lod = 2.0f;
 	CHECK_EQ(tex_sample(&r, t, &tc), T_TEX_TEXEL(0, 0, 2), "an explicit lod of 2");
+	t[0] = T_TEX_T0_LAST_LEVEL_1;
+	CHECK_EQ(tex_sample(&r, t, &tc), T_TEX_TEXEL(0, 1, 1), "a lod of 2 with a last level of 1");
+	t[0] = T_TEX_T0_BIAS_MINUS_1;
+	CHECK_EQ(tex_sample(&r, t, &tc), T_TEX_TEXEL(0, 1, 1), "a lod of 2 with a bias of -1");
 	/* a linear 5 x 2: rows 8 texels apart */
 	testmem_w32(r.mem, T_TEX_VA + 0x400 + 4 * (8 + 4), T_TEX_TEXEL(4, 1, 0));
 	t[0] = T_TEX_T0_NO_MIPS;
@@ -1596,6 +1625,17 @@ static uint32_t f32_bits(float f)
 	return u;
 }
 
+#define T_TEX_FMT_SNORM16X2	0x10
+#define T_TEX_FMT_UNORM10X3_2	0x0e
+#define T_TEX_FMT_RGB9E5	0x19
+#define T_TEX_FMT_R11G11B10F	0x1a
+#define T_TEX_T3_SELECT_1	0x10000000u
+#define T_SNORM16_ONES		0x80017fffu	/* 1, -1 */
+#define T_UNORM10_RED		0x000003ffu
+/* 2^-9 x 256 and x 128 at the exponent 16: 1 and 0.5 */
+#define T_RGB9E5_1_HALF_0	(16u << 27 | 128u << 9 | 256u)
+#define T_R11G11B10F_1_2_HALF	(0x1c0u << 22 | 0x400u << 11 | 0x3c0u)
+
 static void test_tex_wide_formats(void)
 {
 	struct rig r;
@@ -1646,6 +1686,34 @@ static void test_tex_wide_formats(void)
 	CHECK(sgxemu_tex544_sample(r.e, 0, t, &tc, c) == 0, "a UNORM16X2 sample ran");
 	CHECK_EQ(f32_bits(c[1]), f32_bits((float)T_UNORM16_HALF / (float)T_UNORM16_MAX),
 		 "UNORM16X2's second half");
+
+	/* the sweep's others: SNORM16X2, UNORM10X3_2 (and its channels 0 and 2 traded by T3's select 1),
+	 * RGB9E5 and R11G11B10F */
+	testmem_w32(r.mem, T_TEX_WIDE_VA, T_SNORM16_ONES);
+	t[1] = tex_t1_fmt(1, 1, T_TEX_FMT_SNORM16X2);
+	CHECK(sgxemu_tex544_sample(r.e, 0, t, &tc, c) == 0, "a SNORM16X2 sample ran");
+	CHECK_EQ(f32_bits(c[0]), f32_bits(1.0f), "SNORM16X2 0x7fff reads 1");
+	CHECK_EQ(f32_bits(c[1]), f32_bits(-1.0f), "SNORM16X2 0x8001 reads -1");
+	testmem_w32(r.mem, T_TEX_WIDE_VA, T_UNORM10_RED);
+	t[1] = tex_t1_fmt(1, 1, T_TEX_FMT_UNORM10X3_2);
+	CHECK(sgxemu_tex544_sample(r.e, 0, t, &tc, c) == 0, "a UNORM10X3_2 sample ran");
+	CHECK_EQ(f32_bits(c[0]), f32_bits(1.0f), "UNORM10X3_2's channel 0 is its low field");
+	CHECK_EQ(f32_bits(c[2]), f32_bits(0.0f), "UNORM10X3_2's channel 2 is its high one");
+	t[3] = T_TEX_T3_B13 | T_TEX_T3_SELECT_1;
+	CHECK(sgxemu_tex544_sample(r.e, 0, t, &tc, c) == 0, "a UNORM10X3_2 sample ran, select 1");
+	CHECK_EQ(f32_bits(c[2]), f32_bits(1.0f), "select 1 trades channels 0 and 2");
+	t[3] = T_TEX_T3_B13;
+	testmem_w32(r.mem, T_TEX_WIDE_VA, T_RGB9E5_1_HALF_0);
+	t[1] = tex_t1_fmt(1, 1, T_TEX_FMT_RGB9E5);
+	CHECK(sgxemu_tex544_sample(r.e, 0, t, &tc, c) == 0, "an RGB9E5 sample ran");
+	CHECK_EQ(f32_bits(c[0]), f32_bits(1.0f), "RGB9E5 red");
+	CHECK_EQ(f32_bits(c[1]), f32_bits(0.5f), "RGB9E5 green");
+	testmem_w32(r.mem, T_TEX_WIDE_VA, T_R11G11B10F_1_2_HALF);
+	t[1] = tex_t1_fmt(1, 1, T_TEX_FMT_R11G11B10F);
+	CHECK(sgxemu_tex544_sample(r.e, 0, t, &tc, c) == 0, "an R11G11B10F sample ran");
+	CHECK_EQ(f32_bits(c[0]), f32_bits(1.0f), "R11G11B10F red");
+	CHECK_EQ(f32_bits(c[1]), f32_bits(2.0f), "R11G11B10F green");
+	CHECK_EQ(f32_bits(c[2]), f32_bits(0.5f), "R11G11B10F blue");
 	rig_close(&r);
 }
 
@@ -1699,6 +1767,1088 @@ static void test_discard(void)
 	rig_close(&r);
 }
 
+/* ---- depthf: the pixel's depth from a pa register (A31, 2026-12-27) ------ */
+
+#define T_DEPTHF_P1_END_LO	0xf0004184u	/* (p1) depthf pa1, sa3, sa4 [end] */
+#define T_DEPTHF_P1_END_HI	0xfb340404u
+#define T_DEPTHF_END_HI		0xfb340004u	/* depthf pa1, sa3, sa4 [end] */
+#define T_DEPTHF_PA		1u
+#define T_F32_HALF		0x3f000000u
+#define T_F32_QUARTER		0x3e800000u
+#define T_TEXT_BYTES		96u
+/* limm with any 32-bit immediate (usse2.c decode_other: l0-20, h4-8, h12-17; bank h0-1) */
+#define T_LIMMX_IMM_LO_MASK	GENMASK(20, 0)
+#define T_LIMMX_IMM_MID_SHIFT	21
+#define T_LIMMX_IMM_MID_MASK	GENMASK(4, 0)
+#define T_LIMMX_HI_MID_SHIFT	4
+#define T_LIMMX_IMM_TOP_SHIFT	26
+#define T_LIMMX_IMM_TOP_MASK	GENMASK(5, 0)
+#define T_LIMMX_HI_TOP_SHIFT	12
+#define T_LIMMX_DST_SHIFT	21
+#define T_LIMMX_BANK_VAL_R	0u
+#define T_LIMMX_BANK_VAL_O	1u
+#define T_LIMMX_BANK_VAL_PA	2u
+#define T_LIMMX_LO(reg, imm)	((uint32_t)(reg) << T_LIMMX_DST_SHIFT | ((imm) & T_LIMMX_IMM_LO_MASK))
+#define T_LIMMX_HI(bank, imm)	(0xfc200000u | (bank) |					\
+				 (((imm) >> T_LIMMX_IMM_MID_SHIFT) & T_LIMMX_IMM_MID_MASK) << T_LIMMX_HI_MID_SHIFT | \
+				 (((imm) >> T_LIMMX_IMM_TOP_SHIFT) & T_LIMMX_IMM_TOP_MASK) << T_LIMMX_HI_TOP_SHIFT)
+
+/* The decode: sgx2-disasm's text for the two forms the A31 ran. */
+static void test_depthf_text(void)
+{
+	static const struct { uint32_t lo, hi; const char *want; } w[] = {
+		{ T_DEPTHF_P1_END_LO, T_DEPTHF_P1_END_HI, "(p1) depthf pa1, sa3, sa4 [end]" },
+		{ T_DEPTHF_P1_END_LO, T_DEPTHF_END_HI, "depthf pa1, sa3, sa4 [end]" },
+	};
+	char line[T_TEXT_BYTES];
+
+	for (unsigned int i = 0; i < sizeof(w) / sizeof(w[0]); i++) {
+		sgxemu_usse2_format(w[i].lo, w[i].hi, line, sizeof(line));
+		CHECK(!strcmp(line, w[i].want), "%08x %08x: \"%s\", want \"%s\"", w[i].lo, w[i].hi, line,
+		      w[i].want);
+	}
+}
+
+/* One pixel task: phas.i; test.fsub.ge p1, r0, r2; depthf; phase 1 the end. */
+static void test_depthf_task(void)
+{
+	static struct sgxemu_tile tile;
+	static const struct {
+		uint32_t hi, r2;
+		bool killed, depth;
+	} runs[] = {
+		{ T_DEPTHF_P1_END_HI, T_F32_MINUS_ONE, false, true },	/* p1 true */
+		{ T_DEPTHF_END_HI, T_F32_ONE, false, true },		/* no predicate */
+		/* p1 false: the pixel killed, no depth (hardware, A31 2026-12-27) */
+		{ T_DEPTHF_P1_END_HI, T_F32_ONE, true, false },
+	};
+	struct rig r;
+
+	for (unsigned int i = 0; i < sizeof(runs) / sizeof(runs[0]); i++) {
+		const uint32_t prog[] = {
+			T_PHAS0_LO(T_PHASE1_WORD), T_PHAS0_HI,
+			T_TEST_FSUB_GE_LO, T_TEST_FSUB_GE_HI,
+			T_DEPTHF_P1_END_LO, runs[i].hi,
+			0, T_PHAS_END_HI,
+		};
+		struct sgxemu_pixel pix = { .tile = &tile, .px = 0, .py = 0 };
+		struct sgxemu_task t;
+		bool ok;
+
+		rig_open(&r, "a31-mp2");
+		edm_setup(&r, prog, sizeof(prog) / sizeof(prog[0]));
+		memset(&t, 0, sizeof(t));
+		t.code_base = T_CODE_VA;
+		t.pc = T_CODE_VA;
+		t.pix = &pix;
+		t.r[2] = runs[i].r2;
+		t.pa[T_DEPTHF_PA] = T_F32_QUARTER;
+		ok = sgxemu_usse_run(r.e, &t, T_DISCARD_BUDGET) && !t.failed;
+		CHECK(ok, "depthf run %u: stopped (%s)", i, r.e->err);
+		CHECK(t.killed == runs[i].killed, "depthf run %u: killed %d, want %d", i, t.killed,
+		      runs[i].killed);
+		CHECK(t.depth_out == runs[i].depth, "depthf run %u: depth written %d, want %d", i,
+		      t.depth_out, runs[i].depth);
+		if (runs[i].depth)
+			CHECK_EQ(t.depth_raw, T_F32_QUARTER, "depthf's depth");
+		rig_close(&r);
+	}
+}
+
+/*
+ * A render of one host object over tile (0, 0) at depth 0.5, its pixel program a discarding
+ * program with depthf pa1 = 0.25 in the kill's place (the A31's D1 probe), the tile's depth
+ * stored by the ZLS and read back. Under pass type 5 and 4 the depth is 0.25; under 0 it is 0.5.
+ */
+#define T_DF_PIX_CODE_OFF	0x400u		/* the pixel program, in base 15's window */
+#define T_DF_PDS_VA		0x00060000u	/* its primary PDS program */
+#define T_DF_PE_VA		0x00060100u	/* the pixel event's: a halt */
+#define T_DF_OBJ_VA		0x00061000u
+#define T_DF_STREAM_VA		0x00062000u
+#define T_DF_RGN_VA		0x00063000u
+#define T_DF_DEPTH_VA		0x00064000u	/* the ZLS's depth store */
+#define T_DF_PHASE1_WORD	5u
+#define T_DF_OBJ_PDS_WORDS	3u
+#define T_DF_OBJ_TSP_WORDS	6u
+#define T_DF_OBJ_ISP_WORDS	5u		/* ISP A, B, C, the format and the sets word */
+#define T_DF_OBJ_PRIMARY_WORD	2u
+#define T_DF_OBJ_VERTICES	3u
+#define T_DF_VTX_BIAS		0x4000u
+#define T_DF_VTX_SUBPIXELS	16u
+#define T_DF_VTX_X_SHIFT	16
+#define T_DF_VTX_XY(x, y)	(((x) * T_DF_VTX_SUBPIXELS + T_DF_VTX_BIAS) << T_DF_VTX_X_SHIFT | \
+				 ((y) * T_DF_VTX_SUBPIXELS + T_DF_VTX_BIAS))
+#define T_DF_TRI_PX		64u		/* the triangle's legs: it covers the 32 x 32 tile */
+#define T_DF_ISPA_DCMP_SHIFT	22
+#define T_DF_ISPA_DCMP_VAL_ALWAYS 7u
+#define T_DF_ISPA_PASS_SHIFT	25
+#define T_DF_PASS_VAL_OPAQUE	0u
+#define T_DF_PASS_VAL_PUNCH_THROUGH 4u
+#define T_DF_PASS_VAL_DEPTH_FEEDBACK 5u
+#define T_DF_STREAM_PTR_FLAG	BIT(26)
+#define T_DF_STREAM_TERMINATE	0xc0000000u
+#define T_DF_RGN_LAST_FLAGS	(BIT(28) | BIT(31))
+#define T_DF_RGN_ENTRY_WORDS	3u
+#define T_DF_PIXEL		(4u * 32u + 4u)	/* pixel (4, 4) of the tile */
+#define T_DF_ZLS_TILE_BYTES	(32u * 32u * 4u)
+
+static void depthf_render(unsigned int pass, uint32_t r2, uint32_t want, const char *want_err)
+{
+	const uint32_t pix_prog[] = {
+		T_PHAS0_LO(T_DF_PIX_CODE_OFF / T_INSN_BYTES + T_DF_PHASE1_WORD), T_PHAS0_HI,
+		T_LIMMX_LO(2, r2), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, r2),
+		T_LIMMX_LO(T_DEPTHF_PA, T_F32_QUARTER), T_LIMMX_HI(T_LIMMX_BANK_VAL_PA, T_F32_QUARTER),
+		T_TEST_FSUB_GE_LO, T_TEST_FSUB_GE_HI,
+		T_DEPTHF_P1_END_LO, T_DEPTHF_P1_END_HI,
+		0, T_PHAS_END_HI,
+	};
+	const uint32_t xy[T_DF_OBJ_VERTICES] = {
+		T_DF_VTX_XY(0u, 0u), T_DF_VTX_XY(T_DF_TRI_PX, 0u), T_DF_VTX_XY(0u, T_DF_TRI_PX),
+	};
+	uint32_t isp_va = T_DF_OBJ_VA + 4 * (T_DF_OBJ_PDS_WORDS + T_DF_OBJ_TSP_WORDS);
+	uint32_t a = 0;
+	struct rig r;
+	const char *err;
+	uint32_t got;
+
+	rig_open(&r, "a31-mp2");
+	rig_edm(&r, T_EVENT_DATA0_KERNEL);
+	/* a pixel task's phase targets count from code base 0, its start from the DOUTU's (15) */
+	sgxemu_write(r.e, T_CORE0_BANK + SGX_CR_USE_CODE_BASE_0, T_CODE_VA / 64 | T_USE_CODE_BASE_DM3);
+	sgxemu_write(r.e, T_CORE0_BANK + SGX_CR_USE_CODE_BASE_0 + 4 * T_CODE_BASE_KERNEL,
+		     T_CODE_VA / 64 | T_USE_CODE_BASE_DM3);
+	put_prog(r.mem, T_CODE_VA + T_DF_PIX_CODE_OFF, pix_prog, sizeof(pix_prog) / sizeof(pix_prog[0]));
+	put_launch_pds_w1(r.mem, T_DF_PDS_VA, T_DF_PIX_CODE_OFF, 0);
+	testmem_w32(r.mem, T_DF_PE_VA, T_PDS_HALT_RAW);
+	for (unsigned int i = 0; i < T_DF_OBJ_PDS_WORDS + T_DF_OBJ_TSP_WORDS; i++)
+		testmem_w32(r.mem, T_DF_OBJ_VA + 4 * i, 0);
+	testmem_w32(r.mem, T_DF_OBJ_VA + 4 * T_DF_OBJ_PRIMARY_WORD, T_PIX_STATE(T_DF_PDS_VA));
+	testmem_w32(r.mem, isp_va + 4 * a++, pass << T_DF_ISPA_PASS_SHIFT |
+					      T_DF_ISPA_DCMP_VAL_ALWAYS << T_DF_ISPA_DCMP_SHIFT);
+	while (a < T_DF_OBJ_ISP_WORDS)
+		testmem_w32(r.mem, isp_va + 4 * a++, 0);
+	for (unsigned int k = 0; k < T_DF_OBJ_VERTICES; k++) {
+		testmem_w32(r.mem, isp_va + 4 * a++, xy[k]);
+		testmem_w32(r.mem, isp_va + 4 * a++, T_F32_HALF);
+	}
+	testmem_w32(r.mem, T_DF_STREAM_VA, T_DF_STREAM_PTR_FLAG | isp_va / 4);
+	testmem_w32(r.mem, T_DF_STREAM_VA + 4, T_DF_STREAM_TERMINATE);
+	testmem_w32(r.mem, T_DF_RGN_VA, T_DF_RGN_LAST_FLAGS);
+	testmem_w32(r.mem, T_DF_RGN_VA + 4, T_DF_STREAM_VA);
+	testmem_w32(r.mem, T_DF_RGN_VA + 8, 0);
+	for (unsigned int i = 0; i < T_DF_ZLS_TILE_BYTES; i += 4)
+		testmem_w32(r.mem, T_DF_DEPTH_VA + i, 0);
+	sgxemu_write(r.e, SGX_CR_BIF_3D_REQ_BASE, 0);
+	sgxemu_write(r.e, SGX_CR_BIF_ZLS_REQ_BASE, 0);
+	sgxemu_write(r.e, SGX544_CR_3D_RENDER_TYPE, SGX544_RENDER_TYPE_VAL_REGIONS);
+	sgxemu_write(r.e, SGX544_CR_ISP_RGN_BASE, T_DF_RGN_VA);
+	sgxemu_write(r.e, SGX544_CR_ISP_BG_DEPTH, T_F32_ONE);
+	sgxemu_write(r.e, SGX544_CR_ZLS_CTL, SGX544_ZLS_CTL_DEPTH_STORE_FLAG);
+	sgxemu_write(r.e, SGX544_CR_ZLS_DEPTH_STORE, T_DF_DEPTH_VA);
+	sgxemu_write(r.e, SGX544_CR_PIXEL_EVENT_PDS, T_DF_PE_VA);
+	sgxemu_write(r.e, SGX544_CR_PIXEL_EVENT_ROWS, 0);
+	sgxemu_write(r.e, T_CORE0_BANK + SGX544_CR_3D_KICK, SGX544_CR_3D_KICK_START_FLAG);
+	sgxemu_run(r.e, T_RUN_INSNS);
+	err = sgxemu_last_error(r.e);
+	got = testmem_r32(r.mem, T_DF_DEPTH_VA + 4 * T_DF_PIXEL);
+	CHECK_EQ(got, want, want_err ? "depthf render: the depth (a stopped task)" : "depthf render: the depth");
+	if (want_err)
+		CHECK(strstr(err, want_err) != NULL, "pass %u: error \"%s\", want \"%s\"", pass, err, want_err);
+	else
+		CHECK(err[0] == 0, "pass %u: error \"%s\"", pass, err);
+	rig_close(&r);
+}
+
+/* the same on the interpreter, the code cache and the native code (SGXEMU_JIT 0, 1, 2) */
+static void test_depthf_render(void)
+{
+	static const char *const modes[] = { "0", "1", "2" };
+
+	for (unsigned int m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
+		setenv("SGXEMU_JIT", modes[m], 1);
+		depthf_render(T_DF_PASS_VAL_DEPTH_FEEDBACK, 0, T_F32_QUARTER, NULL);
+		depthf_render(T_DF_PASS_VAL_PUNCH_THROUGH, 0, T_F32_QUARTER, NULL);
+		depthf_render(T_DF_PASS_VAL_OPAQUE, 0, T_F32_HALF, NULL);
+		/* p1 false: the pixel killed, the tile keeps the background's depth (hardware: a
+		 * discard's rows kept the clear's depth) */
+		depthf_render(T_DF_PASS_VAL_DEPTH_FEEDBACK, T_F32_ONE, T_F32_ONE, NULL);
+	}
+	unsetenv("SGXEMU_JIT");
+}
+
+/*
+ * The PDS's two-sample form (pds_two_samples, A31 2026-12-28): the first
+ * DOUTT (0x07041034, F32) takes data words 4-7 as T0-T3, the second (0x070c2834: rows 3 and 2,
+ * out0's select set, F32) data words 10-13, its pairs swapped against the first's.
+ */
+#define T_TWO_PDS_VA		0x00068000u
+#define T_TWO_DATA_WORDS	16u
+#define T_TWO_DATA_MARK		0x5a5a0000u
+#define T_TWO_DOUTT_FIRST	0x07041034u
+#define T_TWO_DOUTT_SECOND	0x070c2834u
+#define T_TWO_FIRST_TEX_WORD	4u
+#define T_TWO_SECOND_TEX_WORD	10u
+#define T_TWO_RET_F32		3u
+
+static void test_pds_two_samples(void)
+{
+	const uint32_t code[] = { T_TWO_DOUTT_FIRST, T_TWO_DOUTT_SECOND, T_PDS_HALT_RAW };
+	struct sgxemu_pds_out out;
+	struct rig r;
+
+	rig_open(&r, "a31-mp2");
+	rig_edm(&r, T_EVENT_DATA0_KERNEL);
+	for (unsigned int i = 0; i < T_TWO_DATA_WORDS; i++)
+		testmem_w32(r.mem, T_TWO_PDS_VA + 4 * i, T_TWO_DATA_MARK | i);
+	put_prog(r.mem, T_TWO_PDS_VA + 4 * T_TWO_DATA_WORDS, code, sizeof(code) / sizeof(code[0]));
+	CHECK_EQ(sgxemu_pds544_run(r.e, 0, T_TWO_PDS_VA, T_TWO_DATA_WORDS, NULL, 0, SGXEMU_PDS544_PRIMARY,
+				   &out), 0, "two samples: the PDS program ran");
+	CHECK_EQ(out.ndoutt, 2u, "two samples: two DOUTTs");
+	for (unsigned int k = 0; k < SGXEMU_PDS_DOUTT_WORDS; k++) {
+		CHECK_EQ(out.doutt[0][k], T_TWO_DATA_MARK | (T_TWO_FIRST_TEX_WORD + k), "two samples: the first's T");
+		CHECK_EQ(out.doutt[1][k], T_TWO_DATA_MARK | (T_TWO_SECOND_TEX_WORD + k), "two samples: the second's T");
+	}
+	CHECK_EQ(out.doutt_ret[0], T_TWO_RET_F32, "two samples: the first returns F32");
+	CHECK_EQ(out.doutt_ret[1], T_TWO_RET_F32, "two samples: the second returns F32");
+	rig_close(&r);
+}
+
+/* ---- the SGX545's instructions on the SGX544 (the hunt, A31 2026-12-27) --- */
+
+/* the hardware's words (mesa sgx2 usse2.txt, usse2-isa.md "The SGX545's instructions") */
+#define T_LOCK_LO(n)		((uint32_t)(n) << 4)		/* lock #n */
+#define T_RELEASE_LO(n)		((uint32_t)(n) << 4 | 1u)	/* release #n */
+#define T_LOCK_HI		0xfd200000u
+#define T_NOP_END_LO		0x00000000u			/* nop [end] */
+#define T_NOP_END_HI		0xf8040140u
+#define T_HUNT_BUDGET		64u
+#define T_HUNT_BASE_REG		21u				/* r21: the ld/st base */
+#define T_HUNT_DATA_REG		18u				/* r18: st's data */
+#define T_HUNT_MEM0		0x84838281u
+#define T_HUNT_MEM1		0x88878685u
+#define T_HUNT_A		0x40302010u			/* r1 */
+#define T_HUNT_B		0x08070605u			/* r2 */
+#define T_HUNT_C		0x01020304u			/* r3 */
+#define T_HUNT_LOCK_N		3u
+#define T_HUNT_QUAD_TASKS	4u
+#define T_HUNT_QUAD_SERIAL	7u
+#define T_HUNT_CODE_OFF		0x1000u		/* past edm_setup's program */
+#define T_HUNT_SLOT_BYTES	0x80u
+#define T_HUNT_SLOTS		64u
+
+struct hunt_run {
+	bool ok;
+	struct sgxemu_task t;
+};
+
+/*
+ * one task of @prog (low word first, nop [end] added) on @r, its registers from @t; each at
+ * its own address, since the model keeps a word's decode by its address
+ */
+static bool hunt_task(struct rig *r, struct sgxemu_task *t, const uint32_t *prog, unsigned int n)
+{
+	static unsigned int slot;
+	uint32_t va = T_CODE_VA + T_HUNT_CODE_OFF + T_HUNT_SLOT_BYTES * (slot++ % T_HUNT_SLOTS);
+
+	put_prog(r->mem, va, prog, n);
+	testmem_w32(r->mem, va + 4 * n, T_NOP_END_LO);
+	testmem_w32(r->mem, va + 4 * n + 4, T_NOP_END_HI);
+	t->code_base = T_CODE_VA;
+	t->pc = va;
+	sgxemu_clear_error(r->e);
+	return sgxemu_usse_run(r->e, t, T_HUNT_BUDGET) && !t->failed && !r->e->err[0];
+}
+
+static void hunt_open(struct rig *r)
+{
+	static const uint32_t none[] = { T_NOP_END_LO, T_NOP_END_HI };
+
+	rig_open(r, "a31-mp2");
+	edm_setup(r, none, sizeof(none) / sizeof(none[0]));
+}
+
+static void hunt_text(void)
+{
+	static const struct { uint32_t lo, hi; const char *want; } w[] = {
+		{ 0x00000030u, 0xfd200000u, "lock #3" },
+		{ 0x00000031u, 0xfd200000u, "release #3" },
+		{ 0xa0254180u, 0xe8230020u, "ld.a.b r1, r21, #3 [moe]" },
+		{ 0xa0254080u, 0xe8030010u, "ld.a.w r1, r21, #1" },
+		{ 0xa0254400u, 0xe8230030u, "ld.a.q r1, r21, #8 [moe]" },
+		{ 0x80054092u, 0xf0220020u, "st.a.b r21, #1, r18 [moe]" },
+		{ 0x00000002u, 0xf8100000u, "smoa #0, #0, #0, #2" },
+		{ 0x00000000u, 0xfb100020u, "smbo #2, #0, #0, #0" },
+		{ 0x00000002u, 0xfc100000u, "imo #0, #0, #0, #2" },
+		{ 0x00000002u, 0xf9100000u, "smr #0, #0, #0, #2" },
+		{ 0x00c04103u, 0x98000000u, "ima8 r6, r1, r2, r3" },
+		{ 0x00c00082u, 0xb0000000u, "adif r6, r1, r2" },
+		{ 0x00c0c082u, 0xb0000040u, "adifsum r6, r3, r1, r2" },
+		{ 0x20c00080u, 0x70011000u, "rlp r6, r1, p0 [rpt=2]" },
+		{ 0x100c0080u, 0x20807148u,
+		  "fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]" },
+		{ 0x100c0080u, 0x20c07148u, "unknown 0x100c0080, 0x20c07148" },
+	};
+	char line[T_TEXT_BYTES];
+
+	for (unsigned int i = 0; i < sizeof(w) / sizeof(w[0]); i++) {
+		sgxemu_usse2_format(w[i].lo, w[i].hi, line, sizeof(line));
+		CHECK(!strncmp(line, w[i].want, strlen(w[i].want)), "%08x %08x: \"%s\", want \"%s\"",
+		      w[i].lo, w[i].hi, line, w[i].want);
+	}
+}
+
+/* The eight locks: a lock waits, is not recursive, outlives its task and the soft reset. */
+static void test_hunt_locks(void)
+{
+	static const uint32_t pair[] = {
+		T_LOCK_LO(T_HUNT_LOCK_N), T_LOCK_HI, T_RELEASE_LO(T_HUNT_LOCK_N), T_LOCK_HI,
+		T_LOCK_LO(T_HUNT_LOCK_N), T_LOCK_HI, T_RELEASE_LO(T_HUNT_LOCK_N), T_LOCK_HI,
+		T_RELEASE_LO(0), T_LOCK_HI,	/* a free lock's release goes on */
+	};
+	static const uint32_t twice[] = { T_LOCK_LO(7), T_LOCK_HI, T_LOCK_LO(7), T_LOCK_HI };
+	static const uint32_t take[] = { T_LOCK_LO(T_HUNT_LOCK_N), T_LOCK_HI };
+	static const uint32_t give[] = { T_RELEASE_LO(T_HUNT_LOCK_N), T_LOCK_HI };
+	struct sgxemu_quad q;
+	struct sgxemu_task t;
+	struct rig r;
+
+	hunt_text();
+	hunt_open(&r);
+	memset(&t, 0, sizeof(t));
+	CHECK(hunt_task(&r, &t, pair, sizeof(pair) / 4), "lock, release, lock, release: %s", r.e->err);
+	CHECK_EQ(r.e->locks_held, 0u, "every lock free after");
+	memset(&t, 0, sizeof(t));
+	CHECK(!hunt_task(&r, &t, twice, sizeof(twice) / 4), "lock #7 twice waits");
+	CHECK(strstr(r.e->err, "lock") != NULL, "the lock's error: \"%s\"", r.e->err);
+	sgxemu_power_on(r.e);
+	edm_setup(&r, take, 0);
+	/* a task ends holding lock 3: the next one waits, through the soft reset too */
+	memset(&t, 0, sizeof(t));
+	CHECK(hunt_task(&r, &t, take, sizeof(take) / 4), "the first lock #3: %s", r.e->err);
+	memset(&t, 0, sizeof(t));
+	CHECK(!hunt_task(&r, &t, take, sizeof(take) / 4), "a second task's lock #3 waits");
+	CHECK(strstr(r.e->err, "lock") != NULL, "waits at the lock: \"%s\"", r.e->err);
+	sgxemu_write(r.e, SGX544_CR_MASTER_SOFT_RESET, T_RESET_PULSE_RAW);
+	sgxemu_write(r.e, SGX544_CR_MASTER_SOFT_RESET, 0);
+	edm_setup(&r, take, 0);
+	memset(&t, 0, sizeof(t));
+	CHECK(!hunt_task(&r, &t, take, sizeof(take) / 4), "after the soft reset, still held");
+	CHECK(strstr(r.e->err, "lock") != NULL, "waits at the lock: \"%s\"", r.e->err);
+	/* any task's release frees it */
+	memset(&t, 0, sizeof(t));
+	CHECK(hunt_task(&r, &t, give, sizeof(give) / 4), "release #3: %s", r.e->err);
+	memset(&t, 0, sizeof(t));
+	CHECK(hunt_task(&r, &t, take, sizeof(take) / 4), "lock #3 after the release: %s", r.e->err);
+	/* the power-up frees it */
+	sgxemu_power_on(r.e);
+	edm_setup(&r, take, 0);
+	CHECK_EQ(r.e->locks_held, 0u, "the power-up frees every lock");
+	/* a pixel quad's four instances share one lock; another quad's task waits */
+	memset(&q, 0, sizeof(q));
+	q.serial = T_HUNT_QUAD_SERIAL;
+	for (unsigned int k = 0; k < T_HUNT_QUAD_TASKS; k++) {
+		memset(&t, 0, sizeof(t));
+		t.quad = &q;
+		t.quad_idx = k;
+		CHECK(hunt_task(&r, &t, take, sizeof(take) / 4), "quad instance %u's lock: %s", k,
+		      r.e->err);
+	}
+	memset(&t, 0, sizeof(t));
+	t.quad = &q;
+	t.quad_idx = 0;
+	CHECK(!hunt_task(&r, &t, take, sizeof(take) / 4), "an instance's second lock waits");
+	CHECK(strstr(r.e->err, "lock") != NULL, "waits at the lock: \"%s\"", r.e->err);
+	q.serial++;
+	memset(&t, 0, sizeof(t));
+	t.quad = &q;
+	CHECK(!hunt_task(&r, &t, take, sizeof(take) / 4), "another quad's lock waits");
+	CHECK(strstr(r.e->err, "lock") != NULL, "waits at the lock: \"%s\"", r.e->err);
+	rig_close(&r);
+}
+
+/* byte and halfword ld/st: [moe] counts units of the size, without it one unit further */
+static void test_hunt_subword(void)
+{
+	static const struct { uint32_t lo, hi, want; } lds[] = {
+		{ 0xa0254180u, 0xe8230020u, 0x84u },	/* ld.a.b r1, r21, #3 [moe] */
+		{ 0xa0254180u, 0xe8030020u, 0x85u },	/* ld.a.b r1, r21, #3 */
+		{ 0xa0254080u, 0xe8230010u, 0x8483u },	/* ld.a.w r1, r21, #1 [moe] */
+		{ 0xa0254080u, 0xe8030010u, 0x8685u },	/* ld.a.w r1, r21, #1 */
+	};
+	static const struct { uint32_t lo, hi, want0, want1; } sts[] = {
+		{ 0x80054092u, 0xf0220020u, 0x84835581u, T_HUNT_MEM1 },	/* st.a.b r21, #1, r18 [moe] */
+		{ 0x80054192u, 0xf0220010u, T_HUNT_MEM0, 0x55558685u },	/* st.a.w r21, #3, r18 [moe] */
+	};
+	struct sgxemu_task t;
+	struct rig r;
+
+	hunt_open(&r);
+	for (unsigned int i = 0; i < sizeof(lds) / sizeof(lds[0]); i++) {
+		const uint32_t prog[] = { lds[i].lo, lds[i].hi, 0, 0xf9200000u };	/* ld; wdf */
+
+		testmem_w32(r.mem, T_PROBE_VA, T_HUNT_MEM0);
+		testmem_w32(r.mem, T_PROBE_VA + 4, T_HUNT_MEM1);
+		memset(&t, 0, sizeof(t));
+		t.r[T_HUNT_BASE_REG] = T_PROBE_VA;
+		t.r[1] = 0xdeadbeefu;
+		CHECK(hunt_task(&r, &t, prog, sizeof(prog) / 4), "ld %u: %s", i, r.e->err);
+		CHECK_EQ(t.r[1], lds[i].want, "a sub-word load, zero-extended");
+	}
+	for (unsigned int i = 0; i < sizeof(sts) / sizeof(sts[0]); i++) {
+		const uint32_t prog[] = { sts[i].lo, sts[i].hi };
+
+		testmem_w32(r.mem, T_PROBE_VA, T_HUNT_MEM0);
+		testmem_w32(r.mem, T_PROBE_VA + 4, T_HUNT_MEM1);
+		memset(&t, 0, sizeof(t));
+		t.r[T_HUNT_BASE_REG] = T_PROBE_VA;
+		t.r[T_HUNT_DATA_REG] = 0x55555555u;
+		CHECK(hunt_task(&r, &t, prog, sizeof(prog) / 4), "st %u: %s", i, r.e->err);
+		CHECK_EQ(testmem_r32(r.mem, T_PROBE_VA), sts[i].want0, "a partial store: word 0");
+		CHECK_EQ(testmem_r32(r.mem, T_PROBE_VA + 4), sts[i].want1, "a partial store: word 1");
+	}
+	rig_close(&r);
+}
+
+/* ld.a.q: two dwords into d and d + 1, the offset in bytes, without [moe] eight bytes further */
+#define T_PAIR_WORDS		6u
+#define T_PAIR_PATTERN		0x11110000u
+static void test_hunt_pair(void)
+{
+	static const struct { uint32_t lo, hi; unsigned int first; } lds[] = {
+		{ 0xa0254400u, 0xe8230030u, 2 },	/* ld.a.q r1, r21, #8 [moe]: +8, +12 */
+		{ 0xa0254400u, 0xe8030030u, 4 },	/* ld.a.q r1, r21, #8: +16, +20 */
+		{ 0xa0254000u, 0xe8230030u, 0 },	/* ld.a.q r1, r21, #0 [moe]: +0, +4 */
+	};
+	struct sgxemu_task t;
+	struct rig r;
+
+	hunt_open(&r);
+	for (unsigned int i = 0; i < sizeof(lds) / sizeof(lds[0]); i++) {
+		const uint32_t prog[] = { lds[i].lo, lds[i].hi, 0, 0xf9200000u };	/* ld; wdf */
+
+		for (unsigned int k = 0; k < T_PAIR_WORDS; k++)
+			testmem_w32(r.mem, T_PROBE_VA + 4 * k, T_PAIR_PATTERN + k);
+		memset(&t, 0, sizeof(t));
+		t.r[T_HUNT_BASE_REG] = T_PROBE_VA;
+		t.r[1] = t.r[2] = t.r[3] = 0xdeadbeefu;
+		CHECK(hunt_task(&r, &t, prog, sizeof(prog) / 4), "ld.a.q %u: %s", i, r.e->err);
+		CHECK_EQ(t.r[1], T_PAIR_PATTERN + lds[i].first, "a pair load: d");
+		CHECK_EQ(t.r[2], T_PAIR_PATTERN + lds[i].first + 1, "a pair load: d + 1");
+		CHECK_EQ(t.r[3], 0xdeadbeefu, "a pair load: d + 2 untouched");
+	}
+	rig_close(&r);
+}
+
+/* the MOE's operand offsets: smoa / smbo set them, imo adds, smr changed nothing */
+static void test_hunt_moe(void)
+{
+	/* st.a.d r21, #0, r4 [moe] and ld.a.d r4, r21, #0 [moe] */
+	const uint32_t st_lo = 0x80054004u, st_hi = 0xf0220000u;
+	const uint32_t ld_lo = 0xa0854000u, ld_hi = 0xe8230000u;
+	static const struct { uint32_t lo, hi; unsigned int times; bool load; unsigned int reg; } c[] = {
+		{ 0x00000002u, 0xf8100000u, 1, false, 6 },	/* smoa v3 2: the data r6 */
+		{ 0x00000002u, 0xfb100000u, 1, false, 6 },	/* smbo v3 2: the data r6 */
+		{ 0x00000000u, 0xfb100020u, 1, true, 6 },	/* smbo v0 2: the load's r6 */
+		{ 0x00000002u, 0xfc100000u, 2, false, 8 },	/* imo v3 2, twice: r8 */
+		{ 0x00000002u, 0xf9100000u, 1, false, 4 },	/* smr: no effect */
+	};
+	struct sgxemu_task t;
+	struct rig r;
+
+	hunt_open(&r);
+	for (unsigned int i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		uint32_t prog[12];
+		unsigned int n = 0;
+
+		for (unsigned int k = 0; k < c[i].times; k++) {
+			prog[n++] = c[i].lo;
+			prog[n++] = c[i].hi;
+		}
+		if (c[i].load) {
+			prog[n++] = ld_lo;
+			prog[n++] = ld_hi;
+			prog[n++] = 0;
+			prog[n++] = 0xf9200000u;	/* wdf */
+		} else {
+			prog[n++] = st_lo;
+			prog[n++] = st_hi;
+		}
+		testmem_w32(r.mem, T_PROBE_VA, T_HUNT_MEM0);
+		memset(&t, 0, sizeof(t));
+		t.r[T_HUNT_BASE_REG] = T_PROBE_VA;
+		for (unsigned int k = 4; k <= 8; k += 2)
+			t.r[k] = 0x100u + k;
+		CHECK(hunt_task(&r, &t, prog, n), "moe case %u: %s", i, r.e->err);
+		if (c[i].load) {
+			CHECK_EQ(t.r[c[i].reg], T_HUNT_MEM0, "the load's moved destination");
+			CHECK_EQ(t.r[4], 0x104u, "r4 kept");
+		} else {
+			CHECK_EQ(testmem_r32(r.mem, T_PROBE_VA), 0x100u + c[i].reg, "the store's data");
+		}
+	}
+	/* imo's offset on a limm's destination: limm r4, #9 writes r6 */
+	{
+		const uint32_t prog[] = { 0x00000000u, 0xfc100020u, 0x00800009u, 0xfc200000u };
+
+		memset(&t, 0, sizeof(t));
+		CHECK(hunt_task(&r, &t, prog, sizeof(prog) / 4), "imo then limm: %s", r.e->err);
+		CHECK_EQ(t.r[6], 9u, "limm r4 under imo #2 wrote r6");
+		CHECK_EQ(t.r[4], 0u, "r4 not written");
+	}
+	rig_close(&r);
+}
+
+/* ima8, adif, adifsum and rlp on the hardware's inputs */
+static void test_hunt_byteops(void)
+{
+	static const struct { uint32_t lo, hi; unsigned int reg; uint32_t want; } c[] = {
+		{ 0x00c04103u, 0x98000000u, 6, 0x483e3224u },	/* ima8 r6, r1, r2, r3 */
+		{ 0x00c00082u, 0xb0000000u, 6, 0x38291a0bu },	/* adif r6, r1, r2 */
+		{ 0x00c0c082u, 0xb0000040u, 6, 906u },		/* adifsum r6, r3, r1, r2 */
+		{ 0x20c00080u, 0x70011000u, 6, 0x80604020u },	/* rlp r6, r1, p0 [rpt=2] */
+		{ 0x20c00080u, 0x70011000u, 7, 0x100e0c0au },
+	};
+	struct sgxemu_task t;
+	struct rig r;
+
+	hunt_open(&r);
+	for (unsigned int i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		const uint32_t prog[] = { c[i].lo, c[i].hi };
+
+		memset(&t, 0, sizeof(t));
+		t.r[1] = T_HUNT_A;
+		t.r[2] = T_HUNT_B;
+		t.r[3] = T_HUNT_C;
+		CHECK(hunt_task(&r, &t, prog, sizeof(prog) / 4), "byte op %u: %s", i, r.e->err);
+		CHECK_EQ(t.r[c[i].reg], c[i].want, "the byte op's result");
+	}
+	rig_close(&r);
+}
+
+/* group 5 and op0x98 stop the task; other visibility ops are no-ops, [end] on one stops */
+static void test_hunt_stops(void)
+{
+	static const struct { uint32_t lo, hi; bool ok; } c[] = {
+		{ 0x00000000u, 0xf8500000u, false },	/* special group 5 */
+		{ 0x00000000u, 0xf8080200u, false },	/* op0x98 */
+		{ 0x00000000u, 0xf8300000u | 2u << 24, true },	/* visibility op 2 */
+	};
+	struct sgxemu_task t;
+	struct rig r;
+	char line[T_TEXT_BYTES];
+
+	hunt_open(&r);
+	for (unsigned int i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		const uint32_t prog[] = { c[i].lo, c[i].hi };
+
+		sgxemu_usse2_format(c[i].lo, c[i].hi, line, sizeof(line));
+		memset(&t, 0, sizeof(t));
+		CHECK(hunt_task(&r, &t, prog, sizeof(prog) / 4) == c[i].ok, "%s: ok want %d (%s)", line,
+		      c[i].ok, r.e->err);
+	}
+	rig_close(&r);
+}
+
+/*
+ * The SGX545's instructions in a pixel quad's four tasks, on the interpreter, the code cache
+ * and the native code (SGXEMU_JIT 0, 1, 2; the last two with SGXEMU_JIT_CHECK, which runs
+ * each private stretch again in lock step and aborts on a difference): the tasks, the locks,
+ * the memory, the counters and the error must come out the same in each mode. Their
+ * registers and predicates are random, a seed each run.
+ */
+#define T_JQ_CODE_OFF		0x2000u		/* past the other hunt programs */
+#define T_JQ_PROG_BYTES		0x200u
+#define T_JQ_PROG_WORDS		40u
+#define T_JQ_SEEDS		24u
+#define T_JQ_BUDGET		64u
+#define T_JQ_MODES		3u
+#define T_JQ_MEM_BYTES		0x100u		/* the ld/st's memory, at T_PROBE_VA */
+#define T_JQ_TASK_STRIDE	0x10u		/* each task's r21: T_PROBE_VA + this * k */
+#define T_JQ_SMALL_BYTES_MASK	0x0f0f0f0fu	/* an ima8 that doesn't pass 255 */
+#define T_JQ_BIG_ONE_IN		4u		/* a quarter of the tasks' bytes full */
+#define T_JQ_D(n)		((uint32_t)(n) << 21)	/* the byte classes' destination (l21-27) */
+#define T_JQ_ADIF_LO		0x00c00082u		/* adif r6, r1, r2 */
+#define T_JQ_ADIF_HI		0xb0000000u
+#define T_JQ_ADIFSUM_LO		0x00c0c082u		/* adifsum r6, r3, r1, r2 */
+#define T_JQ_ADIFSUM_HI		0xb0000040u
+#define T_JQ_IMA8_LO		0x00c04103u		/* ima8 r6, r1, r2, r3 */
+#define T_JQ_IMA8_HI		0x98000000u
+#define T_JQ_RLP_LO		0x20c00080u		/* rlp r6, r1, p0 [rpt=2] */
+#define T_JQ_RLP_HI		0x70011000u
+#define T_JQ_SMBO_V0_2_HI	0xfb100020u		/* smbo #2, #0, #0, #0 (lo 0) */
+#define T_JQ_SMBO_ZERO_HI	0xfb100000u		/* smbo #0, #0, #0, #0: none set */
+#define T_JQ_IMO_V3_2_LO	0x00000002u		/* imo #0, #0, #0, #2 */
+#define T_JQ_IMO_HI		0xfc100000u
+#define T_JQ_SMOA_V3_2_LO	0x00000002u		/* smoa #0, #0, #0, #2 */
+#define T_JQ_SMOA_HI		0xf8100000u
+#define T_JQ_LDB_MOE_LO		0xa0254180u		/* ld.a.b r1, r21, #3 [moe] */
+#define T_JQ_LDB_MOE_HI		0xe8230020u
+#define T_JQ_LDW_LO		0xa0254080u		/* ld.a.w r1, r21, #1 */
+#define T_JQ_LDW_HI		0xe8030010u
+#define T_JQ_STB_MOE_LO		0x80054092u		/* st.a.b r21, #1, r18 [moe] */
+#define T_JQ_STB_MOE_HI		0xf0220020u
+#define T_JQ_STW_MOE_LO		0x80054192u		/* st.a.w r21, #3, r18 [moe] */
+#define T_JQ_STW_MOE_HI		0xf0220010u
+#define T_JQ_WDF_HI		0xf9200000u		/* wdf (lo 0) */
+#define T_JQ_DEPTHF_LO		0xf0004184u		/* depthf pa1, sa3, sa4 */
+#define T_JQ_DEPTHF_HI		0xfb300004u
+#define T_JQ_DEPTHF_P1_END_HI	0xfb340404u		/* (p1) depthf pa1, sa3, sa4 [end] */
+#define T_JQ_PHASE1_WORD	7u			/* the depthf program's phase 1 */
+#define T_JQ_LOCK_A		1u
+#define T_JQ_LOCK_B		2u
+#define T_JQ_BASE_REG		21u
+#define T_JQ_DATA_REG		18u
+#define T_JQ_FSUB_REG		2u		/* test.fsub.ge p1, r0, r2 */
+#define T_JQ_SRC_FIRST		1u		/* r1-r3: the byte classes' sources */
+#define T_JQ_SRC_LAST		3u
+#define T_JQ_PREDS		4u
+#define T_JQ_QUAD_X_MASK	1u
+#define T_JQ_QUAD_Y_SHIFT	1
+#define T_JQ_BYTE_PROGRAM	0u
+#define T_JQ_MOE_PROGRAM	1u
+#define T_JQ_MOE_STOP_PROGRAM	2u
+#define T_JQ_LOCK_PROGRAM	3u		/* run as T_JQ_LOCK_QUADS quads */
+#define T_JQ_LOCK_QUADS		2u
+#define T_JQ_DEPTHF_PROGRAM	4u
+#define T_JQ_FDUAL_PROGRAM	5u
+/* fdual (class 0x04) words, on random r0-r3 and i0-i3 */
+#define T_JQ_FDUAL_MUL_LO	0x104c0381u	/* fdual.mul.rcp r4, r1 [... sd=1 smask=7] */
+#define T_JQ_FDUAL_MUL_HI	0x20807148u
+#define T_JQ_FDUAL_DP3_LO	0x10c40482u	/* fdual.dp3.rsq r6, r2 [ai=1 ...]: i1 as just written */
+#define T_JQ_FDUAL_DP3_HI	0x20806148u
+#define T_JQ_FDUAL_MAD_LO	0x10e20083u	/* fdual.mad.mov r7, r3 [... route=2] */
+#define T_JQ_FDUAL_MAD_HI	0x20805948u
+#define T_JQ_FDUAL_SUB_LO	0x110c0081u	/* fdual.sub.rcp r8, -r1 [... neg] */
+#define T_JQ_FDUAL_SUB_HI	0x2480f948u
+#define T_JQ_FDUAL_SAME_LO	0x00ac0102u	/* fdual.mul.rcp r10, r2 [sd=0 smask=2]: reads i0.y first */
+#define T_JQ_FDUAL_SAME_HI	0x20807148u
+#define T_JQ_F16_PROGRAM	6u
+#define T_JQ_F16_MUL_LO		0x00840040u	/* fmul16 r4, r0.xyzw, r2.xyzw */
+#define T_JQ_F16_MUL_HI		0x10a44784u
+#define T_JQ_F16_ADD_LO		0x00f01002u	/* fadd16 r6.xyw, |r4.yzxz|, r0.x0h1 */
+#define T_JQ_F16_ADD_HI		0x10c4c59cu
+#define T_JQ_F16_MASK_LO	0x00a98083u	/* fmul16 r4.yz, -r6.xxxx, |r4.wzyx| */
+#define T_JQ_F16_MASK_HI	0x10800360u
+#define T_JQ_F16_INSNS		(4u * SGXEMU_QUAD_TASKS)	/* three words and the nop [end] */
+#define T_JQ_PCK_PROGRAM	7u
+#define T_JQ_PCK_END_LO		0x001d8002u	/* pck o0, r0.xyzw, r2 [end] */
+#define T_JQ_PCK_END_HI		0x40840c3du
+#define T_JQ_PCK_MARK		0x7e7e0000u	/* o0 before the pack, and after it if it did not end */
+#define T_JQ_PCK_R0		T_F32_ONE	/* 1.0, -1.0, 0.25, 1.0 */
+#define T_JQ_PCK_R1		T_F32_MINUS_ONE
+#define T_JQ_PCK_R2		T_F32_QUARTER
+#define T_JQ_PCK_R3		T_F32_ONE
+#define T_JQ_PCK_O0		0xff4000ffu	/* packed */
+#define T_JQ_PCK_INSNS		(6u * SGXEMU_QUAD_TASKS)	/* five limm and the pack */
+#define T_JQ_FDUAL_SRC_LAST	3u		/* r0-r3 random floats */
+#define T_JQ_FDUAL_INSNS	(8u * SGXEMU_QUAD_TASKS)	/* seven words and the nop [end] */
+#define T_JQ_SEED_MUL		0x9e3779b9u
+#define T_JQ_XS_A		13		/* jq_rand()'s xorshift32 */
+#define T_JQ_XS_B		17
+#define T_JQ_XS_C		5
+
+/* the code at T_JQ_CODE_OFF of each program, nop [end] after its last word */
+static unsigned int jq_program(unsigned int which, uint32_t *w)
+{
+	uint32_t phase1 = T_JQ_CODE_OFF / T_INSN_BYTES + T_JQ_PHASE1_WORD;
+	unsigned int n = 0;
+
+#define JQ(lo, hi) do { w[n++] = (lo); w[n++] = (hi); } while (0)
+	switch (which) {
+	case T_JQ_BYTE_PROGRAM:	/* the byte classes and a release, among limm */
+		JQ(T_JQ_ADIF_LO, T_JQ_ADIF_HI);
+		JQ(T_JQ_ADIFSUM_LO + T_JQ_D(1), T_JQ_ADIFSUM_HI);
+		JQ(T_LIMMX_LO(9, 0x1234u), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, 0x1234u));
+		JQ(T_RELEASE_LO(T_JQ_LOCK_B), T_LOCK_HI);
+		JQ(T_JQ_IMA8_LO + T_JQ_D(2), T_JQ_IMA8_HI);
+		JQ(T_JQ_ADIF_LO + T_JQ_D(4), T_JQ_ADIF_HI);
+		JQ(T_JQ_RLP_LO + T_JQ_D(5), T_JQ_RLP_HI);
+		JQ(T_LIMMX_LO(10, 0x55u), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, 0x55u));
+		break;
+	case T_JQ_MOE_PROGRAM:	/* the MOE's offsets on limm and ld/st, then cleared */
+		JQ(0, T_JQ_SMBO_V0_2_HI);
+		JQ(T_LIMMX_LO(4, 9u), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, 9u));
+		JQ(T_JQ_LDB_MOE_LO, T_JQ_LDB_MOE_HI);
+		JQ(0, T_JQ_WDF_HI);
+		JQ(T_JQ_IMO_V3_2_LO, T_JQ_IMO_HI);
+		JQ(T_JQ_STB_MOE_LO, T_JQ_STB_MOE_HI);
+		JQ(T_LIMMX_LO(5, 0x77u), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, 0x77u));
+		JQ(T_JQ_SMOA_V3_2_LO, T_JQ_SMOA_HI);
+		JQ(T_JQ_STW_MOE_LO, T_JQ_STW_MOE_HI);
+		JQ(0, T_JQ_SMBO_ZERO_HI);
+		JQ(T_JQ_ADIF_LO + T_JQ_D(8), T_JQ_ADIF_HI);
+		JQ(T_JQ_LDW_LO, T_JQ_LDW_HI);
+		JQ(0, T_JQ_WDF_HI);
+		JQ(T_LIMMX_LO(4, 7u), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, 7u));
+		break;
+	case T_JQ_MOE_STOP_PROGRAM:	/* an offset left set: the adif after it stops each task */
+		JQ(T_JQ_IMO_V3_2_LO, T_JQ_IMO_HI);
+		JQ(T_LIMMX_LO(4, 9u), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, 9u));
+		JQ(T_JQ_ADIF_LO, T_JQ_ADIF_HI);
+		break;
+	case T_JQ_LOCK_PROGRAM:	/* locks: taken and released by the quad, one left held at the end */
+		JQ(T_LOCK_LO(T_JQ_LOCK_A), T_LOCK_HI);
+		JQ(T_JQ_ADIF_LO, T_JQ_ADIF_HI);
+		JQ(T_LIMMX_LO(9, 3u), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, 3u));
+		JQ(T_RELEASE_LO(T_JQ_LOCK_A), T_LOCK_HI);
+		JQ(T_LOCK_LO(T_JQ_LOCK_A), T_LOCK_HI);
+		JQ(T_RELEASE_LO(T_JQ_LOCK_A), T_LOCK_HI);
+		JQ(T_LOCK_LO(T_JQ_LOCK_B), T_LOCK_HI);
+		JQ(T_JQ_ADIF_LO + T_JQ_D(1), T_JQ_ADIF_HI);
+		break;
+	case T_JQ_FDUAL_PROGRAM:	/* fdual words, each reading what the one before wrote */
+		JQ(T_JQ_FDUAL_MUL_LO, T_JQ_FDUAL_MUL_HI);
+		JQ(T_JQ_FDUAL_DP3_LO, T_JQ_FDUAL_DP3_HI);
+		JQ(T_LIMMX_LO(9, 0x1234u), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, 0x1234u));
+		JQ(T_JQ_FDUAL_MAD_LO, T_JQ_FDUAL_MAD_HI);
+		JQ(T_JQ_FDUAL_SUB_LO, T_JQ_FDUAL_SUB_HI);
+		JQ(T_JQ_FDUAL_SAME_LO, T_JQ_FDUAL_SAME_HI);
+		JQ(T_JQ_FDUAL_MUL_LO, T_JQ_FDUAL_MUL_HI);
+		break;
+	case T_JQ_F16_PROGRAM:	/* class 0x02 words, each reading what the one before wrote */
+		JQ(T_JQ_F16_MUL_LO, T_JQ_F16_MUL_HI);
+		JQ(T_JQ_F16_ADD_LO, T_JQ_F16_ADD_HI);
+		JQ(T_JQ_F16_MASK_LO, T_JQ_F16_MASK_HI);
+		break;
+	case T_JQ_PCK_PROGRAM:	/* the pack's h18: o0 is written, and nothing after it runs */
+		JQ(T_LIMMX_LO(0, T_JQ_PCK_R0), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, T_JQ_PCK_R0));
+		JQ(T_LIMMX_LO(1, T_JQ_PCK_R1), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, T_JQ_PCK_R1));
+		JQ(T_LIMMX_LO(2, T_JQ_PCK_R2), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, T_JQ_PCK_R2));
+		JQ(T_LIMMX_LO(3, T_JQ_PCK_R3), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, T_JQ_PCK_R3));
+		JQ(T_LIMMX_LO(0, T_JQ_PCK_MARK), T_LIMMX_HI(T_LIMMX_BANK_VAL_O, T_JQ_PCK_MARK));
+		JQ(T_JQ_PCK_END_LO, T_JQ_PCK_END_HI);
+		JQ(T_LIMMX_LO(0, T_JQ_PCK_MARK), T_LIMMX_HI(T_LIMMX_BANK_VAL_O, T_JQ_PCK_MARK));
+		break;
+	default:	/* depthf, plain and then (p1) [end] into phase 1 */
+		JQ(T_PHAS0_LO(phase1), T_PHAS0_HI);
+		JQ(T_LIMMX_LO(T_DEPTHF_PA, T_F32_QUARTER), T_LIMMX_HI(T_LIMMX_BANK_VAL_PA, T_F32_QUARTER));
+		JQ(T_JQ_DEPTHF_LO, T_JQ_DEPTHF_HI);
+		JQ(T_LIMMX_LO(12, 0x123u), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, 0x123u));
+		JQ(T_TEST_FSUB_GE_LO, T_TEST_FSUB_GE_HI);
+		JQ(T_JQ_DEPTHF_LO, T_JQ_DEPTHF_P1_END_HI);
+		JQ(T_NOP_END_LO, T_NOP_END_HI);
+		JQ(T_LIMMX_LO(13, 0x77u), T_LIMMX_HI(T_LIMMX_BANK_VAL_R, 0x77u));	/* phase 1 */
+		break;
+	}
+#undef JQ
+	w[n++] = T_NOP_END_LO;
+	w[n++] = T_NOP_END_HI;
+	return n;
+}
+#define T_JQ_PROGRAMS		8u
+
+struct jq_out {
+	struct sgxemu_task t[SGXEMU_QUAD_TASKS];
+	uint32_t locks_held, lock_tasks[SGXEMU_LOCKS];
+	uint8_t mem[T_JQ_MEM_BYTES];
+	uint64_t insns;
+	char err[SGXEMU_LOG_BYTES];
+};
+
+static uint32_t jq_rand(uint32_t *x)
+{
+	*x ^= *x << T_JQ_XS_A;
+	*x ^= *x >> T_JQ_XS_B;
+	*x ^= *x << T_JQ_XS_C;
+	return *x;
+}
+
+/* @quads quads of program @which on a new rig in SGXEMU_JIT mode @mode, from @seed, into @o */
+static void jq_run(const char *mode, unsigned int which, unsigned int quads, uint32_t seed,
+		   struct jq_out *o)
+{
+	static struct sgxemu_task t[SGXEMU_QUAD_TASKS];
+	static struct sgxemu_pixel pix[SGXEMU_QUAD_TASKS];
+	static struct sgxemu_tile tile;
+	static struct sgxemu_quad q;
+	uint32_t prog[T_JQ_PROG_WORDS], x = seed;
+	unsigned int n = jq_program(which, prog);
+	struct rig r;
+
+	setenv("SGXEMU_JIT", mode, 1);
+	hunt_open(&r);
+	sgxemu_write(r.e, SGX_CR_BIF_3D_REQ_BASE, 0);
+	put_prog(r.mem, T_CODE_VA + T_JQ_CODE_OFF, prog, n);
+	for (unsigned int i = 0; i < T_JQ_MEM_BYTES; i += 4)
+		testmem_w32(r.mem, T_PROBE_VA + i, jq_rand(&x));
+	for (unsigned int qi = 0; qi < quads; qi++) {
+		bool running[SGXEMU_QUAD_TASKS];
+		unsigned int live = SGXEMU_QUAD_TASKS;
+		uint64_t budget = (uint64_t)T_JQ_BUDGET * SGXEMU_QUAD_TASKS;
+
+		memset(&q, 0, sizeof(q));
+		q.serial = ++r.e->quad_serial;
+		for (unsigned int k = 0; k < SGXEMU_QUAD_TASKS; k++) {
+			uint32_t mask = jq_rand(&x) % T_JQ_BIG_ONE_IN ? T_JQ_SMALL_BYTES_MASK : ~0u;
+
+			memset(&t[k], 0, sizeof(t[k]));
+			for (unsigned int i = 0; i < SGXEMU_USSE_OUTPUTS; i++)
+				t[k].o[i] = jq_rand(&x);
+			for (unsigned int i = T_JQ_SRC_FIRST; i <= T_JQ_SRC_LAST; i++)
+				t[k].r[i] = jq_rand(&x) & mask;
+			if (which == T_JQ_DEPTHF_PROGRAM)
+				t[k].r[T_JQ_FSUB_REG] = jq_rand(&x) & 1 ? T_F32_ONE : T_F32_MINUS_ONE;
+			if (which == T_JQ_FDUAL_PROGRAM || which == T_JQ_F16_PROGRAM) {
+				for (unsigned int i = 0; i <= T_JQ_FDUAL_SRC_LAST; i++)
+					t[k].r[i] = f32_bits((float)(int32_t)jq_rand(&x) /
+							     (float)(jq_rand(&x) | 1u));
+				for (unsigned int i = 0; i < SGXEMU_USSE_IREGS; i++)
+					for (unsigned int l = 0; l < SGXEMU_USSE_IREG_LANES; l++)
+						t[k].iv[i][l] = f32_bits((float)(int32_t)jq_rand(&x) /
+									 (float)(jq_rand(&x) | 1u));
+			}
+			t[k].r[T_JQ_BASE_REG] = T_PROBE_VA + T_JQ_TASK_STRIDE * k;
+			t[k].r[T_JQ_DATA_REG] = jq_rand(&x);
+			for (unsigned int i = 0; i < T_JQ_PREDS; i++)
+				t[k].p[i] = jq_rand(&x) & 1;
+			pix[k] = (struct sgxemu_pixel){ .tile = &tile, .px = (int)(k & T_JQ_QUAD_X_MASK),
+							.py = (int)(k >> T_JQ_QUAD_Y_SHIFT) };
+			t[k].pix = &pix[k];
+			t[k].core = 0;
+			t[k].code_base = T_CODE_VA;
+			t[k].pc = T_CODE_VA + T_JQ_CODE_OFF;
+			t[k].quad = &q;
+			t[k].quad_idx = k;
+			q.t[k] = &t[k];
+			running[k] = true;
+		}
+		sgxemu_clear_error(r.e);
+		/* sgx544_3d.c shade_quad()'s loop */
+		if (r.e->jit)
+			sgxemu_jit_quad(r.e, q.t, running, &live, &budget);
+		while (live)
+			for (unsigned int k = 0; k < SGXEMU_QUAD_TASKS; k++) {
+				if (!running[k])
+					continue;
+				if (budget) {
+					budget--;
+					if (sgxemu_usse_task_step(r.e, &t[k]) == SGXEMU_TASK_STEP_RUNNING)
+						continue;
+				}
+				running[k] = false;
+				live--;
+			}
+	}
+	memcpy(o->t, t, sizeof(o->t));
+	o->locks_held = r.e->locks_held;
+	memcpy(o->lock_tasks, r.e->lock_tasks, sizeof(o->lock_tasks));
+	memcpy(o->mem, r.mem->b + T_PROBE_VA, sizeof(o->mem));
+	o->insns = r.e->stats.insns;
+	memcpy(o->err, r.e->err, sizeof(o->err));
+	rig_close(&r);
+}
+
+static void test_hunt_jit_quad(void)
+{
+	static const char *const modes[T_JQ_MODES] = { "0", "1", "2" };
+	static struct jq_out out[T_JQ_MODES];
+	const char *was_mode = getenv("SGXEMU_JIT"), *was_check = getenv("SGXEMU_JIT_CHECK");
+	char mode[T_TEXT_BYTES] = "", check[T_TEXT_BYTES] = "";
+
+	/* the environment as it was, for the tests after */
+	if (was_mode)
+		snprintf(mode, sizeof(mode), "%s", was_mode);
+	if (was_check)
+		snprintf(check, sizeof(check), "%s", was_check);
+	setenv("SGXEMU_JIT_CHECK", "1", 1);
+	for (unsigned int which = 0; which < T_JQ_PROGRAMS; which++)
+		for (unsigned int seed = 1; seed <= T_JQ_SEEDS; seed++) {
+			/* the lock program twice: the second quad meets the lock the first left held */
+			unsigned int quads = which == T_JQ_LOCK_PROGRAM ? T_JQ_LOCK_QUADS : 1;
+
+			for (unsigned int m = 0; m < T_JQ_MODES; m++)
+				jq_run(modes[m], which, quads, seed * T_JQ_SEED_MUL, &out[m]);
+			/* the fdual words all run: every task reaches its nop [end] */
+			if (which == T_JQ_FDUAL_PROGRAM)
+				CHECK(!out[0].err[0] && out[0].insns == T_JQ_FDUAL_INSNS,
+				      "the fdual program, seed %u: \"%s\", %llu instructions", seed,
+				      out[0].err, (unsigned long long)out[0].insns);
+			if (which == T_JQ_F16_PROGRAM)
+				CHECK(!out[0].err[0] && out[0].insns == T_JQ_F16_INSNS,
+				      "the fmul16 program, seed %u: \"%s\", %llu instructions", seed,
+				      out[0].err, (unsigned long long)out[0].insns);
+			for (unsigned int k = 0; which == T_JQ_PCK_PROGRAM && k < SGXEMU_QUAD_TASKS; k++)
+				CHECK(!out[0].err[0] && out[0].insns == T_JQ_PCK_INSNS &&
+				      out[0].t[k].o[0] == T_JQ_PCK_O0,
+				      "the pck [end] program, task %u: \"%s\", %llu instructions, o0 %08x", k,
+				      out[0].err, (unsigned long long)out[0].insns, out[0].t[k].o[0]);
+			for (unsigned int m = 1; m < T_JQ_MODES; m++) {
+				for (unsigned int k = 0; k < SGXEMU_QUAD_TASKS; k++)
+					CHECK(!memcmp(&out[m].t[k], &out[0].t[k], sizeof(out[0].t[k])),
+					      "program %u seed %u: task %u differs on SGXEMU_JIT=%s", which,
+					      seed, k, modes[m]);
+				CHECK(out[m].locks_held == out[0].locks_held &&
+				      !memcmp(out[m].lock_tasks, out[0].lock_tasks, sizeof(out[0].lock_tasks)),
+				      "program %u seed %u: the locks differ on SGXEMU_JIT=%s", which, seed,
+				      modes[m]);
+				CHECK(!memcmp(out[m].mem, out[0].mem, sizeof(out[0].mem)),
+				      "program %u seed %u: the memory differs on SGXEMU_JIT=%s", which, seed,
+				      modes[m]);
+				CHECK(out[m].insns == out[0].insns && !strcmp(out[m].err, out[0].err),
+				      "program %u seed %u: the counts or error differ on SGXEMU_JIT=%s (\"%s\", \"%s\")",
+				      which, seed, modes[m], out[m].err, out[0].err);
+			}
+		}
+	if (was_check)
+		setenv("SGXEMU_JIT_CHECK", check, 1);
+	else
+		unsetenv("SGXEMU_JIT_CHECK");
+	if (was_mode)
+		setenv("SGXEMU_JIT", mode, 1);
+	else
+		unsetenv("SGXEMU_JIT");
+}
+
+/* ---- several PBE emits in one end-of-tile task (A31, 2026-12-27) --------- */
+
+#define T_PBE_EMIT_LO		0x03200082u	/* emit to the PBE from r0-r5 */
+#define T_PBE_EMIT_HI		0xfb200000u
+#define T_PBE_EMIT_END_HI	0xfb240000u	/* the same, ending the task */
+#define T_PBE_R0_RGBA8		0x00010000u
+#define T_PBE_R0_ROTL8		0x00310000u	/* the channel field (b20-23) 3: o0 rotated left by 8 */
+#define T_PBE_R3_OTHER		0x0000ff00u	/* an r3 with bits set: still o0 */
+#define T_PBE_ROTL8_BITS	8
+#define T_PBE_HALF_PITCH_32PX	15u		/* r2: 32 pixels / 2 - 1 */
+#define T_PBE_EXTENT_32PX	(31u | 31u << 12)
+#define T_PBE_CHAIN_FLAG	BIT(31)		/* r5 b31: another emit follows */
+#define T_PBE_EMPTY_R4		1u
+#define T_PBE_TARGET_VA(k)	(0x00070000u + (uint32_t)(k) * 0x1000u)
+#define T_PBE_TARGET_FILL	0xa5a5a5a5u
+#define T_PBE_EOT_CODE_OFF	0x800u
+#define T_PBE_EOT_PDS_VA	0x00068000u
+#define T_PBE_PE_ROWS		1u		/* the launch program's four data words */
+#define T_PBE_EMIT_WORDS	14u		/* six limm and the emit, in words */
+#define T_PBE_EMITS_MAX		4u
+#define T_PBE_O0(i)		(0x10203040u + (uint32_t)(i))
+#define T_PBE_O1		0xff445566u
+#define T_PBE_BUDGET		64u
+
+struct pbe_emit {
+	uint32_t r0, r3, r4, r5;
+	int target;			/* -1: none (an empty emit) */
+};
+
+/* @n emits, the last ending the task, at @w; the words written */
+static unsigned int pbe_program(uint32_t *w, const struct pbe_emit *em, unsigned int n)
+{
+	unsigned int at = 0;
+
+	for (unsigned int k = 0; k < n; k++) {
+		const uint32_t v[] = {
+			em[k].r0, em[k].target < 0 ? 0 : T_PBE_TARGET_VA(em[k].target),
+			T_PBE_HALF_PITCH_32PX, em[k].r3, em[k].r4, em[k].r5,
+		};
+
+		for (unsigned int i = 0; i < sizeof(v) / sizeof(v[0]); i++) {
+			w[at++] = T_LIMMX_LO(i, v[i]);
+			w[at++] = T_LIMMX_HI(T_LIMMX_BANK_VAL_R, v[i]);
+		}
+		w[at++] = T_PBE_EMIT_LO;
+		w[at++] = k + 1 == n ? T_PBE_EMIT_END_HI : T_PBE_EMIT_HI;
+	}
+	return at;
+}
+
+/* The end-of-tile task alone over a tile whose o0 and o1 are set: each emit's format, always o0. */
+static void test_pbe_emits_task(void)
+{
+	static struct sgxemu_tile tile;
+	static const struct pbe_emit em[] = {
+		{ T_PBE_R0_RGBA8, 0, 0, T_PBE_EXTENT_32PX | T_PBE_CHAIN_FLAG, 0 },
+		{ T_PBE_R0_ROTL8, T_PBE_R3_OTHER, 0, T_PBE_EXTENT_32PX, 1 },
+	};
+	uint32_t prog[T_PBE_EMIT_WORDS * T_PBE_EMITS_MAX];
+	struct sgxemu_pixel pix = { .tile = &tile, .px = -1, .py = -1 };
+	struct sgxemu_task t;
+	struct rig r;
+	unsigned int n = pbe_program(prog, em, sizeof(em) / sizeof(em[0]));
+
+	memset(&tile, 0, sizeof(tile));
+	tile.px = SGXEMU_TILE_PX;	/* one sample a pixel (tile_begin()'s) */
+	for (unsigned int i = 0; i < SGXEMU_TILE_PIXELS; i++) {
+		tile.o[i][0] = T_PBE_O0(i);
+		tile.o[i][1] = T_PBE_O1;
+	}
+	rig_open(&r, "a31-mp2");
+	edm_setup(&r, prog, n);
+	memset(&t, 0, sizeof(t));
+	t.code_base = T_CODE_VA;
+	t.pc = T_CODE_VA;
+	t.pix = &pix;
+	sgxemu_usse_run(r.e, &t, T_PBE_BUDGET);
+	CHECK(!t.failed && !r.e->err[0], "two chained emits: %s", r.e->err);
+	for (unsigned int i = 0; i < SGXEMU_TILE_PIXELS; i += SGXEMU_TILE_PX + 1) {
+		uint32_t o0 = T_PBE_O0(i);
+
+		CHECK_EQ(testmem_r32(r.mem, T_PBE_TARGET_VA(0) + 4 * i), o0, "emit A: o0, RGBA8");
+		CHECK_EQ(testmem_r32(r.mem, T_PBE_TARGET_VA(1) + 4 * i),
+			 o0 << T_PBE_ROTL8_BITS | o0 >> (32 - T_PBE_ROTL8_BITS),
+			 "emit B: o0 in its own format, whatever r3");
+	}
+	rig_close(&r);
+}
+
+/* A transfer render of tile (0, 0) whose end-of-tile task makes @n emits: the error it reports. */
+static void pbe_render(const struct pbe_emit *em, unsigned int n, const char *want_err)
+{
+	uint32_t prog[T_PBE_EMIT_WORDS * T_PBE_EMITS_MAX];
+	unsigned int words = pbe_program(prog, em, n);
+	const char *err;
+	struct rig r;
+
+	rig_open(&r, "a31-mp2");
+	rig_edm(&r, T_EVENT_DATA0_KERNEL);
+	put_prog(r.mem, T_CODE_VA + T_PBE_EOT_CODE_OFF, prog, words);
+	put_launch_pds_w1(r.mem, T_PBE_EOT_PDS_VA, T_PBE_EOT_CODE_OFF, 0);
+	for (unsigned int k = 0; k < T_PBE_EMITS_MAX; k++)
+		testmem_w32(r.mem, T_PBE_TARGET_VA(k), T_PBE_TARGET_FILL);
+	sgxemu_write(r.e, SGX_CR_BIF_3D_REQ_BASE, 0);
+	sgxemu_write(r.e, SGX544_CR_3D_RENDER_TYPE, SGX544_RENDER_TYPE_VAL_TRANSFER);
+	sgxemu_write(r.e, SGX544_CR_3D_FIRST_TILE, 0);
+	sgxemu_write(r.e, SGX544_CR_3D_LAST_TILE, 0);
+	sgxemu_write(r.e, SGX544_CR_PIXEL_EVENT_PDS, T_PBE_EOT_PDS_VA);
+	sgxemu_write(r.e, SGX544_CR_PIXEL_EVENT_ROWS, T_PBE_PE_ROWS);
+	sgxemu_write(r.e, T_CORE0_BANK + SGX544_CR_3D_KICK, SGX544_CR_3D_KICK_START_FLAG);
+	sgxemu_run(r.e, T_RUN_INSNS);
+	err = sgxemu_last_error(r.e);
+	if (want_err)
+		CHECK(strstr(err, want_err) != NULL, "%u emits: error \"%s\", want \"%s\"", n, err, want_err);
+	else
+		CHECK(err[0] == 0, "%u emits: error \"%s\"", n, err);
+	/* the stores are made as asked, every target the tile's o0 (0 here: nothing drew) */
+	for (unsigned int k = 0; k < n; k++)
+		if (em[k].target >= 0)
+			CHECK_EQ(testmem_r32(r.mem, T_PBE_TARGET_VA(em[k].target)), 0u, "a target's o0");
+	rig_close(&r);
+}
+
+static void test_pbe_emit_counts(void)
+{
+	const uint32_t chain = T_PBE_EXTENT_32PX | T_PBE_CHAIN_FLAG, last = T_PBE_EXTENT_32PX;
+	const struct pbe_emit one[] = { { T_PBE_R0_RGBA8, 0, 0, last, 0 } };
+	const struct pbe_emit two[] = {
+		{ T_PBE_R0_RGBA8, 0, 0, chain, 0 }, { T_PBE_R0_RGBA8, 0, 0, last, 1 },
+	};
+	const struct pbe_emit two_padded[] = {
+		{ T_PBE_R0_RGBA8, 0, 0, chain, 0 }, { T_PBE_R0_RGBA8, 0, 0, chain, 1 },
+		{ T_PBE_R0_RGBA8, 0, T_PBE_EMPTY_R4, 0, -1 },
+	};
+	const struct pbe_emit three[] = {
+		{ T_PBE_R0_RGBA8, 0, 0, chain, 0 }, { T_PBE_R0_RGBA8, 0, 0, chain, 1 },
+		{ T_PBE_R0_RGBA8, 0, 0, last, 2 },
+	};
+	const struct pbe_emit unchained[] = {
+		{ T_PBE_R0_RGBA8, 0, 0, last, 0 }, { T_PBE_R0_RGBA8, 0, 0, chain, 1 },
+		{ T_PBE_R0_RGBA8, 0, 0, last, 2 },
+	};
+
+	pbe_render(one, 1, NULL);
+	pbe_render(two, 2, "an even count never finishes");
+	pbe_render(two_padded, 3, NULL);
+	pbe_render(three, 3, NULL);
+	pbe_render(unchained, 3, "without r5 b31");
+}
+
 /* ---- ima32 (usse2-isa.md "ima32 is dst = src0 x src1 + src2", I1-I3, I7) - */
 
 #define T_LIMM_HI		0xfc200000u
@@ -1706,6 +2856,7 @@ static void test_discard(void)
 #define T_IMA32_LO		0x00600082u	/* ima32 r3, r0, r1, r2 [skipinv] */
 #define T_IMA32_HI		0xd0800000u
 #define T_IMA32_S2NEG_FLAG	BIT(7)		/* h7 */
+#define T_IMA32_NOSCHED_FLAG	BIT(22)		/* h22: no change to the result (A31, superopt6) */
 #define T_NOP_END_HI		0xf8040140u
 #define T_IMA32_BUDGET		8u
 
@@ -1716,6 +2867,7 @@ static void test_ima32(void)
 		{ 3, 5, 7, T_IMA32_HI | T_IMA32_S2NEG_FLAG, 8 },	/* I2 */
 		{ 0x10000, 3, 0, T_IMA32_HI, 0x30000 },			/* I3 */
 		{ 3, 0x10000, 0, T_IMA32_HI, 0 },			/* I7 */
+		{ 3, 5, 7, T_IMA32_HI | T_IMA32_NOSCHED_FLAG, 22 },	/* nosched */
 	};
 	struct rig r;
 
@@ -2392,6 +3544,7 @@ int main(void)
 	test_virtual_parts();
 	test_mmu();
 	test_edm_store_rules();
+	test_edm_local();
 	test_edm_ten_ops();
 	test_edm_no_fa44();
 	test_edm_emit(1);
@@ -2430,6 +3583,19 @@ int main(void)
 	test_tex();
 	test_tex_wide_formats();
 	test_discard();
+	test_depthf_text();
+	test_depthf_task();
+	test_depthf_render();
+	test_pds_two_samples();
+	test_hunt_locks();
+	test_hunt_subword();
+	test_hunt_pair();
+	test_hunt_moe();
+	test_hunt_byteops();
+	test_hunt_stops();
+	test_hunt_jit_quad();
+	test_pbe_emits_task();
+	test_pbe_emit_counts();
 	test_ima32();
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;

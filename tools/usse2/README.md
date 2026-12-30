@@ -41,6 +41,8 @@ may emit different words.
 | `classes.py` | surveys a corpus by hardware class, decoding each word with the SGX545 disassembler |
 | `fieldmap.sh` | which bits of a word follow a value varied across shaders, from a manifest of labeled variants |
 | `manifests/` | the fieldmap manifests usse2-isa.md cites |
+| `usse2dis/` | a second, independent USSE2 decoder with a status for every field (confirmed, probable, guessed, from Mesa); its README says how it is built and tested |
+| `check-usse2dis.py` | compares usse2dis's field table with `sgx2.xml` both ways (`--scan-mesa`) |
 
 ## Running it
 

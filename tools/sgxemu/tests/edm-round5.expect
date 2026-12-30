@@ -3,9 +3,12 @@
 #
 # Round 5's probes (C 2026-12-26 on the Galaxy S4's SGX544MP3 and on the A31, which gave the
 # same words), our own EDM task words, laid out for sgxemu-edm (AREA=0x00010000
-# PROBE=0x00030000): the sets smlsi, h21, mov07 and mov07w. make test runs them and compares
-# with edm-round5.expect, the model's output. The model's words match the chips' in every case
-# but the first three words of the q5 cases (the block addresses, which follow the layout).
+# PROBE=0x00030000): the sets smlsi, h21, mov07, mov07w and sus. make test runs them and
+# compares with edm-round5.expect, the model's output. The model's words match the chips' in
+# every case but these: the first three words of the q5 cases (the block addresses, which
+# follow the layout), and the q2 cases, where the chips also left 0x0c78 at 7 but ended with
+# edm_busy 0x00010003 (no power-up writes) or a USSE code fault at 0x30003000 (with them,
+# the *-pw cases); the model leaves the suspended task running ("still busy").
 # docs/porting/cores/sgx544-a31.md, "Round 5", has each.
 # q5-1-st-s0
   +0x0000 0x00030400
@@ -308,3 +311,33 @@
   +0x006c 0x0b0b0002
   +0x0070 0x0b0b0003
   29 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# q2-sa44
+  +0x0000 0x00000001
+  +0x0004 0x0000031e
+  +0x0008 0x00000077
+  +0x000c 0x5e5e0003
+  4 words differ; event tasks 1, emitted 2, stalled 0, faults 0, still busy
+# q2-sa40
+  +0x0000 0x00000001
+  +0x0004 0x0000031e
+  +0x0008 0x00000077
+  +0x000c 0x5e5e0003
+  4 words differ; event tasks 1, emitted 2, stalled 0, faults 0, still busy
+# q2-sa44-pw
+  +0x0000 0x00000001
+  +0x0004 0x0000031e
+  +0x0008 0x00000077
+  +0x000c 0x5e5e0003
+  4 words differ; event tasks 1, emitted 2, stalled 0, faults 0, still busy
+# q2-sa40-pw
+  +0x0000 0x00000001
+  +0x0004 0x0000031e
+  +0x0008 0x00000077
+  +0x000c 0x5e5e0003
+  4 words differ; event tasks 1, emitted 2, stalled 0, faults 0, still busy
+# q2-sa32-pw
+  +0x0000 0x00000001
+  +0x0004 0x0000031e
+  +0x0008 0x00000077
+  +0x000c 0x5e5e0003
+  4 words differ; event tasks 1, emitted 2, stalled 0, faults 0, still busy

@@ -69,6 +69,8 @@ const char *sgxemu_profile_desc(const struct sgxemu_profile *p);
 /* The register window's size in bytes, and the SoC's own base and interrupt (for a device tree). */
 /* the cores the part has */
 unsigned int sgxemu_profile_cores(const struct sgxemu_profile *p);
+/* the USSE pipes a core has, 0 where the profile doesn't say (a USSE1 part) */
+unsigned int sgxemu_profile_pipes(const struct sgxemu_profile *p);
 uint32_t sgxemu_profile_window_bytes(const struct sgxemu_profile *p);
 uint64_t sgxemu_profile_soc_base(const struct sgxemu_profile *p);
 unsigned int sgxemu_profile_soc_irq(const struct sgxemu_profile *p);

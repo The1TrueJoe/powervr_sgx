@@ -252,4 +252,19 @@ Rules (rev3-commands.md section 3):
     </field>
   </extension>
 
+  <!-- The size of a polygon-offset unit for this render. On the SGX544 a draw's
+       offset is whole units and a whole factor in its ISP words; the unit is a
+       power of two times one float32 step at the pixel's depth, set per render by
+       register 0x0424 (sgx544-a31.md, "Spec answers", Q3). A client that converts
+       a fixed step (a 16- or 24-bit depth buffer's) or a large constant offset
+       picks the power for its render. Absent, the kernel writes its default
+       (8 steps). -->
+  <extension name="SGX544_DEPTH_BIAS" id="10" command="render" cores="sgx544"
+             doc="Present, @unit_log2 sets the size of a polygon-offset unit for the render: 2^(unit_log2 + 23) float32 steps at the pixel's depth. Without it the unit is the kernel's default, 2^3 steps.">
+    <!-- Signed, so a range the table's unsigned check can't hold: the kernel
+         refuses a value outside -128..127 (pvrsgx_transfer.c). -->
+    <field name="unit_log2" type="s32" check="none"
+           doc="A unit is 2^(unit_log2 + 23) float32 steps at the pixel's depth: -23 is one step, and -128 to 127 are taken"/>
+  </extension>
+
 </powervr_sgx_cmd>

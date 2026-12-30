@@ -170,7 +170,8 @@ static void core_test_sgx544(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, pvrsgx_cmd_ext_mask(f->cmds->cmds[PVRSGX_CMD_RENDER]),
 			BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_RENDER) |
 			BIT_ULL(DRM_POWERVR_SGX_EXT_VIS_RESULTS) |
-			BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_ZLS));
+			BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_ZLS) |
+			BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS));
 	/* The RT dataset's tiles: 32 pixels wide, as the TA's. */
 	KUNIT_EXPECT_EQ(test, f->tile_w_log2, 5);
 	KUNIT_EXPECT_EQ(test, cr->pds_inv3, 0x0adc);

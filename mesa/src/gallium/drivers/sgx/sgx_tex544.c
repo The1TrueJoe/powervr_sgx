@@ -29,6 +29,9 @@ DEBUG_GET_ONCE_BOOL_OPTION(sgx_tex_encode_ref, TEX_ENCODE_REF_ENV, false)
 /* SGX_NPOT_CHAIN=0: each level of a chain padded by its own size, as before (sgx544_tex_level_pad) */
 #define TEX_NPOT_CHAIN_ENV "SGX_NPOT_CHAIN"
 DEBUG_GET_ONCE_BOOL_OPTION(sgx_npot_chain, TEX_NPOT_CHAIN_ENV, true)
+/* SGX_NPOT_CHAIN_END=0: an NPOT chain ends with GL's 1 x 1 level (sgx544_tex_chain_end) */
+#define TEX_NPOT_CHAIN_END_ENV "SGX_NPOT_CHAIN_END"
+DEBUG_GET_ONCE_BOOL_OPTION(sgx_npot_chain_end, TEX_NPOT_CHAIN_END_ENV, true)
 
 /* the twiddle's interleave: each coordinate bit takes two index bits, y the
  * lower one (round 45, "Q3") */
@@ -127,6 +130,12 @@ static const struct {
     {SGX544_T1_FORMAT_VAL_L8_A8_OTHER, SGX544_T3_SELECT_VAL_L_TO_RGB_A1, false, false, 1, 1, 1}},
    {PIPE_FORMAT_R8G8_UNORM,
     {SGX544_T1_FORMAT_VAL_LA88, SGX544_T3_SELECT_VAL_L_TO_RGB_A, false, false, 2, 1, 1}},
+   /* EXT_texture_sRGB_R8 and _RG8: the same bytes as their linear twins, decoded by the fragment
+    * program after the view's swizzle has put the channels right (nir_lower_tex's lower_srgb) */
+   {PIPE_FORMAT_R8_SRGB,
+    {SGX544_T1_FORMAT_VAL_L8_A8_OTHER, SGX544_T3_SELECT_VAL_L_TO_RGB_A1, false, false, 1, 1, 1}},
+   {PIPE_FORMAT_R8G8_SRGB,
+    {SGX544_T1_FORMAT_VAL_LA88, SGX544_T3_SELECT_VAL_L_TO_RGB_A, false, false, 2, 1, 1}},
    {PIPE_FORMAT_R16_FLOAT,
     {SGX544_T1_FORMAT_VAL_F16, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 2, 1, 1}},
    {PIPE_FORMAT_R16G16_FLOAT,
@@ -154,6 +163,18 @@ static const struct {
     {SGX544_T1_FORMAT_VAL_F16F16, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 4, 1, 1, 2}},
    {PIPE_FORMAT_R8G8B8A8_SNORM,
     {SGX544_T1_FORMAT_VAL_F16X4, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 8, 1, 1, 4}},
+   /* 16-bit norm: what st keeps EAC R11 and RG11 as, without asking. No signed 16-bit code is known,
+    * so signed ones become half floats too, whose 11 bits hold EAC's (put_snorm16) */
+   {PIPE_FORMAT_R16_UNORM,
+    {SGX544_T1_FORMAT_VAL_UNORM16, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 2, 1, 1}},
+   {PIPE_FORMAT_R16G16_UNORM,
+    {SGX544_T1_FORMAT_VAL_UNORM16X2, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 4, 1, 1}},
+   {PIPE_FORMAT_R16_SNORM,
+    {.t1_format = SGX544_T1_FORMAT_VAL_F16, .t3_select = SGX544_T3_SELECT_VAL_AS_STORED, .unit_bytes = 2,
+     .block_w = 1, .block_h = 1, .snorm16 = 1}},
+   {PIPE_FORMAT_R16G16_SNORM,
+    {.t1_format = SGX544_T1_FORMAT_VAL_F16F16, .t3_select = SGX544_T3_SELECT_VAL_AS_STORED, .unit_bytes = 4,
+     .block_w = 1, .block_h = 1, .snorm16 = 2}},
    /* integers, sampled as unorm (sgx544_tex_int_texel) */
    {PIPE_FORMAT_R8_UINT,
     {SGX544_T1_FORMAT_VAL_L8_A8_OTHER, SGX544_T3_SELECT_VAL_L_TO_RGB_A1, false, false, 1, 1, 1}},
@@ -175,8 +196,31 @@ static const struct {
     {SGX544_T1_FORMAT_VAL_UNORM16X2, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 4, 1, 1}},
    {PIPE_FORMAT_R16G16_SINT,
     {SGX544_T1_FORMAT_VAL_UNORM16X2, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 4, 1, 1}},
+   {PIPE_FORMAT_R16G16B16A16_UINT,
+    {SGX544_T1_FORMAT_VAL_UNORM16X2, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 4, 1, 1, 0, 0, 0,
+     SGX544_TEX_HALVES_RGBA16}},
+   {PIPE_FORMAT_R16G16B16A16_SINT,
+    {SGX544_T1_FORMAT_VAL_UNORM16X2, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 4, 1, 1, 0, 0, 0,
+     SGX544_TEX_HALVES_RGBA16}},
    {PIPE_FORMAT_R10G10B10A2_UINT,
     {SGX544_T1_FORMAT_VAL_UNORM10X3_2, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 4, 1, 1}},
+   /* 32-bit integers as the float codes: 0x12 and 0x1e return every bit of a NEAREST texel, NaN,
+    * denormal and all-ones patterns too (sgx544-a31.md, sgx_gl21_544 texbits), so the program takes
+    * the words as they come (SGX544_INT_TEXEL_W32); RGBA32 as RGBA32F is, two F32F32 planes */
+   {PIPE_FORMAT_R32_UINT,
+    {SGX544_T1_FORMAT_VAL_F32, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 4, 1, 1}},
+   {PIPE_FORMAT_R32_SINT,
+    {SGX544_T1_FORMAT_VAL_F32, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 4, 1, 1}},
+   {PIPE_FORMAT_R32G32_UINT,
+    {SGX544_T1_FORMAT_VAL_F32F32, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 8, 1, 1}},
+   {PIPE_FORMAT_R32G32_SINT,
+    {SGX544_T1_FORMAT_VAL_F32F32, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 8, 1, 1}},
+   {PIPE_FORMAT_R32G32B32A32_UINT,
+    {SGX544_T1_FORMAT_VAL_F32F32, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 8, 1, 1, 0, 0, 0,
+     SGX544_TEX_HALVES_RGBA32}},
+   {PIPE_FORMAT_R32G32B32A32_SINT,
+    {SGX544_T1_FORMAT_VAL_F32F32, SGX544_T3_SELECT_VAL_AS_STORED, false, false, 8, 1, 1, 0, 0, 0,
+     SGX544_TEX_HALVES_RGBA32}},
    {PIPE_FORMAT_ETC1_RGB8,
     {SGX544_T1_FORMAT_VAL_ETC1, SGX544_T3_SELECT_VAL_RGBA, true, false, 8, ETC1_BLOCK_TEXELS,
      ETC1_BLOCK_TEXELS}},
@@ -198,6 +242,8 @@ sgx544_tex_format(enum pipe_format format, struct sgx544_tex_fmt *out)
 /* an sRGB texel kept decoded: four bytes become four half floats */
 #define SRGB_HALF_SRC_BYTES  4u
 #define SRGB_HALF_UNIT_BYTES 8u
+#define SRGB_HALF_R_SRC_BYTES  1u /* R8_SRGB */
+#define SRGB_HALF_RG_SRC_BYTES 2u /* R8G8_SRGB */
 #define SRGB_CHANNELS        3u /* (alpha is linear) */
 
 static bool srgb_half_on;
@@ -208,24 +254,44 @@ sgx544_tex_set_srgb_half(bool on)
    srgb_half_on = on;
 }
 
-bool
-sgx544_tex_srgb_half(const struct pipe_resource *prsc)
+static bool
+srgb_8888(const struct pipe_resource *prsc)
 {
-   /* (an array is never drawn into, whatever st binds it as: sgx_tex544_layout) */
-   const unsigned target = prsc && prsc->target == PIPE_TEXTURE_2D_ARRAY ? 0 : PIPE_BIND_RENDER_TARGET;
-
    if (!srgb_half_on || !prsc ||
-       (prsc->bind & (target | PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)))
+       (prsc->bind & (PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)))
       return false;
    switch (prsc->format) {
    case PIPE_FORMAT_R8G8B8A8_SRGB:
    case PIPE_FORMAT_R8G8B8X8_SRGB:
    case PIPE_FORMAT_B8G8R8A8_SRGB:
    case PIPE_FORMAT_B8G8R8X8_SRGB:
+   /* EXT_texture_sRGB_R8 and _RG8: one or two bytes become four half floats, R, G, 0, 1 (never
+    * targets: sgx_resource_create) */
+   case PIPE_FORMAT_R8_SRGB:
+   case PIPE_FORMAT_R8G8_SRGB:
       return true;
    default:
       return false;
    }
+}
+
+/* (an array is never drawn into, whatever st binds it as: sgx_tex544_layout) */
+static bool
+srgb_target(const struct pipe_resource *prsc)
+{
+   return !sgx544_tex_is_array(prsc->target) && (prsc->bind & PIPE_BIND_RENDER_TARGET);
+}
+
+bool
+sgx544_tex_srgb_half(const struct pipe_resource *prsc)
+{
+   return srgb_8888(prsc) && !srgb_target(prsc);
+}
+
+bool
+sgx544_tex_copy_half(const struct pipe_resource *prsc, enum pipe_format view)
+{
+   return srgb_8888(prsc) && srgb_target(prsc) && util_format_is_srgb(view);
 }
 
 static bool rt8_on;
@@ -257,6 +323,42 @@ sgx544_tex_view_stored(const struct pipe_resource *prsc, enum pipe_format view)
    return view;
 }
 
+static void
+srgb_half_format(enum pipe_format fo, struct sgx544_tex_fmt *out)
+{
+   *out = (struct sgx544_tex_fmt){
+      .t1_format = SGX544_T1_FORMAT_VAL_F16X4,
+      .t3_select = SGX544_T3_SELECT_VAL_RGBA,
+      .force_alpha = fo == PIPE_FORMAT_R8G8B8X8_SRGB || fo == PIPE_FORMAT_B8G8R8X8_SRGB,
+      .unit_bytes = SRGB_HALF_UNIT_BYTES,
+      .block_w = 1,
+      .block_h = 1,
+      .srgb_half = fo == PIPE_FORMAT_R8_SRGB     ? SGX544_SRGB_HALF_R
+                   : fo == PIPE_FORMAT_R8G8_SRGB ? SGX544_SRGB_HALF_RG
+                   : sgx544_tex_bgr_order(fo)    ? SGX544_SRGB_HALF_BGRA
+                                                 : SGX544_SRGB_HALF_RGBA,
+   };
+}
+
+bool
+sgx544_tex_srgb_half_format(enum pipe_format fo, struct sgx544_tex_fmt *out)
+{
+   switch (fo) {
+   case PIPE_FORMAT_R8G8B8A8_SRGB:
+   case PIPE_FORMAT_R8G8B8X8_SRGB:
+   case PIPE_FORMAT_B8G8R8A8_SRGB:
+   case PIPE_FORMAT_B8G8R8X8_SRGB:
+   case PIPE_FORMAT_R8_SRGB:
+   case PIPE_FORMAT_R8G8_SRGB:
+      break;
+   default:
+      return false;
+   }
+   if (out)
+      srgb_half_format(fo, out);
+   return true;
+}
+
 bool
 sgx544_tex_res_format(const struct pipe_resource *prsc, struct sgx544_tex_fmt *out)
 {
@@ -269,19 +371,17 @@ sgx544_tex_res_format(const struct pipe_resource *prsc, struct sgx544_tex_fmt *o
    }
    if (!sgx544_tex_srgb_half(prsc))
       return sgx544_tex_format(prsc->format, out);
-   if (out) {
-      const enum pipe_format fo = prsc->format;
+   if (out)
+      srgb_half_format(prsc->format, out);
+   return true;
+}
 
-      *out = (struct sgx544_tex_fmt){
-         .t1_format = SGX544_T1_FORMAT_VAL_F16X4,
-         .t3_select = SGX544_T3_SELECT_VAL_RGBA,
-         .force_alpha = fo == PIPE_FORMAT_R8G8B8X8_SRGB || fo == PIPE_FORMAT_B8G8R8X8_SRGB,
-         .unit_bytes = SRGB_HALF_UNIT_BYTES,
-         .block_w = 1,
-         .block_h = 1,
-         .srgb_half = sgx544_tex_bgr_order(fo) ? SGX544_SRGB_HALF_BGRA : SGX544_SRGB_HALF_RGBA,
-      };
-   }
+bool
+sgx544_tex_copy_format(const struct pipe_resource *prsc, bool half, struct sgx544_tex_fmt *out)
+{
+   if (!half)
+      return sgx544_tex_res_format(prsc, out);
+   srgb_half_format(prsc->format, out);
    return true;
 }
 
@@ -329,6 +429,8 @@ sgx544_tex_is_float(enum pipe_format format)
       return true;
    case PIPE_FORMAT_R8_UNORM:
    case PIPE_FORMAT_R8G8_UNORM:
+   case PIPE_FORMAT_R8_SRGB:
+   case PIPE_FORMAT_R8G8_SRGB:
       return false;
    default:
       return sgx544_tex_is_es3(format);
@@ -336,6 +438,22 @@ sgx544_tex_is_float(enum pipe_format format)
 }
 
 #define SGX544_RT_WORDS_FOUR 4u /* (sgx_tex_raw32's four planes) */
+
+bool
+sgx544_rt_bytes(enum pipe_format format)
+{
+   switch (format) {
+   case PIPE_FORMAT_R8_UINT:
+   case PIPE_FORMAT_R8_SINT:
+   case PIPE_FORMAT_R8G8_UINT:
+   case PIPE_FORMAT_R8G8_SINT:
+   case PIPE_FORMAT_R8G8B8A8_UINT:
+   case PIPE_FORMAT_R8G8B8A8_SINT:
+      return true;
+   default:
+      return false;
+   }
+}
 
 unsigned
 sgx544_rt_words(enum pipe_format format)
@@ -352,10 +470,8 @@ sgx544_rt_words(enum pipe_format format)
    case PIPE_FORMAT_R32G32B32A32_FLOAT:
       /* (the layout sgx_texture.c's sgx_tex_raw32 gives them) */
       return util_format_get_nr_components(format);
-   /* OpenGL ES 3.0's other renderable formats of more than 8 bits a channel, and
-    * EXT_packed_float's R11G11B10F: their rows are a 32-bit plane a channel as well (sgx_tex_raw32,
-    * the float and unorm ones F32 words, the integer ones 32-bit integers), converted to the
-    * format on the CPU when they are read back; four planes (R11G11B10F's fourth unused) */
+   /* OpenGL ES 3.0's 16-bit integers: their rows are a 32-bit plane a channel as well
+    * (sgx_tex_raw32, 32-bit integers), converted to the format on the CPU when they are read back */
    case PIPE_FORMAT_R16_UINT:
    case PIPE_FORMAT_R16_SINT:
       return 1;
@@ -364,12 +480,38 @@ sgx544_rt_words(enum pipe_format format)
       return 2;
    case PIPE_FORMAT_R16G16B16A16_UINT:
    case PIPE_FORMAT_R16G16B16A16_SINT:
+      return SGX544_RT_WORDS_FOUR;
+   /* texels of one or two words, as they are (sgx544_rt_packing), and R16F as an F32 word */
    case PIPE_FORMAT_R10G10B10A2_UNORM:
    case PIPE_FORMAT_R10G10B10A2_UINT:
    case PIPE_FORMAT_R11G11B10_FLOAT:
-      return SGX544_RT_WORDS_FOUR;
+   case PIPE_FORMAT_R16_FLOAT:
+   case PIPE_FORMAT_R16G16_FLOAT:
+      return 1;
+   case PIPE_FORMAT_R16G16B16A16_FLOAT:
+      return 2;
    default:
       return 0;
+   }
+}
+
+enum sgx544_rt_packing
+sgx544_rt_packing(enum pipe_format format)
+{
+   switch (format) {
+   case PIPE_FORMAT_R10G10B10A2_UNORM:
+      return SGX544_RT_PACKING_UNORM10_2;
+   case PIPE_FORMAT_R10G10B10A2_UINT:
+      return SGX544_RT_PACKING_UINT10_2;
+   case PIPE_FORMAT_R11G11B10_FLOAT:
+      return SGX544_RT_PACKING_F11F11F10;
+   case PIPE_FORMAT_R16G16_FLOAT:
+   case PIPE_FORMAT_R16G16B16A16_FLOAT:
+      return SGX544_RT_PACKING_F16F16;
+   case PIPE_FORMAT_R16_FLOAT:
+      return SGX544_RT_PACKING_F32;
+   default:
+      return SGX544_RT_PACKING_NONE;
    }
 }
 
@@ -379,6 +521,8 @@ sgx544_tex_is_es3(enum pipe_format format)
    switch (format) {
    case PIPE_FORMAT_R8_UNORM:
    case PIPE_FORMAT_R8G8_UNORM:
+   case PIPE_FORMAT_R8_SRGB:
+   case PIPE_FORMAT_R8G8_SRGB:
    case PIPE_FORMAT_R16_FLOAT:
    case PIPE_FORMAT_R16G16_FLOAT:
    case PIPE_FORMAT_R16G16B16X16_FLOAT:
@@ -391,6 +535,10 @@ sgx544_tex_is_es3(enum pipe_format format)
    case PIPE_FORMAT_R8_SNORM:
    case PIPE_FORMAT_R8G8_SNORM:
    case PIPE_FORMAT_R8G8B8A8_SNORM:
+   case PIPE_FORMAT_R16_UNORM:
+   case PIPE_FORMAT_R16G16_UNORM:
+   case PIPE_FORMAT_R16_SNORM:
+   case PIPE_FORMAT_R16G16_SNORM:
       return true;
    default:
       return sgx544_tex_int_texel(format) != SGX544_INT_TEXEL_NONE;
@@ -411,12 +559,21 @@ sgx544_tex_int_texel(enum pipe_format format)
       return SGX544_INT_TEXEL_S8;
    case PIPE_FORMAT_R16_UINT:
    case PIPE_FORMAT_R16G16_UINT:
+   case PIPE_FORMAT_R16G16B16A16_UINT:
       return SGX544_INT_TEXEL_U16;
    case PIPE_FORMAT_R16_SINT:
    case PIPE_FORMAT_R16G16_SINT:
+   case PIPE_FORMAT_R16G16B16A16_SINT:
       return SGX544_INT_TEXEL_S16;
    case PIPE_FORMAT_R10G10B10A2_UINT:
       return SGX544_INT_TEXEL_U10_2;
+   case PIPE_FORMAT_R32_UINT:
+   case PIPE_FORMAT_R32_SINT:
+   case PIPE_FORMAT_R32G32_UINT:
+   case PIPE_FORMAT_R32G32_SINT:
+   case PIPE_FORMAT_R32G32B32A32_UINT:
+   case PIPE_FORMAT_R32G32B32A32_SINT:
+      return SGX544_INT_TEXEL_W32;
    default:
       return SGX544_INT_TEXEL_NONE;
    }
@@ -540,19 +697,6 @@ sgx544_tex_chain_level_bytes(const struct sgx544_tex_fmt *f, unsigned w0, unsign
    return (size_t)pw * ph * f->unit_bytes;
 }
 
-bool
-sgx544_tex_level_own(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0, unsigned level)
-{
-   const unsigned uw = sgx544_tex_units_w(f, minify(w0, level));
-   const unsigned uh = sgx544_tex_units_h(f, minify(h0, level));
-   unsigned pw, ph;
-
-   /* (the twiddle's squares are the shorter padded side: alike, the real units sit where a
-    * texture of their own size has them) */
-   sgx544_tex_level_pad(f, w0, h0, level, &pw, &ph);
-   return (uw == 1 && uh == 1) || MIN2(pw, ph) == MIN2(sgx544_tex_pad(uw), sgx544_tex_pad(uh));
-}
-
 size_t
 sgx544_tex_level_offset(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0, unsigned level)
 {
@@ -567,16 +711,32 @@ size_t
 sgx544_tex_chain_bytes(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0,
                        unsigned last_level)
 {
-   return sgx544_tex_level_offset(f, w0, h0, last_level + 1);
+   return sgx544_tex_level_offset(f, w0, h0, last_level + 1 +
+                                                sgx544_tex_chain_end(w0, h0, last_level));
+}
+
+/* The sampler walks the padded size's chain down to its own 1 x 1 level. 117 x 97 is padded to
+ * 128 x 128, eight levels, and has seven in GL: the last of them, 1 x 1, is 2 x 2 in the chain, and
+ * a LOD that rounds past it reads the eighth. That level is a copy of GL's last. */
+bool
+sgx544_tex_chain_end(unsigned w0, unsigned h0, unsigned level)
+{
+   const unsigned side = MAX2(w0, h0);
+
+   return level && debug_get_option_sgx_npot_chain() && debug_get_option_sgx_npot_chain_end() &&
+          level == util_logbase2(side) && util_logbase2(sgx544_tex_pad(side)) > level;
 }
 
 size_t
 sgx544_tex_face_stride(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0,
                        unsigned last_level)
 {
-   size_t bytes = sgx544_tex_chain_bytes(f, w0, h0, last_level);
+   /* (a chain that stops short is spaced as the whole one: the sampler goes by the size alone, whatever
+    * T0's last level; dEQP-GLES3 texstorage2d.size.cube_57x57_2_levels) */
+   const unsigned last = last_level ? MAX2(last_level, util_logbase2(sgx544_tex_pad(MAX2(w0, h0)))) : 0;
+   size_t bytes = sgx544_tex_chain_bytes(f, w0, h0, last);
 
-   if (!last_level)
+   if (!last)
       return bytes;
    if (bytes < SGX544_CUBE_PACK_CHAIN_BYTES)
       return ALIGN_POT(bytes, SGX544_CUBE_PACKED_FACE_ALIGN);
@@ -591,12 +751,22 @@ sgx544_tex_layer_stride(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0
    return ALIGN_POT(sgx544_tex_chain_bytes(f, w0, h0, last_level), (size_t)SGX544_ARRAY_LAYER_ALIGN);
 }
 
-/* the bytes of a unit in the CPU copy: the sampled one's, but for the signed bytes */
+/* the CPU copy's bytes of a texel kept decoded (sgx544_tex_fmt.srgb_half) */
+static unsigned
+srgb_half_src_bytes(unsigned order)
+{
+   return order == SGX544_SRGB_HALF_R ? SRGB_HALF_R_SRC_BYTES
+          : order == SGX544_SRGB_HALF_RG ? SRGB_HALF_RG_SRC_BYTES
+                                         : SRGB_HALF_SRC_BYTES;
+}
+
+/* the bytes of a unit in the CPU copy: the sampled one's, but for the signed bytes, the sRGB half
+ * floats, the widened bytes, a planar texel's halves and a float depth (with its stencil) */
 unsigned
 sgx544_tex_src_unit_bytes(const struct sgx544_tex_fmt *f)
 {
    if (f->srgb_half)
-      return SRGB_HALF_SRC_BYTES;
+      return srgb_half_src_bytes(f->srgb_half);
    if (f->widen8)
       return f->widen8;
    if (f->halves)
@@ -619,6 +789,35 @@ put_snorm8(uint8_t *to, const uint8_t *from, unsigned n)
    memcpy(to, half, n * sizeof(half[0]));
 }
 
+#define SNORM16_MAX 32767.0f /* (and -32768 as -1) */
+
+/* n signed 16-bit values as half floats, n / 32767, and back */
+static void
+put_snorm16(uint8_t *to, const uint8_t *from, unsigned n)
+{
+   uint16_t half[2];
+   int16_t v[2];
+
+   assert(n <= ARRAY_SIZE(v));
+   memcpy(v, from, n * sizeof(v[0]));
+   for (unsigned c = 0; c < n; c++)
+      half[c] = _mesa_float_to_half(MAX2(v[c] / SNORM16_MAX, -1.0f));
+   memcpy(to, half, n * sizeof(half[0]));
+}
+
+static void
+get_snorm16(uint8_t *to, const uint8_t *from, unsigned n)
+{
+   uint16_t half[2];
+   int16_t v[2];
+
+   assert(n <= ARRAY_SIZE(v));
+   memcpy(half, from, n * sizeof(half[0]));
+   for (unsigned c = 0; c < n; c++)
+      v[c] = (int16_t)lroundf(CLAMP(_mesa_half_to_float(half[c]), -1.0f, 1.0f) * SNORM16_MAX);
+   memcpy(to, v, n * sizeof(v[0]));
+}
+
 /* four sRGB bytes (B first for SGX544_SRGB_HALF_BGRA) as four half floats in R, G, B, A order, the
  * color decoded; alpha 1 for an X format */
 static void
@@ -633,6 +832,16 @@ put_srgb_half(uint8_t *to, const uint8_t *from, unsigned order, bool force_alpha
          table[i] = _mesa_float_to_half(util_format_srgb_8unorm_to_linear_float(i));
       made = true;
    }
+   if (order == SGX544_SRGB_HALF_R || order == SGX544_SRGB_HALF_RG) {
+      const unsigned n = srgb_half_src_bytes(order);
+
+      /* (GL's 0 for the missing green and blue, and 1 for alpha) */
+      for (unsigned c = 0; c < SRGB_CHANNELS; c++)
+         half[c] = c < n ? table[from[c]] : _mesa_float_to_half(0.0f);
+      half[SRGB_CHANNELS] = _mesa_float_to_half(1.0f);
+      memcpy(to, half, sizeof(half));
+      return;
+   }
    for (unsigned c = 0; c < SRGB_CHANNELS; c++)
       half[c] = table[from[order == SGX544_SRGB_HALF_BGRA ? SRGB_CHANNELS - 1 - c : c]];
    half[SRGB_CHANNELS] = _mesa_float_to_half(force_alpha ? 1.0f : from[SRGB_CHANNELS] / 255.0f);
@@ -646,6 +855,11 @@ get_srgb_half(uint8_t *to, const uint8_t *from, unsigned order)
    uint16_t half[4];
 
    memcpy(half, from, sizeof(half));
+   if (order == SGX544_SRGB_HALF_R || order == SGX544_SRGB_HALF_RG) {
+      for (unsigned c = 0; c < srgb_half_src_bytes(order); c++)
+         to[c] = util_format_linear_float_to_srgb_8unorm(_mesa_half_to_float(half[c]));
+      return;
+   }
    for (unsigned c = 0; c < SRGB_CHANNELS; c++)
       to[order == SGX544_SRGB_HALF_BGRA ? SRGB_CHANNELS - 1 - c : c] =
          util_format_linear_float_to_srgb_8unorm(_mesa_half_to_float(half[c]));
@@ -673,6 +887,10 @@ put_unit(const struct sgx544_tex_fmt *f, uint8_t *to, const uint8_t *from)
    }
    if (f->snorm8) {
       put_snorm8(to, from, f->snorm8);
+      return;
+   }
+   if (f->snorm16) {
+      put_snorm16(to, from, f->snorm16);
       return;
    }
    if (f->srgb_half) {
@@ -713,6 +931,10 @@ get_unit(const struct sgx544_tex_fmt *f, uint8_t *to, const uint8_t *from)
 {
    if (f->srgb_half) {
       get_srgb_half(to, from, f->srgb_half);
+      return;
+   }
+   if (f->snorm16) {
+      get_snorm16(to, from, f->snorm16);
       return;
    }
    if (f->widen8) {
@@ -981,7 +1203,7 @@ encode_any(const struct sgx544_tex_fmt *f, const struct unit_box *bp, uint8_t *d
    }
    if (b.ux0 >= b.ux1 || b.uy0 >= b.uy1)
       return;
-   if (f->snorm8 || f->srgb_half || f->widen8 || f->halves || f->zf32) { /* (converted a texel at a time) */
+   if (f->snorm8 || f->snorm16 || f->srgb_half || f->widen8 || f->halves || f->zf32) { /* (converted a texel at a time) */
       encode_box_ref(f, &b, dst, src, src_stride);
       return;
    }
@@ -1013,13 +1235,13 @@ sgx544_tex_encode_box(const struct sgx544_tex_fmt *f, unsigned w, unsigned h, ui
    encode_any(f, &b, dst, src, src_stride);
 }
 
-/* a level's box as its chain pads it (sgx544_tex_level_pad) */
+/* a level's box: twiddled as a texture of the level's own size, whatever room its chain gives it
+ * (sgx544_tex_level_pad) */
 static void
 level_box(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0, unsigned level, unsigned x0,
           unsigned y0, unsigned x1, unsigned y1, struct unit_box *b)
 {
    unit_box(f, minify(w0, level), minify(h0, level), x0, y0, x1, y1, b);
-   sgx544_tex_level_pad(f, w0, h0, level, &b->pw, &b->ph);
 }
 
 void
@@ -1031,6 +1253,10 @@ sgx544_tex_encode_level(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0
 
    level_box(f, w0, h0, level, x0, y0, x1, y1, &b);
    encode_any(f, &b, dst, src, src_stride);
+   if (sgx544_tex_chain_end(w0, h0, level)) {
+      level_box(f, w0, h0, level + 1, x0, y0, x1, y1, &b);
+      encode_any(f, &b, dst + sgx544_tex_chain_level_bytes(f, w0, h0, level), src, src_stride);
+   }
 }
 
 /* ---- the sampled copy of a rendered depth buffer ----
@@ -1257,8 +1483,10 @@ sgx544_tex_words_raw(const struct sgx544_tex_fmt *f, unsigned w, unsigned h,
        !wrap_value(s->wrap_s, &wrap_s) || !wrap_value(s->wrap_t, &wrap_t))
       return false;
    t0 = FIELD_PREP(SGX544_T0_WRAP_S_MASK, wrap_s) | FIELD_PREP(SGX544_T0_WRAP_T_MASK, wrap_t) |
-        FIELD_PREP(SGX544_T0_B17_26_MASK,
-                   mips ? SGX544_T0_B17_26_VAL_MIPS : SGX544_T0_B17_26_VAL_NO_MIPS);
+        FIELD_PREP(SGX544_T0_LOD_BIAS_MASK, SGX544_T0_LOD_BIAS_VAL_NONE) |
+        FIELD_PREP(SGX544_T0_LAST_LEVEL_MASK, !mips     ? SGX544_T0_LAST_LEVEL_VAL_NO_MIPS
+                                              : s->last ? MIN2(s->last, SGX544_T0_LAST_LEVEL_VAL_MAX)
+                                                        : SGX544_T0_LAST_LEVEL_VAL_MAX);
    if (s->min_linear)
       t0 |= SGX544_T0_MIN_LINEAR_FLAG;
    if (s->mag_linear)
@@ -1277,7 +1505,7 @@ sgx544_tex_words_raw(const struct sgx544_tex_fmt *f, unsigned w, unsigned h,
    return true;
 }
 
-DEBUG_GET_ONCE_NUM_OPTION(sgx544_seamless, "SGX_SEAMLESS", SGX544_SEAMLESS_VAL_PROGRAM)
+DEBUG_GET_ONCE_NUM_OPTION(sgx544_seamless, "SGX_SEAMLESS", SGX544_SEAMLESS_VAL_TPU)
 
 unsigned
 sgx544_seamless_mode(void)
@@ -1298,15 +1526,52 @@ sgx544_seamless_tpu(const struct pipe_resource *prsc, unsigned first_level,
 }
 
 bool
+sgx544_tex_reads_mips(const struct pipe_sampler_view *view, const struct pipe_sampler_state *ss)
+{
+   return ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE && view->u.tex.last_level > view->u.tex.first_level;
+}
+
+bool
+sgx544_tex_max_lod_fits(const struct pipe_sampler_view *view, const struct pipe_sampler_state *ss)
+{
+   if (!sgx544_tex_reads_mips(view, ss) ||
+       ss->max_lod >= (float)(view->u.tex.last_level - view->u.tex.first_level))
+      return true;
+   return sgx544_tex_is_2d(view->target) &&
+          (ss->min_mip_filter == PIPE_TEX_MIPFILTER_NEAREST || ss->max_lod <= 0.0f ||
+           ss->max_lod == floorf(ss->max_lod));
+}
+
+/* the last level MAX_LOD leaves of a view of top + 1 levels, for a sampler whose clamp the words hold
+ * (the level of a NEAREST mip filter: ES 3.0 3.8.10, ceil(lod + 1/2) - 1) */
+static unsigned
+max_lod_level(const struct pipe_sampler_state *ss, unsigned top)
+{
+   if (ss->max_lod >= (float)top)
+      return top;
+   if (ss->max_lod <= 0.0f)
+      return 0;
+   return ss->min_mip_filter == PIPE_TEX_MIPFILTER_NEAREST ? (unsigned)ceilf(ss->max_lod + 0.5f) - 1
+                                                           : (unsigned)ss->max_lod;
+}
+
+bool
 sgx544_tex_words(const struct pipe_sampler_view *view, const struct pipe_sampler_state *ss,
                  uint32_t base, uint32_t t[SGX544_TEX_WORDS])
+{
+   return sgx544_tex_copy_words(view, ss, false, base, t);
+}
+
+bool
+sgx544_tex_copy_words(const struct pipe_sampler_view *view, const struct pipe_sampler_state *ss,
+                      bool half, uint32_t base, uint32_t t[SGX544_TEX_WORDS])
 {
    const struct pipe_resource *prsc = view->texture;
    struct sgx544_tex_fmt f;
    struct sgx544_tex_state s;
    unsigned first = view->u.tex.first_level;
 
-   if (!sgx544_tex_res_format(prsc, &f))
+   if (!sgx544_tex_copy_format(prsc, half, &f))
       return false;
    /* a texture at address 0 is page 0: the texture unit faults there (BIF requestor b1). The
     * unit is refused instead, as one with no texture word */
@@ -1323,6 +1588,20 @@ sgx544_tex_words(const struct pipe_sampler_view *view, const struct pipe_sampler
       .mipmapped = view->u.tex.last_level > first,
       .cube = prsc->target == PIPE_TEXTURE_CUBE,
    };
+   if (sgx544_tex_reads_mips(view, ss)) {
+      const unsigned w = minify(prsc->width0, first), h = minify(prsc->height0, first);
+      const unsigned top = view->u.tex.last_level - first;
+      const unsigned last = !s.cube && sgx544_tex_max_lod_fits(view, ss) ? max_lod_level(ss, top) : top;
+
+      if (last < util_logbase2(MAX2(w, h)))
+         s.last = last;
+      if (!last) {
+         /* level 0 alone, and magnified where MAX_LOD is 0 or less */
+         s.mipmapped = false;
+         if (ss->max_lod <= 0.0f)
+            s.min_linear = s.mag_linear;
+      }
+   }
    /* the TPU's own seamless filter: a REPEAT tap past a face's edge reads the face across it */
    if (sgx544_seamless_tpu(prsc, first, ss))
       s.wrap_s = s.wrap_t = PIPE_TEX_WRAP_REPEAT;
@@ -1365,7 +1644,7 @@ sgx544_tex_level_reads(const struct pipe_sampler_view *view, const struct pipe_s
    struct sgx544_tex_fmt f;
 
    *r = (struct sgx_level_reads){0};
-   if ((!sgx544_tex_is_2d(view->target) && view->target != PIPE_TEXTURE_2D_ARRAY) || levels < 2 ||
+   if ((!sgx544_tex_is_2d(view->target) && !sgx544_tex_is_array(view->target)) || levels < 2 ||
        levels > SGX_LEVEL_READS_MAX || ss->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
        (!min_linear && !mag_linear) || (!seam_axis(ss->wrap_s, w) && !seam_axis(ss->wrap_t, h)) ||
        sgx544_tex_is_z24(prsc->format) || !sgx544_tex_res_format(prsc, &f))
@@ -1378,11 +1657,9 @@ sgx544_tex_level_reads(const struct pipe_sampler_view *view, const struct pipe_s
       const size_t at = sgx544_tex_level_offset(&f, w, h, l);
       uint32_t t[SGX544_TEX_WORDS];
 
-      /* (one filter for both ways: the program knows which one the LOD asks for; a level the
-       * chain pads more than its own size has no words as a texture of its own) */
+      /* (one filter for both ways: the program knows which one the LOD asks for) */
       s.min_linear = s.mag_linear = min_linear;
-      if (at % SGX544_TEX_LEVEL_ALIGN ||
-          !sgx544_tex_level_own(&f, w, h, l) || !sgx544_tex_words_raw(&f, minify(w, l), minify(h, l), &s, 0, t))
+      if (at % SGX544_TEX_LEVEL_ALIGN || !sgx544_tex_words_raw(&f, minify(w, l), minify(h, l), &s, 0, t))
          return false;
       r->t0_min = t[0];
       r->t1[l] = t[1];
@@ -1418,7 +1695,7 @@ sgx544_tex_npot_wrap(const struct pipe_sampler_view *view, const struct pipe_sam
    *w = (struct sgx_npot_wrap){0};
    /* (a 2D array's layers alike: the program's reads keep the layer, sgx_lower_npot_wrap) */
    const bool flat = (view->target == PIPE_TEXTURE_2D && prsc->target == PIPE_TEXTURE_2D) ||
-                     (view->target == PIPE_TEXTURE_2D_ARRAY && prsc->target == PIPE_TEXTURE_2D_ARRAY);
+                     (sgx544_tex_is_array(view->target) && prsc->target == view->target);
 
    if (!form || !flat ||
        view->u.tex.last_level < first || !sgx544_tex_format(prsc->format, &f) ||
@@ -1448,12 +1725,6 @@ sgx544_tex_npot_wrap(const struct pipe_sampler_view *view, const struct pipe_sam
    w->min_linear = ss->min_img_filter == PIPE_TEX_FILTER_LINEAR;
    w->mag_half = w->mip != SGX_NPOT_WRAP_MIP_NONE && w->mag_linear && !w->min_linear &&
                  magnifies_to_half(ss);
-   /* a LINEAR minification beside a NEAREST magnification on a mipmap, along one axis: the program
-    * reads the first level at a LOD of 0, where the sampler's filter along the other axis is the
-    * NEAREST one, not the LINEAR one GL asks for from a LOD above 0; its filter left to the sampler */
-   if (w->mip != SGX_NPOT_WRAP_MIP_NONE && w->min_linear && !w->mag_linear &&
-       w->axes != (SGX_NPOT_WRAP_S_FLAG | SGX_NPOT_WRAP_T_FLAG))
-      w->axes = w->mirror = 0;
    /* the sampler's LOD of an NPOT mipmap (sgx_compiler.h SGX_NPOT_LOD_*): BAND's and FLAT's read takes
     * the program's */
    w->lod_fix = form != SGX_NPOT_WRAP_FORM_FULL && w->mip != SGX_NPOT_WRAP_MIP_NONE && npot &&
@@ -1470,35 +1741,47 @@ sgx544_tex_npot_wrap(const struct pipe_sampler_view *view, const struct pipe_sam
    return true;
 }
 
-bool
-sgx544_tex_slice_grid(unsigned w, unsigned h, unsigned d, unsigned levels, struct sgx_slices *s)
+/* the best grid on so many pages into *s, if it is better than *best texels (0: none yet) */
+static void
+slice_grid_pages(struct sgx_slices *s, unsigned pages, size_t *best, unsigned *best_side)
 {
-   const unsigned tile_w = w + 2 * SGX_SLICE_GUTTER;
-   size_t best = 0;
-   unsigned best_side = 0;
+   const unsigned tile_w = s->size[0] + 2 * SGX_SLICE_GUTTER, d = s->size[2];
 
-   *s = (struct sgx_slices){.size = {w, h, d}, .levels = levels};
-   if (!w || !h || !d || levels > SGX_SLICE_LEVELS_MAX)
-      return false;
    for (unsigned cols = 1; cols <= d && cols * tile_w <= SGX544_T1_SIZE_MAX; cols++) {
       struct sgx_slices at = *s;
 
       at.cols = cols;
       at.rows = DIV_ROUND_UP(d, cols);
+      at.pages = pages;
       const unsigned tiles_h = sgx544_tex_slices_h(&at);
-      const size_t texels = (size_t)sgx544_tex_pad(cols * tile_w) * sgx544_tex_pad(tiles_h);
+      const size_t texels = (size_t)sgx544_tex_pad(cols * tile_w) * sgx544_tex_pad(tiles_h) * pages;
 
       /* of grids of the same size, the squarest: the sampler keeps 15 bits of a coordinate's
        * mantissa, so a read's error grows with its distance from the atlas's origin (a tablet run,
        * 2026-12-24: 3/64 of a texel at y 3836) */
       const unsigned side = MAX2(cols * tile_w, tiles_h);
 
-      if (tiles_h > SGX544_T1_SIZE_MAX || (best && (texels > best || (texels == best && side >= best_side))))
+      if (tiles_h > SGX544_T1_SIZE_MAX ||
+          (*best && (texels > *best || (texels == *best && side >= *best_side))))
          continue;
-      best = texels;
-      best_side = side;
+      *best = texels;
+      *best_side = side;
       *s = at;
    }
+}
+
+bool
+sgx544_tex_slice_grid(unsigned w, unsigned h, unsigned d, unsigned levels, struct sgx_slices *s)
+{
+   size_t best = 0;
+   unsigned best_side = 0;
+
+   *s = (struct sgx_slices){.size = {w, h, d}, .levels = levels};
+   if (!w || !h || !d || levels > SGX_SLICE_LEVELS_MAX)
+      return false;
+   /* (a read is one of each page, so as few as have the room) */
+   for (unsigned pages = 1; !best && pages <= SGX_SLICE_PAGES_MAX; pages++)
+      slice_grid_pages(s, pages, &best, &best_side);
    return best != 0;
 }
 
@@ -1515,9 +1798,17 @@ sgx544_tex_slices_h(const struct sgx_slices *s)
 }
 
 size_t
+sgx544_tex_slices_page_bytes(const struct sgx544_tex_fmt *f, const struct sgx_slices *s)
+{
+   const size_t bytes = sgx544_tex_level_bytes(f, sgx544_tex_slices_w(s), sgx544_tex_slices_h(s));
+
+   return s->pages > 1 ? ALIGN_POT(bytes, (size_t)SGX544_ARRAY_LAYER_ALIGN) : bytes;
+}
+
+size_t
 sgx544_tex_slices_bytes(const struct sgx544_tex_fmt *f, const struct sgx_slices *s)
 {
-   return sgx544_tex_level_bytes(f, sgx544_tex_slices_w(s), sgx544_tex_slices_h(s));
+   return MAX2(s->pages, 1) * sgx544_tex_slices_page_bytes(f, s);
 }
 
 /* the places of texel i of n along a tile's side: its own and, at an edge, the opposite gutter's */
@@ -1543,10 +1834,12 @@ sgx544_tex_encode_slice(const struct sgx544_tex_fmt *f, const struct sgx_slices 
    const unsigned pw = sgx544_tex_pad(sgx544_tex_slices_w(s));
    const unsigned ph = sgx544_tex_pad(sgx544_tex_slices_h(s));
    const unsigned tx = z % s->cols * (w + 2 * SGX_SLICE_GUTTER);
-   const unsigned ty = sgx_slices_level_y(s, level) + z / s->cols * (h + 2 * SGX_SLICE_GUTTER);
+   const unsigned row = z / s->cols, rows = sgx_slices_level_rows(s, level);
+   const unsigned ty = sgx_slices_level_y(s, level) + row % rows * (h + 2 * SGX_SLICE_GUTTER);
 
    if (level >= MAX2(s->levels, 1) || z >= u_minify(s->size[2], level))
       return;
+   dst += row / rows * sgx544_tex_slices_page_bytes(f, s);
    for (unsigned y = y0; y < MIN2(y1, h); y++) {
       unsigned ys[3], ny = slice_places(y, h, ys);
 
@@ -1596,6 +1889,7 @@ sgx544_tex_slice_state(const struct pipe_sampler_state *ss, unsigned first, unsi
                                       : SGX_SLICE_SNAP_MAG;
    s->first = first;
    s->sampled = 1;
+   s->fetched = last - first + 1;
    if (ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE && last > first) {
       s->sampled = last - first + 1;
       s->mip = ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR ? SGX_SLICE_MIP_LINEAR
@@ -1639,7 +1933,8 @@ sgx544_tex_view_swizzle(enum pipe_format format, const uint8_t swz[4], uint16_t 
             continue;
          if (sw[c] >= n || (sw[c] == PIPE_SWIZZLE_W && !util_format_has_alpha(format)))
             sw[c] = sw[c] == PIPE_SWIZZLE_W ? PIPE_SWIZZLE_1 : PIPE_SWIZZLE_0;
-         else if ((format == PIPE_FORMAT_R8G8_UNORM || format == PIPE_FORMAT_R8G8_UINT ||
+         else if ((format == PIPE_FORMAT_R8G8_UNORM || format == PIPE_FORMAT_R8G8_SRGB ||
+                   format == PIPE_FORMAT_R8G8_UINT ||
                    format == PIPE_FORMAT_R8G8_SINT) && sw[c] == PIPE_SWIZZLE_Y)
             sw[c] = PIPE_SWIZZLE_W;
       }

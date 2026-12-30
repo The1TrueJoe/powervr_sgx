@@ -179,11 +179,11 @@ stats_report(struct sgx_context *ctx, bool last)
    fprintf(
       stderr,
       "sgx stats: renders by cause: end of frame %u, other flush %u, target switch %u "
-      "(%u of clears only), readback %u, deferred %u; depth/stencil unbound in a frame %u; clears held %u: %u started a render, %u cleared again, %u a render of their own, %u written over by an upload; rendered depth textures sampled in place %u, copied on the GPU %u, on the CPU %u; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
+      "(%u of clears only), readback %u, deferred %u; depth/stencil unbound in a frame %u; clears held %u: %u started a render, %u cleared again, %u a render of their own (%u more stored by those), %u written over by an upload; rendered depth textures sampled in place %u, copied on the GPU %u, on the CPU %u; zero-copy draws %u (%llu KB copied from mapped buffers); vertex cache %u hits, %u misses, %u not cacheable, %u KB; fence waits %.0f ms; render latency (kick to done, renders a wait saw end) %.1f ms over %u, into scanout %.1f ms over %u\n",
       ctx->stats.fl_eof, ctx->stats.fl_other, ctx->stats.fl_switch,
       ctx->stats.fl_switch_clear, ctx->stats.fl_read, ctx->stats.fl_deferred,
       ctx->stats.zs_kept, ctx->stats.lz_held, ctx->stats.lz_folded,
-      ctx->stats.lz_replaced, ctx->stats.lz_alone, ctx->stats.lz_dropped,
+      ctx->stats.lz_replaced, ctx->stats.lz_alone, ctx->stats.lz_together, ctx->stats.lz_dropped,
       ctx->stats.zls_direct,
       ctx->stats.zls_gpu, ctx->stats.zls_copied,
       ctx->stats.zc_draws,
@@ -209,6 +209,10 @@ stats_report(struct sgx_context *ctx, bool last)
       ctx->stats.up_n, ctx->stats.up_direct, ctx->stats.up_ns * ms,
       (unsigned long long)(ctx->stats.up_bytes >> 10),
       ctx->stats.rtmap_ns * ms);
+   if (ctx->stats.gpu_shadows)
+      fprintf(stderr, "sgx stats: sampled copies of rendered mipmaps made on the GPU: %u (%llu px, %.1f ms CPU)\n",
+              ctx->stats.gpu_shadows, (unsigned long long)ctx->stats.gpu_shadow_px,
+              ctx->stats.gpu_shadow_ns * ms);
    fprintf(
       stderr,
       "sgx stats: GPU draws were given %llu indices into %llu vertices (%.0f / %.0f a frame); TA state blocks %u sent, %u skipped; "
@@ -267,6 +271,8 @@ stats_report(struct sgx_context *ctx, bool last)
            ctx->stats.spec_rebases, ctx->stats.spec_unfolded, ctx->stats.spec_give_ups,
            ctx->stats.spec_failed_kept, ctx->stats.spec_variants, ctx->stats.base_patches,
            ctx->stats.base_patch_ns * ms);
+   fprintf(stderr, "sgx stats: USSE2 programs specialized from the last draw's state (nothing it read changed): %u\n",
+           ctx->stats.spec_memo_hits);
    if (ctx->stats.zcopies)
       fprintf(stderr,
               "sgx stats: rendered depth textures copied to be sampled: %u (%u straight), %llu Kpixels, %.1f ms each\n",
@@ -281,6 +287,9 @@ stats_report(struct sgx_context *ctx, bool last)
       fprintf(stderr, "sgx stats: uniform arrays copied to memory: %u (%llu KiB), %u waits for room\n",
               ctx->stats.umem_copies, (unsigned long long)(ctx->stats.umem_bytes >> 10),
               ctx->stats.umem_waits);
+   if (ctx->stats.vary_mem_waits)
+      fprintf(stderr, "sgx stats: waits for a segment of varyings in memory: %u\n",
+              ctx->stats.vary_mem_waits);
    fprintf(stderr,
            "sgx stats: USSE programs copied to the code heaps: %u pixel (%llu KiB), %u vertex "
            "(%llu KiB); %.1f / %.1f a frame\n",
@@ -395,7 +404,9 @@ sgx_context_destroy(struct pipe_context *pctx)
    sgx_finish(ctx);
    if (ctx->capture_fs544)
       pctx->delete_fs_state(pctx, ctx->capture_fs544);
+   sgx_vs_probe_fini(ctx);
    sgx_umem_fini(ctx);
+   sgx544_vary_mem_fini(ctx);
    /* the last window's, however short (a test that runs under 2 s) */
    if (ctx->stats.on)
       stats_report(ctx, true);
@@ -403,6 +414,10 @@ sgx_context_destroy(struct pipe_context *pctx)
    for (unsigned i = 0; i < ARRAY_SIZE(ctx->zls_fs); i++)
       if (ctx->zls_fs[i].fs)
          ctx->base.delete_fs_state(&ctx->base, ctx->zls_fs[i].fs);
+   for (unsigned i = 0; i < ARRAY_SIZE(ctx->blit_fs544); i++)
+      if (ctx->blit_fs544[i].fs)
+         ctx->base.delete_fs_state(&ctx->base, ctx->blit_fs544[i].fs);
+   sgx_gpu_shadow_fini(ctx);
    if (ctx->blitter)
       util_blitter_destroy(ctx->blitter);
    util_unreference_framebuffer_state(&ctx->framebuffer);
@@ -430,6 +445,7 @@ sgx_context_destroy(struct pipe_context *pctx)
       u_upload_destroy(pctx->stream_uploader);
 
    pipe_resource_reference(&ctx->dummy_cb, NULL);
+   pipe_resource_reference(&ctx->tbo_zero544, NULL);
    pipe_resource_reference(&ctx->vol_target, NULL);
    simple_mtx_lock(&screen->lock);
    if (sgxws_bo_valid(&ctx->query_bo))
@@ -607,6 +623,7 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    }
 
    ctx->base.screen = pscreen;
+   sgx_vs_probe_init(ctx);
    ctx->base.priv = priv;
    ctx->base.destroy = sgx_context_destroy;
    ctx->base.flush = sgx_flush;

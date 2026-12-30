@@ -246,7 +246,18 @@ struct pvrsgx_transfer_job {
 	u32 samples;
 	/* An SGX544 render's page of the context's occlusion-query results. */
 	u32 vis_page;
+	/*
+	 * An SGX544 render's polygon-offset unit, 2^(depth_bias_log2 + 23) float32 steps at
+	 * the depth (DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS: 0x0424's signed low byte), when
+	 * depth_bias_set; else the module's default.
+	 */
+	bool depth_bias_set;
+	s32 depth_bias_log2;
 };
+
+/* DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS's unit_log2: what 0x0424's signed byte holds */
+#define PVRSGX_SGX544_DEPTH_BIAS_LOG2_MIN	(-128)
+#define PVRSGX_SGX544_DEPTH_BIAS_LOG2_MAX	127
 
 int pvrsgx_transfer_ctx_init(struct pvrsgx_device *sdev, struct pvrsgx_context *ctx);
 void pvrsgx_transfer_ctx_fini(struct pvrsgx_device *sdev, struct pvrsgx_context *ctx);

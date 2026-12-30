@@ -155,10 +155,12 @@ dot3/dot4 and fpma
 (0x10-0x12, 0x18, 0x19), ima16, imae and
 ima32 (0x14, 0x15, 0x1a), the texture read smp (0x1c), ld and st
 (0x1d, 0x1e), and the special class's
-nop, br, ba, lapc, wdf, emit, smlsi and limm (0x1f), and the two single
-words `00000000 fa440700` and `00000000 f8200000`; and of the float classes, fma (0x00), the two-source
+nop, br, ba, lapc, wdf, emit, smlsi and limm (0x1f), and the single word
+`00000000 fa440700`; and of the float classes, fma (0x00), the two-source
 ops (0x01), the dot products (0x03), the scalar functions (0x06) and the
-moves and color pack (0x08). It goes through the same
+moves and color pack (0x08), as
+[sgx2-float-classes.md](../../../../docs/porting/sgx2-float-classes.md)
+plans them. It goes through the same
 generators as `sgx.xml` (`sgx_isa_enums.py` with `--prefix sgx2_isa`) and
 shares no bitsets with it. Its glue is `sgx2_isa.h` (`struct
 sgx2_isa_instr`, `sgx2_isa_encode()`, `sgx2_disasm_one()`,
@@ -180,22 +182,26 @@ The text notation is the one above. Where USSE2 differs from the SGX545:
   program, and `end_guess` in the classes where it is still the candidate
   (limm, the bitwise and integer classes); nop takes `end_guess` too, as a
   second spelling;
-- `emit.<t0..t3> src0, src1, src2 [nosched end n f10 f12 f13 f3_20 imm]`
+- `emit.<t0..t3> src0, src1, src2 [nosched end n f10 f12 f13 f3_20 sa imm]`
   sends the task's result on, ending it where `end` is set. The target is
-  h14-15, `end` h18 and `f3_20` l21 (sgx544-a31.md, the SGX544MP2 fact
-  sheet, which comes with the kernel's pull request), so the fields follow the SGX545's emit; all three source slots
+  h14-15, `end` h18 and `f3_20` l21 (sgx544-a31.md, "Hand-off: the PBE
+  phase"), so the fields follow the SGX545's emit; all three source slots
   exist whatever the target, and `imm` is the 14-bit immediate l22-27, h3-8
-  and h22-23. A task's ending word names its target and flags: the vertex
+  and h22-23 less h7, which is `sa`. A task's ending word names its target and flags: the vertex
   task ends `emit.t1 r0, #0, #0 [end f12 f3_20]` (`a0200000 fb275000`), the
   state task `emit.t1 o0, #0, #0 [end f3_20]` (`a0200000 fb2f4000`), and
-  `f12` marks a vertex emit (sgx544-a31.md). An event task
-  starts a worker with `emit.t2 r0, r1, r2 [f12 f13 imm=2115]`
-  (`00c00082 fb20b108`, usse2-isa.md "Settled on the hardware");
-  `fb20b188` is the same word with immediate bit 10 set, where h7 made no
-  difference seen;
+  `f12` marks a vertex emit (sgx544-a31.md, "TA bring-up"). An event task
+  starts a worker with `emit.t2 r0, r2, r4 [f12 f13 imm=2115]`
+  (`00c00082 fb20b108`, usse2-isa.md "Settled on the hardware"). emit.t2's
+  bank r fields count register pairs (usse2-isa.md "Round 3"): the control
+  word, the program's address >> 4 and a third word the program reads as in0
+  (b0-23) and in2 (b24-31), so the text names even temporaries and the
+  assembler refuses odd ones. `sa` (h7, `fb20b188`) sends the emitted
+  program's DOUTD words to the core's secondaries (sgx544-a31.md "Round 3");
+  `imm` with its old bit 10 still assembles as `sa`;
 - `ldr rD, #idx` and `str #idx, rS` are the core register accesses with an
-  immediate word index (0-16383); `ldr`'s destination field counts register
-  pairs, so the assembler refuses an odd `rD`;
+  immediate word index (0-16383); `ldr`'s destination is one temporary
+  (l21-27, sgx544-a31.md "ldr with a register index");
 - `move[.x|.y|.z|.w] [slot=n ...]` (class 0x07) is the vector move: the
   destination output slot (l19-21; gl_Position 0, the varying writes that
   follow 1-4) and the source component select (l6 and h3), printed as the
@@ -238,15 +244,11 @@ The text notation is the one above. Where USSE2 differs from the SGX545:
 - `fa440700` is the word `00000000 fa440700`, spelled as its high word
   because what it does is unknown (an event task needs it between `emit`
   and `nop [end]` for the emitted task to start); it has no fields;
-- `f8200000` is the word `00000000 f8200000`, op 0 of the other group and
-  the SGX545's `idf`, spelled as its high word because what it does here is
-  unknown (it executes; the SGX544 microkernel runs it after its stores); it
-  has no fields;
 - `fma dst, srca, srcb, addend` (class 0x00) is dst = srca * srcb + addend
   over a **register pair**: lane 0 from each operand's first register, lane 1
   from its second (see "Register pairs" below);
 - `fmul fadd fsub ffrc fdsx fdsy fmin fmax dst, a, b` (class 0x01, the sub-op
-  l12-14; `fop7` is sub-op 7, never seen) and `frcp frsq flog2 fexp2 dst,
+  l12-14; `fdp2` is sub-op 7, a.x *b.x + a.y* b.y, which no compiler emits) and `frcp frsq flog2 fexp2 dst,
   src` (class 0x06, the op h9-10), over register pairs too;
 - `fdp3 fdp4 dst, A.sel, i<n>.order` (class 0x03) is the dot product of A,
   a register operand, with i0 or i1; `c03` is the class's other width
@@ -346,7 +348,7 @@ sub-op in srca's place:
 |---|---|---|---|
 | a | l0-5, bank l28-29 | reads per lane: no suffix | hardware |
 | b | l6-11, bank l30-31 | | hardware |
-| sub-op | l12-14 | 0 `fmul`, 1 `fadd`/`fsub`, 2 `ffrc`, 3 `fdsx`, 4 `fdsy`, 5 `fmin`, 6 `fmax`, 7 `fop7` | hardware for mul, add, min, max, and frc on one word; probable for the derivatives |
+| sub-op | l12-14 | 0 `fmul`, 1 `fadd`/`fsub`, 2 `ffrc`, 3 `fdsx`, 4 `fdsy`, 5 `fmin`, 6 `fmax`, 7 `fdp2` | hardware for mul, add, min, max, fdp2, and frc on one word; probable for the derivatives |
 | b's lane 1 | l18 | set: `b` (a vector); clear: `b.x` (lane 1 reads lane 0) | hardware |
 | destination | l22-27, bank h0-1 | no suffix (no write mask is known) | hardware |
 | negate b | h5 | `-b`; with the add sub-op it is `fsub` | hardware |
@@ -413,9 +415,8 @@ h23 (usual 1) and h24-26.
 
 Tests: `tests/sgx2_isa_test.c` and `tests/sgx2_tools_test.py` over
 `tests/sgx2/usse2.txt` (kept apart from the SGX545 lists): every word
-usse2-isa.md quotes for these classes (but an earlier encoder's smp word
-the page notes, and two that are not instructions), with the page's own
-text where it gives one, and the other fields of each form. A word the page ran on the
+usse2-isa.md quotes for these classes, with the page's own text where it
+gives one, and the other fields of each form. A word the page ran on the
 GPU carries `; hw:` and the result; a word built from the page's field
 descriptions rather than quoted carries `; constructed:`. A quoted word of
 a class with forms must not decode as `unknown`. `tools/isa/blind2.py` runs the

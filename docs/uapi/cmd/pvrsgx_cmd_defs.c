@@ -81,6 +81,9 @@ static_assert(offsetof(struct drm_powervr_sgx_ext_sgx544_render, region_headers_
 static_assert(sizeof(struct drm_powervr_sgx_ext_sgx544_zls) == 24);
 static_assert(sizeof(struct drm_powervr_sgx_ext_sgx544_zls) % 8 == 0);
 static_assert(offsetof(struct drm_powervr_sgx_ext_sgx544_zls, flags) == 16);
+static_assert(sizeof(struct drm_powervr_sgx_ext_sgx544_depth_bias) == 24);
+static_assert(sizeof(struct drm_powervr_sgx_ext_sgx544_depth_bias) % 8 == 0);
+static_assert(offsetof(struct drm_powervr_sgx_ext_sgx544_depth_bias, unit_log2) == 16);
 
 const u8 pvrsgx_cmd_ext_owner[64] = {
 	[DRM_POWERVR_SGX_EXT_SGX545_RENDER] = 1 + PVRSGX_CMD_RENDER,
@@ -92,6 +95,7 @@ const u8 pvrsgx_cmd_ext_owner[64] = {
 	[DRM_POWERVR_SGX_EXT_SGX544_TA] = 1 + PVRSGX_CMD_TRANSFER,
 	[DRM_POWERVR_SGX_EXT_SGX544_RENDER] = 1 + PVRSGX_CMD_RENDER,
 	[DRM_POWERVR_SGX_EXT_SGX544_ZLS] = 1 + PVRSGX_CMD_RENDER,
+	[DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS] = 1 + PVRSGX_CMD_RENDER,
 };
 
 static const struct pvrsgx_cmd_field sgx545_render_fields[] = {
@@ -1630,6 +1634,20 @@ static const struct pvrsgx_cmd_field sgx544_sgx544_zls_fields[] = {
 	},
 };
 
+static const struct pvrsgx_cmd_field sgx544_sgx544_depth_bias_fields[] = {
+	{
+		.name = "unit_log2",
+		.offset = offsetof(struct pvrsgx_cmd_render_all, sgx544_depth_bias.unit_log2),
+		.size = 4,
+	},
+	{
+		.name = "_padding_14",
+		.offset = offsetof(struct pvrsgx_cmd_render_all, sgx544_depth_bias._padding_14),
+		.size = 4,
+		.check = PVRSGX_CMD_CHECK_ZERO,
+	},
+};
+
 static const struct pvrsgx_cmd_ext_def sgx544_render_exts[] = {
 	{
 		.id = DRM_POWERVR_SGX_EXT_VIS_RESULTS,
@@ -1651,6 +1669,13 @@ static const struct pvrsgx_cmd_ext_def sgx544_render_exts[] = {
 		.offset = offsetof(struct pvrsgx_cmd_render_all, sgx544_zls),
 		.fields = sgx544_sgx544_zls_fields,
 		.nr_fields = ARRAY_SIZE(sgx544_sgx544_zls_fields),
+	},
+	{
+		.id = DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS,
+		.size = sizeof(struct drm_powervr_sgx_ext_sgx544_depth_bias),
+		.offset = offsetof(struct pvrsgx_cmd_render_all, sgx544_depth_bias),
+		.fields = sgx544_sgx544_depth_bias_fields,
+		.nr_fields = ARRAY_SIZE(sgx544_sgx544_depth_bias_fields),
 	},
 };
 

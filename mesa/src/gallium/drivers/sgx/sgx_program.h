@@ -33,7 +33,7 @@ bool sgx_program_compile_nir(struct sgx_context *ctx, struct sgx_pipe_shader *so
 /* The same for a USSE2 draw's specialization (sgx_usse2_specialize):
  * fs_vary is the fragment shader's varying layout for a vertex program, and
  * ctx->usse2_spec holds the draw's constant values and texture words.  No
- * upload: a compile on the host, as the tablet makes it, for a reproduction. */
+ * upload.  For the compile-reproduction harness (sgx_pcrepro). */
 bool sgx_program_compile_nir_draw(struct sgx_context *ctx,
                                   struct sgx_pipe_shader *so,
                                   struct nir_shader *orig,
@@ -71,13 +71,24 @@ struct sgx_pipe_shader *sgx_vs_for(struct sgx_context *ctx,
                                     bool clip_halfz, bool poly_off,
                                    unsigned line_clamp);
 
+/* SGX_VS_PROBE=1 or 2: the vertex programs' memory probe, its buffer made and, at the context's end,
+ * checked and printed */
+void sgx_vs_probe_init(struct sgx_context *ctx);
+void sgx_vs_probe_fini(struct sgx_context *ctx);
+
 /* whether a USSE2 pixel program may discard (SGX_DISCARD) */
 bool sgx_usse2_discard_on(void);
+/* a test that sets SGX_DISCARD in its own process: the switches the draws read once are read
+ * again, and the programs' specialization memos (usse2_specialize) are dropped */
+void sgx_usse2_env_reset(void);
+/* up by one at each sgx_usse2_env_reset */
+extern uint32_t sgx_usse2_env_gen;
 
 /* whether the draw with pixel program so reads unit's texture, a rendered depth one, where it was rendered:
  * ctx->inplace[unit] and its address (sgx_resource_depth_inplace). Its render is submitted */
 bool sgx_depth_unit_inplace(struct sgx_context *ctx, struct sgx_pipe_shader *so, unsigned unit);
 
+/* the texture units a shader, of either stage, samples (all, when it isn't known) */
 /* a geometry shader's draw (docs/GL3.md "Geometry shaders on the GPU"):
  * the pass, a vertex shader drawn once per input primitive that runs vs and
  * gs and stores gs's primitives into slots, and the copy, the vertex shader
@@ -103,7 +114,7 @@ const struct sgx_gs_variant *sgx_gs_for(struct sgx_context *ctx,
                                         struct sgx_pipe_shader *gs,
                                         bool flatshade_first, const char **why);
 
-/* the texture units a shader, of either stage, samples (all, when it isn't known) */
+/* the texture units a fragment shader samples (all, when it isn't known) */
 uint32_t sgx_fs_textures_used(const struct sgx_pipe_shader *fs);
 /* the units a shader only queries (textureSize): no TPU read */
 uint32_t sgx_shader_query_units(const struct sgx_pipe_shader *so);
@@ -134,6 +145,12 @@ struct sgx_pipe_shader *sgx_usse2_specialize_fs(struct sgx_context *ctx,
  * channel as one word, or channel (kind - SGX_RT_PACK_PLANE0) as its plane's word */
 #define SGX_RT_PACK_WORD   2u
 #define SGX_RT_PACK_PLANE0 3u
+/* or, of an 8-bit integer target (sgx544_rt_bytes), all four channels as the word's R, G, B, A bytes */
+#define SGX_RT_PACK_BYTES  (SGX_RT_PACK_PLANE0 + 4u)
+/* or of a target of packed texels (sgx544_rt_packing): this + the packing, and for a texel of two
+ * words SGX_RT_PACK_HIGH_FLAG in the second's pass */
+#define SGX_RT_PACK_TEXEL0    (SGX_RT_PACK_BYTES + 1u)
+#define SGX_RT_PACK_HIGH_FLAG 0x40u
 
 /* MRT: the shader that draws color buffer t of so (so itself for buffer 0, or one for a buffer);
  * NULL when none could be made */
@@ -146,6 +163,8 @@ void sgx_usse2_hoist_values(struct sgx_context *ctx, struct sgx_pipe_shader *so)
 /* the SGX544 pixel program's kind of target for the draw's color buffer and plane
  * (sgx_usse2_spec.rt_pack) */
 unsigned sgx544_rt_pack(const struct sgx_context *ctx);
+/* the packing of such a kind, SGX544_RT_PACKING_NONE of another */
+enum sgx544_rt_packing sgx544_rt_pack_packing(unsigned kind);
 /* The SGX544 pixel program's blend epilogue for the bound blend state:
  * false when blending is off or ONE/ZERO with ADD (opaque pass, no
  * epilogue); true with *b filled when the epilogue is needed. An

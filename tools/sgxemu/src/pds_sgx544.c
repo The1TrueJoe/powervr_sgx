@@ -68,6 +68,8 @@
 #define PDS_SEL_VAL_SRC1_HI		1
 #define PDS_SEL_VAL_SRC2_LO		2
 #define PDS_SEL_VAL_SRC2_HI		3
+/* a DOUTT word's index ^ this: the other pair (src1's two words against src2's) */
+#define PDS_DOUTT_HALVES_SWAP		2u
 /* a DOUTI's MOVS (sgx544_words.h SGX544_PDS_DOUTI_MOVS_*): its word's row and place, the next's */
 #define PDS_DOUTI_DEST_MASK		GENMASK(3, 0)
 #define PDS_DOUTI_REGS_MASK		GENMASK(5, 4)
@@ -173,9 +175,15 @@ static uint32_t s1_half(const struct pds544 *s, unsigned int f)
 	return (f & PDS_S1_HALF_FLAG) ? v >> PDS_HALF_BITS : v & PDS_HALF_MASK;
 }
 
+/* the base the task's absolute targets (ba, phas.i) count from (docs/ISA.md, hwt_window) */
+uint32_t sgxemu_pds544_doutu_base(struct sgxemu *e, unsigned int core, uint32_t w0)
+{
+	return sgxemu_code_base(e, core, FIELD_GET(DOUTU_W0_BASE_MASK, w0));
+}
+
 uint32_t sgxemu_pds544_doutu_pc(struct sgxemu *e, unsigned int core, uint32_t w0, bool vertex)
 {
-	return sgxemu_code_base(e, core, FIELD_GET(DOUTU_W0_BASE_MASK, w0)) +
+	return sgxemu_pds544_doutu_base(e, core, w0) +
 	       USSE_INSN_BYTES * (vertex ? FIELD_GET(DOUTU_W0_VTX_OFFSET_MASK, w0) :
 					   FIELD_GET(DOUTU_W0_OFFSET_MASK, w0));
 }
@@ -285,14 +293,20 @@ static int movs(struct sgxemu *e, unsigned int core, struct pds544 *s, uint32_t 
 		/*
 		 * model: a DOUTT takes src1's pair then src2's (sgx544_words.h: the driver's
 		 * DOUTTs, whose selects are all 0, hand over data words 4-7 from rows 1 and 1,
-		 * and 8-11 from rows 2 and 2, and the hardware read them as T0-T3)
+		 * and 8-11 from rows 2 and 2, and the hardware read them as T0-T3). With
+		 * out0's select set (b11) the pairs swap: src2's pair is T0-T1 and src1's T2-T3.
+		 * The second sample of the PDS's two-sample form (pds_two_samples, A31
+		 * 2026-12-28) is 0x070c2834 with its texture's
+		 * T0-T3 in data words 10-13: rows 3 (DS0, words 12-13) and 2 (DS1, words 10-11),
+		 * sampled right on the hardware. model: b11 swaps (the two words seen)
 		 */
 		if (out->ndoutt >= SGXEMU_PDS_DOUTTS_MAX) {
 			sgxemu_fail(e, "PDS: more than %u DOUTTs", SGXEMU_PDS_DOUTTS_MAX);
 			return -1;
 		}
 		for (unsigned int k = 0; k < SGXEMU_PDS_DOUTT_WORDS; k++)
-			out->doutt[out->ndoutt][k] = sel_word(s, w, k);
+			out->doutt[out->ndoutt][k] =
+				sel_word(s, w, (w & PDS_MOVS_SEL0_FLAG) ? k ^ PDS_DOUTT_HALVES_SWAP : k);
 		out->doutt_ret[out->ndoutt++] = FIELD_GET(PDS_DOUTT_RETURN_MASK, w);
 		return 0;
 	case PDS_DEST_VAL_DOUTD:

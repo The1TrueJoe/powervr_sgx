@@ -12,6 +12,7 @@
 #include "util/macros.h"
 
 #include "sgx2_isa.h"
+#include "sgx544_words.h"
 #include "sgx_spec_patch.h"
 
 /* an f32's sign bit, exponent and mantissa fields */
@@ -585,7 +586,7 @@ limm_word(const struct sgx2_isa_instr *line, uint32_t imm)
    struct sgx2_isa_instr in = *line;
 
    in.imm = imm;
-   return sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544);
+   return sgx2_isa_encode(&in, SGXWS_544_ISA_CORE);
 }
 
 uint64_t

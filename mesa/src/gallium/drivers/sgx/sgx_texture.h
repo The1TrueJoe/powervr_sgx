@@ -22,6 +22,11 @@ bool sgx_tex_bgra(enum pipe_format format);
 bool sgx_tex_rb_swap(const struct pipe_resource *prsc);
 bool sgx_tex_depth(enum pipe_format format);
 unsigned sgx_tex_raw32(enum pipe_format format);
+unsigned sgx_tex_planes(const struct pipe_resource *prsc);
+/* whether a layer is rendered into through a 2D stand-in (sgx_resource.vol_rt): a volume's, and on the
+ * SGX544, whose 3D textures and 2D arrays are in the sampler's order, those, and the R8 and RG8 cube maps,
+ * whose faces hold their own bytes and not a target's BGRA8888 (sgx544_tex_rt8) */
+bool sgx_tex_layer_rt(const struct pipe_resource *prsc);
 bool sgx_tex_half_pairs(enum pipe_format format);
 bool sgx_tex_word32(enum pipe_format format);
 bool sgx_tex_word_chain(const struct pipe_resource *prsc);
@@ -49,13 +54,15 @@ bool sgx_tex544_slices(const struct pipe_resource *prsc, struct sgx_slices *s);
 bool sgx_tex544_shadowed(const struct pipe_resource *prsc);
 struct sgx_resource;
 /* that copy's device address, made or brought up to date; 0, with a reason in *why */
-uint32_t sgx_tex544_shadow(struct sgx_context *ctx, struct sgx_resource *res, const char **why);
+uint32_t sgx_tex544_shadow(struct sgx_context *ctx, struct sgx_resource *res, bool half,
+                           const char **why);
 /* a shared/imported linear buffer's twiddled sampled copy, made from its mapped
  * dma-buf (through the transfer map: waits for the GPU and its dma-buf fences) */
 uint32_t sgx_tex544_shared_shadow(struct sgx_context *ctx, struct sgx_resource *res,
                                   const char **why);
 /* a cube map with levels, sampled without mipmapping: its level-0 faces alone (SGX544) */
-uint32_t sgx_tex544_cube0(struct sgx_context *ctx, struct sgx_resource *res, const char **why);
+uint32_t sgx_tex544_cube0(struct sgx_context *ctx, struct sgx_resource *res, unsigned first, unsigned last, bool half,
+                          const char **why);
 struct sgx_screen;
 /* res->bo made safe to write though renders read it (copy_writable): true if it is now another
  * buffer, whose contents are not the texture's yet */
@@ -75,6 +82,10 @@ void sgx_tex_set_tail(struct sgx_resource *res, unsigned l);
  * (sgx_program.c lower_tbo); and a buffer texture's size limit in texels */
 bool sgx_tbo_format(enum pipe_format format);
 #define SGX_TBO_MAX_TEXELS (1u << 27)
+/* the SGX544's: its buffer textures are device copies, made whole (sgx_buffer_vbo), and a buffer the size
+ * 2^27 texels make is past the A31's 256 MiB of CMA (arb_texture_buffer_object max-size: CREATE_BO
+ * -ENOMEM, the draw dropped). 2^22 texels of the largest format (16 bytes) is 64 MiB; GL asks 65536 */
+#define SGX544_TBO_MAX_TEXELS (1u << 22)
 
 /* the device layout of a texture: size in bytes, and each level and face's
  * offset */
@@ -112,6 +123,7 @@ void sgx_tex_decode_box(struct sgx_resource *res, unsigned level,
 size_t sgx_tex_cube0_size(const struct pipe_resource *prsc);
 bool sgx_tex_flat_chain(const struct pipe_resource *prsc);
 bool sgx_tex_npot_cube(const struct pipe_resource *prsc);
+unsigned sgx_tex_target_pitch(const struct pipe_resource *prsc, unsigned w, unsigned h);
 unsigned sgx_tex_row_align(const struct pipe_screen *pscreen);
 unsigned sgx_tex_row_pitch(const struct pipe_resource *prsc, unsigned w,
                            unsigned h);

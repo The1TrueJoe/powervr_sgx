@@ -1,0 +1,8 @@
+# sgx_gl21_544's cases run-ci.sh runs with SGX_ES3=1, MESA_GLES_VERSION_OVERRIDE=3.0 and
+# SGX_NATIVE_INTS=1: both pass on the tablet (2026-12-23, the driver at 07557fbe)
+intvary
+flatbits
+# occlusion queries, ANY_SAMPLES_PASSED and SAMPLES_PASSED, counted in the ISP's result words
+# (DRM_POWERVR_SGX_EXT_VIS_RESULTS). With vissplit a frame ends at its ninth query, so every
+# query has a word of its own and none takes the driver's store from the pixel program
+query SGX_DEBUG=vissplit

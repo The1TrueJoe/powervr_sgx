@@ -27,9 +27,7 @@ static const struct sgx_core sgx_core_sgx544 = {
    .tier = SGX_TIER_EXPERIMENTAL,
    .verified_on = NULL,
 
-   .max_texture_size = 4096,    /* [HW] T1 holds each side less one in 12 bits;
-                                 * sampled only: a render target stops at
-                                 * rt_max_width */
+   .max_texture_size = 4096,    /* [HW] T1 holds each side less one in 12 bits */
    .max_cube_levels = 12,       /* [HW] */
    .samplers = 16,              /* the PDS samples one, further units are dependent reads (smp) */
    .vs_inputs = 16,             /* [G] */
@@ -43,13 +41,17 @@ static const struct sgx_core sgx_core_sgx544 = {
    .max_iters = 1,              /* [HW] */
    .max_samples = 1,            /* [HW] */
    .fragcoord_iter = 14,        /* [D] */
-   .rt_max_width = 2048,        /* [HW] 2048 x 2048 targets on both cores */
-   .rt_max_height = 2048,
+   .rt_max_width = 3072,        /* [HW] the TA's window range ends at 3072: 3072 x 3072
+                                 * targets on both cores (sgx544-a31.md, "Render targets
+                                 * past 2048") */
+   .rt_max_height = 3072,
    .rt_max_samples = 1,
-   /* no line width field is known on the SGX544: every line is one pixel wide
-    * (sgx544-a31.md "Points and lines") */
-   .line_width_max = 1,         /* [HW] */
+   /* ISP A b28-31, whole pixels (sgx544-a31.md "Points and lines", 2026-12-28) */
+   .line_width_max = 16,        /* [HW] */
    .point_size_max = 511,       /* [HW] the vertex program clamps the size to 511 */
+
+   .usse_pipes = SGX_USSE2_PIPES_DEFAULT, /* [HW] four: g17 reads 0-3 (docs/porting/sgx2-spilling.md) */
+   .isa_core = SGX_USSE2_ISA_CORE_DEFAULT, /* sgx2.xml's SGX2_ISA_CORE_SGX544 */
 
    .vertex_task_dwords = 128,   /* [G] the SGX545's */
    .vertex_task_max = 16,       /* [G] */

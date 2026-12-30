@@ -325,7 +325,7 @@ _Static_assert(SGX_MAX_CORES <= 32, "a kicked-cores mask is 32 bits");
 #define   SGX544_CR_MASTER_SLC_STATUS_ACK_MASK	(SGX544_CR_MASTER_SLC_STATUS_FLUSHED_FLAG | \
 						 SGX544_CR_MASTER_SLC_STATUS_DONE_FLAG)
 #define SGX544_CR_MASTER_SLC_ACK	0x4d14
-/* the SLC command a task's other-group op 5 waits on (hardware, round 4; usse2.c K_SLCWAIT) */
+/* the SLC command (round 4 read the other group's op 5 as a wait for it: that was lock #0, usse2.c K_LOCK) */
 #define SGX544_CR_MASTER_SLC_FLUSH	0x4d2c
 #define SGX544_CR_MASTER_SLC_CMD	0x4d34
 #define   SGX544_CR_MASTER_SLC_CMD_RESET_RAW	0x000000f0	/* hardware: read at rest */
@@ -431,7 +431,7 @@ _Static_assert(SGX_MAX_CORES <= 32, "a kicked-cores mask is 32 bits");
 #define   SGX544_ZLS_CTL_FORCE_LOAD_FLAG	BIT(SGX544_ZLS_CTL_FORCE_LOAD_SHIFT)
 #define   SGX544_ZLS_CTL_FORCE_STORE_SHIFT	2
 #define   SGX544_ZLS_CTL_FORCE_STORE_FLAG	BIT(SGX544_ZLS_CTL_FORCE_STORE_SHIFT)
-#define   SGX544_ZLS_CTL_STRIDE_MASK		GENMASK(8, 3)	/* 32-pixel tiles across, less one */
+#define   SGX544_ZLS_CTL_STRIDE_MASK		GENMASK(9, 3)	/* 32-pixel tiles across, less one (b3-9 at least) */
 #define   SGX544_ZLS_CTL_STENCIL_LOAD_SHIFT	13
 #define   SGX544_ZLS_CTL_STENCIL_LOAD_FLAG	BIT(SGX544_ZLS_CTL_STENCIL_LOAD_SHIFT)
 #define   SGX544_ZLS_CTL_DEPTH_LOAD_SHIFT	14
@@ -474,6 +474,15 @@ _Static_assert(SGX_MAX_CORES <= 32, "a kicked-cores mask is 32 bits");
 #define   SGX544_TA_SCREEN_WIDTH_MASK		GENMASK(11, 0)
 #define   SGX544_TA_SCREEN_HEIGHT_MASK		GENMASK(23, 12)
 #define SGX544_CR_TA_SAMPLES			0x0250	/* the sample positions: 4x when not the 1x value */
+/* the 3D's sample positions (pvrsgx_transfer.c SGX544_CR_SAMPLE_POS): a byte a sample from the low
+ * one, x b0-3 and y b4-7 in sixteenths of a pixel; 0x88 (the center) one sample, else 4x */
+#define SGX544_CR_3D_SAMPLE_POS			0x04c8
+#define   SGX544_SAMPLE_POS_1X_VAL		0x00000088u
+#define   SGX544_SAMPLE_POS_4X_VAL		0xeaa26e26u
+#define   SGX544_SAMPLE_POS_X_MASK		GENMASK(3, 0)
+#define   SGX544_SAMPLE_POS_Y_MASK		GENMASK(7, 4)
+#define   SGX544_SAMPLE_POS_BITS		8
+#define   SGX544_SAMPLE_POS_UNIT		16.0f
 /* EVENT_STATUS b13: the TA finished (pvrsgx_ta.c SGX544_TA_EVENT_STATUS_TA_FINISHED) */
 #define   SGX544_EVENT_STATUS_TA_FINISHED_SHIFT	13
 #define   SGX544_EVENT_STATUS_TA_FINISHED_FLAG	BIT(SGX544_EVENT_STATUS_TA_FINISHED_SHIFT)

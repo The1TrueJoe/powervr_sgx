@@ -169,6 +169,11 @@ check_data_words(void)
               0x03000004);
    check_word("00000002: microkernel",
               sgx_pds_doutu_w1(&(struct sgx_pds_doutu){.b1 = true}), 2);
+   /* SGX544 (sgx544-a31.md "The emit's control word"): b0 lifts an event or
+    * emitted task's ten-operation limit; the microkernel's emitted program
+    * has word 1 = 1 */
+   check_word("00000001: unlimited",
+              sgx_pds_doutu_w1(&(struct sgx_pds_doutu){.unlimited = true}), 1);
    check_word(
       "00c00000: pixel event",
       sgx_pds_doutu_w1(&(struct sgx_pds_doutu){.b22 = true, .b23 = true}),
@@ -192,6 +197,13 @@ check_data_words(void)
                                                          .kind = 1,
                                                          .secondary = true}),
               0x02400009);
+
+   /* DOUTD word 1 as the SGX544's emitted program ran it (sgx544-a31.md "A
+    * DOUTD in an emitted program"): 0x3 four words to pa0, 0x403 to pa4 */
+   check_word("doutd 4 -> pa0",
+              sgx_pds_doutd_ctrl(&(struct sgx_pds_doutd){.dwords = 4, .reg = 0}), 0x3);
+   check_word("doutd 4 -> pa4",
+              sgx_pds_doutd_ctrl(&(struct sgx_pds_doutd){.dwords = 4, .reg = 4}), 0x403);
 
    /* DOUTA word 1: pds3's (in2, 0x100) */
    check_word("douta pa1",

@@ -73,13 +73,20 @@ class Gaps(unittest.TestCase):
     def test_idf_dropped(self):
         self.assertEqual(text("idf\nwdf\n", gaps=", idf=drop"), ["wdf"])
 
-    def test_unnamed_gap_stops_the_build_with_every_use(self):
-        with self.assertRaises(UsseError) as e:
-            build("idf\nx:\nidf\nsavl r23\n", gaps="")
-        msg = str(e.exception)
-        self.assertIn("idf: 2 use(s)", msg)
-        self.assertIn("event (1), x (1)", msg)
-        self.assertIn("savl: 1 use(s)", msg)
+    def test_settled_forms_pass_through(self):
+        # idf, setl and savl have settled USSE2 words (usse2-isa.md "Round 2")
+        self.assertEqual(text("idf\nx:\nidf\nsavl r23\nsetl r5\n", gaps=""),
+                         ["idf", "idf", "savl r23", "setl r5"])
+
+    def test_register_index_ldr_kept(self):
+        self.assertEqual(text("ldr r7, r5\nldr r7, pa5 [drc=1]\n", gaps=""),
+                         ["ldr r7, r5", "ldr r7, pa5 [drc=1]"])
+
+    def test_emit_t2_counts_pairs(self):
+        self.assertEqual(text("emit.t2 r0, r2, r4 [f12 f13 imm=2115]\n", gaps=""),
+                         ["emit.t2 r0, r2, r4 [f12 f13 imm=2115]"])
+        with self.assertRaises(UsseError):
+            build("emit.t2 r0, r1, r2 [f12 f13 imm=2115]\n", gaps="")
 
     def test_bad_gap_argument(self):
         with self.assertRaises(UsseError):

@@ -215,6 +215,17 @@ and S2 (16-bit halves of ds1).
 		SWn of the DS0 pair R1 (0 lo, 1 hi) or the DS1 pair R2 (2 lo,
 		3 hi). x2 (bit 29) and s27 (bit 27) together make DOUTD add word
 		2 to its address; cc3 is the vertex-fetch DOUTU form.
+
+		The SGX544's event and emitted programs read a MOVS otherwise
+		(hardware, sgx544-a31.md "The emit's control word", "Event
+		programs with several data rows" and "Round 3"): a DOUTU, DOUTD
+		or DOUTA takes its first word by select b10-11 and its second by
+		select b8-9, each 0 or 1 a word of src1's row (b18-23) of DS0 and
+		2 or 3 one of src2's row (b12-17) of DS1; b6-7 are open (a low
+		byte of 0x45 ran as 0x85 does). Whether its 3D-side programs,
+		which the winsys builds with these fields and which run, read it
+		this way is open; this table keeps the SGX545's reading
+		(tools/pds/dis.py --sgx544 has the other).
 	</doc>
 	<display>
 		{PFX}{DEST}{X2}{S27}{SFX} {O0}, {O1}, {O2}, {O3}{UR1}{UR2}
@@ -253,6 +264,8 @@ and S2 (16-bit halves of ds1).
 
 <!-- arithmetic and logic: dst (U, 7 bits), src1 (S1), src2 (S2) -->
 
+<!-- The SGX544's ALU destination is b0-8 (hardware, sgx544-a31.md "Event
+     programs with several data rows"); b7-8 are 0 in every SGX545 word. -->
 <bitset name="#alu" extends="#instruction">
 	<display>
 		{PFX}{NAME}{SFX} {DST}, {SRC1}, {SRC2}
@@ -323,7 +336,12 @@ and S2 (16-bit halves of ds1).
 	<pattern low="16" high="23">00000000</pattern>
 </bitset>
 
-<!-- bra: to instruction TARGET, counted from the first code word -->
+<!--
+bra: to instruction TARGET, counted from the first code word. On the SGX544
+(hardware, sgx544-a31.md "Event programs with several data rows") an event
+program's BRA has b23 as the inverse of its condition and its target in b0-22;
+no SGX545 program sets b23, so this table leaves the target 24 bits.
+-->
 
 <bitset name="bra" extends="#instruction">
 	<display>
@@ -389,10 +407,15 @@ and S2 (16-bit halves of ds1).
 	<doc>
 		DOUTU word 1: b1 on microkernel tasks, b2 on pixel tasks, b24 =
 		the pixel program has plain iterations, b25 = it has samples;
-		b22/b23 as the pixel-event program's tasks set them. The rest
-		is reserved: a bit no field names is 0.
+		b22/b23 as the pixel-event program's tasks set them. b0, on the
+		SGX544, lifts the ten-memory-operation limit of an event or
+		emitted task (hardware, docs/porting/cores/sgx544-a31.md "The
+		emit's control word" and, for an event task, "Round 3": clear,
+		ten; set, none seen). The rest is
+		reserved: a bit no field names is 0.
 	</doc>
 	<encode type="struct sgx_pds_doutu *">
+		<map name="UNLIMITED">src->unlimited</map>
 		<map name="B1">src->b1</map>
 		<map name="PIXEL">src->pixel</map>
 		<map name="B22">src->b22</map>
@@ -400,7 +423,7 @@ and S2 (16-bit halves of ds1).
 		<map name="ITER">src->iterations</map>
 		<map name="SMP">src->samples</map>
 	</encode>
-	<pattern pos="0">0</pattern>
+	<field name="UNLIMITED" pos="0" type="bool"/>
 	<field name="B1" pos="1" type="bool"/>
 	<field name="PIXEL" pos="2" type="bool"/>
 	<pattern low="3" high="21">0000000000000000000</pattern>
@@ -411,13 +434,19 @@ and S2 (16-bit halves of ds1).
 	<pattern low="26" high="31">000000</pattern>
 </bitset>
 <bitset name="doutu-w1" extends="#doutu-w1">
-	<display>{B1} {PIXEL} {B22} {B23} {ITER} {SMP}</display>
+	<display>{UNLIMITED} {B1} {PIXEL} {B22} {B23} {ITER} {SMP}</display>
 </bitset>
 
 <bitset name="#doutd-ctrl" size="32">
 	<doc>
 		DOUTD word 1: dwords - 1, the destination attribute register,
-		b22-24 (1-3 on state and uniform DMAs) and b25 (set on them).
+		b22-24 (1-3 on state and uniform DMAs) and b25 (set on them). On
+		the SGX544 an emitted program's DOUTD (hardware, sgx544-a31.md "A
+		DOUTD in an emitted program") puts its words in the started task's
+		primaries from the register in b8-15, and b25 sent nothing to its
+		secondaries; when the USSE emit that started the program has h7
+		set, the words go to the core's secondaries from that register
+		instead and stay for later tasks ("Round 3").
 	</doc>
 	<encode type="struct sgx_pds_doutd *">
 		<map name="DW">src->dwords - 1</map>
@@ -491,7 +520,11 @@ and S2 (16-bit halves of ds1).
 </bitset>
 
 <bitset name="#douta-ctrl" size="32">
-	<doc>DOUTA word 1: bits 8-15 select the primary attribute register.</doc>
+	<doc>
+		DOUTA word 1: bits 8-15 select the primary attribute register.
+		On the SGX544 (hardware, sgx544-a31.md "Event programs with several
+		data rows") a control word with b16 up set writes nothing.
+	</doc>
 	<encode type="struct sgx_pds_douta *">
 		<map name="REG">src->reg</map>
 	</encode>

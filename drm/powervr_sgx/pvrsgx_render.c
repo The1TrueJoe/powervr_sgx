@@ -947,6 +947,12 @@ u32 pvrsgx_rt_max_samples(const struct pvrsgx_device *sdev)
 	       min(n, pvrsgx_transfer_sgx544_max_samples()) : n;
 }
 
+u32 pvrsgx_rt_max_dim(const struct pvrsgx_device *sdev)
+{
+	return sdev->family->core == PVRSGX_CORE_SGX544 ? PVRSGX_SGX544_RT_MAX_DIM :
+							  PVRSGX_RT_MAX_DIM;
+}
+
 int pvrsgx_ioctl_create_rt_dataset(struct drm_device *drm, void *data, struct drm_file *file)
 {
 	struct drm_powervr_sgx_ioctl_create_rt_dataset_args *args = data;
@@ -957,7 +963,8 @@ int pvrsgx_ioctl_create_rt_dataset(struct drm_device *drm, void *data, struct dr
 
 	if (args->flags || (args->samples > 1 && args->samples != 4) || !args->width ||
 	    !args->height ||
-	    args->width > PVRSGX_RT_MAX_DIM || args->height > PVRSGX_RT_MAX_DIM)
+	    args->width > pvrsgx_rt_max_dim(to_pvrsgx_device(drm)) ||
+	    args->height > pvrsgx_rt_max_dim(to_pvrsgx_device(drm)))
 		return -EINVAL;
 	if (args->samples > pvrsgx_rt_max_samples(to_pvrsgx_device(drm)))
 		return -EOPNOTSUPP;

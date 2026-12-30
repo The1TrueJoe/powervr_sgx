@@ -60,6 +60,9 @@ struct sgxemu_profile {
 	enum sgxemu_bus bus;
 	enum sgxemu_wrapper wrapper;
 	unsigned int cores;
+	/* USSE pipes a core, for the time estimate's instances side by side (0: the SGX544's
+	 * four); the model runs a task's instances one by one whatever it is */
+	unsigned int pipes;
 	bool master;			/* a master bank at 0x4000 and core banks above it */
 	uint32_t core_id_off, core_rev_off;
 	uint32_t core_id, core_rev;	/* what bank 0 and each core read */
@@ -131,6 +134,22 @@ struct sgxemu_quad {
 	uint32_t state[SGXEMU_QUAD_TASKS][SGXEMU_QUAD_STATE_WORDS];
 	uint32_t smp_pc[SGXEMU_QUAD_TASKS];		/* where the recorded sample ran */
 	float coord[SGXEMU_QUAD_TASKS][SGXEMU_QUAD_COORD_COMPS];
+	/* which quad this is (struct sgxemu quad_serial, from 1): the owner of a lock it took */
+	uint64_t serial;
+};
+
+/*
+ * hardware: a predicated branch is decided once for the tasks that run together, by the first of
+ * them, and the others follow it whatever their own predicate says: a pixel's 2 x 2 by its even x,
+ * even y pixel (sgx544-a31.md, sgx_seam544 decider), a vertex task's four by the first (usse2-isa.md
+ * "A divergent branch"). The first task's decisions, in the order it made them; the first runs ahead
+ * of the others or a step at a time with them. A decision past its last is the task's own.
+ */
+#define SGXEMU_LEAD_WORD_BITS	32u
+#define SGXEMU_LEAD_DECISIONS	(1u << 24)
+struct sgxemu_lead {
+	uint32_t n;		/* decisions made */
+	uint32_t taken[SGXEMU_LEAD_DECISIONS / SGXEMU_LEAD_WORD_BITS];
 };
 
 /*
@@ -144,6 +163,7 @@ struct sgxemu_task_time {
 	uint32_t four_lane;		/* class 0x01 words over four lanes of an internal register */
 	uint32_t samples;		/* smp: a read the program makes (a dependent read) */
 	uint32_t scalar;		/* fscalar: frcp, frsq, flog2, fexp2 */
+	uint32_t sa_cost;		/* hundredths of a word: its sa operand reads (SGXEMU_TIME_SA) */
 };
 
 /* sgxemu_usse2_time_flags(): what the time estimate counts a word as, beside a word */
@@ -153,6 +173,10 @@ struct sgxemu_task_time {
 #define SGXEMU_TIME_WORD_SAMPLE_FLAG		BIT(SGXEMU_TIME_WORD_SAMPLE_SHIFT)
 #define SGXEMU_TIME_WORD_SCALAR_SHIFT		2
 #define SGXEMU_TIME_WORD_SCALAR_FLAG		BIT(SGXEMU_TIME_WORD_SCALAR_SHIFT)
+/* what the word's sa (bank 3) operands cost past its word, in hundredths of a word (the
+ * measured table, usse2_float.c sa_cost()) */
+#define SGXEMU_TIME_WORD_SA_COST_SHIFT		8
+#define SGXEMU_TIME_WORD_SA_COST_BITS		0xffu
 
 /*
  * the index registers (usse2.c's destination bank 6): two per core; an indexed operand
@@ -165,6 +189,13 @@ struct sgxemu_task_time {
 /* the MOE's operands: dst, src0, src1, src2 (usse2.c, smlsi) */
 #define SGXEMU_MOE_OPERANDS		4
 enum { SGXEMU_MOE_DST, SGXEMU_MOE_SRC0, SGXEMU_MOE_SRC1, SGXEMU_MOE_SRC2 };
+
+/*
+ * The GPU's locks (usse2.c K_LOCK; hardware, A31 2026-12-27, usse2-isa.md "lock and
+ * release"): eight, shared by every task; one held stays held after its task ends and across
+ * the soft reset, until a release or the power-up
+ */
+#define SGXEMU_LOCKS			8
 
 struct sgxemu_task {
 	uint32_t pc;			/* device address of the next instruction */
@@ -188,6 +219,12 @@ struct sgxemu_task {
 	bool p[4];
 	/* USSE2: an smlsi ran, and moe_inc (by SGXEMU_MOE_*) replaces the 1 each operand starts with */
 	bool moe_set;
+	/*
+	 * the MOE's operand offsets smoa and smbo set and imo adds to (usse2.c USSE_MOE_*), and
+	 * whether any is not zero
+	 */
+	int16_t moe_off[SGXEMU_MOE_OPERANDS];
+	bool moe_off_on;
 	unsigned int mem_ops;		/* memory operations so far */
 	bool limited;			/* shares the EDM's ten memory operations (sgxemu limited_ops) */
 	bool ran_fa44;			/* fa440700 ran: the EDM may start another event task */
@@ -200,7 +237,14 @@ struct sgxemu_task {
 	struct sgxemu_ta_task *ta;
 	bool failed;			/* a 3D task stopped on something the model doesn't run */
 	bool killed;			/* a pixel task's atst8 killed its pixel */
+	/* a pixel task's depthf ran: its pixel's depth, float32 bits (usse2.c USSE_DEPTHF_*) */
+	bool depth_out;
+	uint32_t depth_raw;
 	struct sgxemu_quad *quad;	/* a pixel task run in a quad, or NULL */
+	/* USSE2: the decisions of the tasks it runs with, whether it makes them, its next one's number */
+	struct sgxemu_lead *lead;
+	bool leads;
+	uint32_t decision;
 	bool clockwise;			/* its primitive is wound clockwise in memory */
 	unsigned int quad_idx;
 	bool has_phase1;		/* a phas.i named the next phase: */
@@ -229,6 +273,26 @@ struct sgxemu_task {
 #define SGXEMU_TASK_DIRTY_OHI_SHIFT	17
 #define SGXEMU_TASK_DIRTY_OHI_FLAG	BIT(SGXEMU_TASK_DIRTY_OHI_SHIFT)
 
+/* whether @t takes a predicated branch whose predicate it has as @holds */
+static inline bool sgxemu_branch_taken(struct sgxemu_task *t, bool holds)
+{
+	struct sgxemu_lead *l = t->lead;
+	uint32_t n, bit;
+
+	if (!l || t->decision >= SGXEMU_LEAD_DECISIONS)
+		return holds;
+	n = t->decision++;
+	bit = 1u << (n % SGXEMU_LEAD_WORD_BITS);
+	if (!t->leads)
+		return n < l->n ? !!(l->taken[n / SGXEMU_LEAD_WORD_BITS] & bit) : holds;
+	if (holds)
+		l->taken[n / SGXEMU_LEAD_WORD_BITS] |= bit;
+	else
+		l->taken[n / SGXEMU_LEAD_WORD_BITS] &= ~bit;
+	l->n = n + 1;
+	return holds;
+}
+
 /* one word a task issued, with its sgxemu_usse2_time_flags() */
 static inline void sgxemu_time_word(struct sgxemu_task *t, uint32_t flags)
 {
@@ -236,6 +300,7 @@ static inline void sgxemu_time_word(struct sgxemu_task *t, uint32_t flags)
 	t->time.four_lane += (flags >> SGXEMU_TIME_WORD_FOUR_LANE_SHIFT) & 1u;
 	t->time.samples += (flags >> SGXEMU_TIME_WORD_SAMPLE_SHIFT) & 1u;
 	t->time.scalar += (flags >> SGXEMU_TIME_WORD_SCALAR_SHIFT) & 1u;
+	t->time.sa_cost += (flags >> SGXEMU_TIME_WORD_SA_COST_SHIFT) & SGXEMU_TIME_WORD_SA_COST_BITS;
 }
 
 /* the dirty bit of r @idx, of pa @idx (each below 128) */
@@ -306,6 +371,15 @@ struct sgxemu {
 	 * every limited task (hardware, round 4); the eleventh stalls its task
 	 */
 	unsigned int limited_ops;
+	/*
+	 * the locks held (a bit each, SGXEMU_LOCKS), the quad that took each (its serial; 0: a
+	 * task outside a quad) and that quad's tasks that have passed its lock word: the four
+	 * instances of a pixel task share the lock (hardware, A31, S4 and Fire 2026-12-27)
+	 */
+	uint32_t locks_held;
+	uint64_t lock_quad[SGXEMU_LOCKS];
+	uint32_t lock_tasks[SGXEMU_LOCKS];
+	uint64_t quad_serial;		/* the last quad's (struct sgxemu_quad serial) */
 	/* an event came while a stalled task held the EDM: 0x0b10 b16 reads clear (round 4) */
 	bool edm_refused;
 	uint32_t emit_queue[SGXEMU_TASK_QUEUE];
@@ -445,7 +519,7 @@ bool sgxemu_usse_run(struct sgxemu *e, struct sgxemu_task *t, uint64_t budget);
 int sgxemu_usse_task_step(struct sgxemu *e, struct sgxemu_task *t);
 /*
  * usse2_float.c: the float, vector, pack and sample classes (sgx2.xml's fma,
- * falu, fdp, fscalar, sel, the moves, pck, vmov, movi, smp). _exec runs  if it
+ * falu, f16, fdp, fscalar, sel, the moves, pck, vmov, movi, smp). _exec runs  if it
  * is one of theirs: SGXEMU_FLOAT_NOT_MINE, _RAN (go on at the next instruction),
  * _ENDED (it ended the task) or _FAILED (the error is set). _format prints it in
  * sgx2-disasm's words and returns the length, or -1 if it is not theirs.
@@ -509,6 +583,16 @@ bool sgxemu_usse_exec_predecoded(struct sgxemu *e, struct sgxemu_task *t, uint64
 int sgxemu_usse_fetch_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t *budget);
 bool sgxemu_usse_stall(struct sgxemu *e, struct sgxemu_task *t, const char *why);
 /*
+ * usse2.c, for the JIT's own handlers of the SGX545's instructions: lock #@n or release #@n
+ * (false: the task stopped at a lock it can't take); a byte or halfword ld/st's memory
+ * operation counted (false: the task stopped), then its access from the address on (false: a
+ * fault stopped the task)
+ */
+bool sgxemu_usse_lock_op(struct sgxemu *e, struct sgxemu_task *t, unsigned int n, bool release);
+bool sgxemu_usse_mem_op(struct sgxemu *e, struct sgxemu_task *t);
+bool sgxemu_usse_sub_access(struct sgxemu *e, struct sgxemu_task *t, bool ld, uint32_t base,
+			    uint32_t off, bool moe, unsigned int size, uint32_t *v);
+/*
  * usse2.c, for the JIT's own handlers: what its decode reads in a word of the forms below
  * (false for any other). A change to how usse2.c runs one of them must be made in
  * usse2_jit.c's handler too; SGXEMU_JIT_CHECK and usse2-jit-test compare the two.
@@ -517,6 +601,11 @@ enum sgxemu_usse_form_kind {
 	SGXEMU_USSE_FORM_OTHER, SGXEMU_USSE_FORM_LIMM, SGXEMU_USSE_FORM_BITWISE, SGXEMU_USSE_FORM_NOP,
 	SGXEMU_USSE_FORM_WDF, SGXEMU_USSE_FORM_IDF, SGXEMU_USSE_FORM_FA44, SGXEMU_USSE_FORM_PHAS,
 	SGXEMU_USSE_FORM_BR, SGXEMU_USSE_FORM_BA, SGXEMU_USSE_FORM_LAPC,
+	/* the SGX545's (usse2.c K_LOCK, K_SMOA ... K_RLP, K_DEPTHF) */
+	SGXEMU_USSE_FORM_LOCK, SGXEMU_USSE_FORM_MOE_SET, SGXEMU_USSE_FORM_MOE_ADD,
+	SGXEMU_USSE_FORM_SMR, SGXEMU_USSE_FORM_VIS_NOP, SGXEMU_USSE_FORM_DEPTHF,
+	SGXEMU_USSE_FORM_LD, SGXEMU_USSE_FORM_ST, SGXEMU_USSE_FORM_IMA8, SGXEMU_USSE_FORM_ADIF,
+	SGXEMU_USSE_FORM_ADIFSUM, SGXEMU_USSE_FORM_RLP,
 };
 enum sgxemu_usse_form_bank {
 	SGXEMU_USSE_BANK_R, SGXEMU_USSE_BANK_O, SGXEMU_USSE_BANK_PA, SGXEMU_USSE_BANK_SA,
@@ -533,10 +622,21 @@ struct sgxemu_usse_opnd {
 struct sgxemu_usse_form {
 	uint8_t kind, pred, op;		/* SGXEMU_USSE_FORM_*, pred3's numbering, SGXEMU_USSE_BW_* */
 	struct sgxemu_usse_opnd d, s1, s2;
-	uint32_t imm;			/* limm's value, phas's next phase */
+	uint32_t imm;			/* limm's value, phas's next phase, lock's number */
 	int32_t target;			/* br's and ba's */
 	uint8_t rpt, rot;
 	bool inv, link, end;
+	/* the SGX545's forms: */
+	struct sgxemu_usse_opnd s0;	/* ld/st's base, the byte ops' src0, depthf's depth */
+	bool release;			/* lock: release #imm */
+	uint8_t pdst;			/* rlp: its predicate */
+	uint8_t size;			/* ld/st: the bytes it moves */
+	bool moe, preinc, postinc;	/* ld/st */
+	bool skipinv;			/* st: nothing in an uncovered pixel (usse2.c) */
+	bool moe_bad;			/* smoa, smbo, imo: a value the model doesn't run */
+	int16_t moe_val[SGXEMU_MOE_OPERANDS];	/* smoa, smbo (_MOE_SET), imo (_MOE_ADD) */
+	/* the word runs while the MOE's operand offsets are set (usse2.c moe_offsets_run()) */
+	bool moe_runs;
 };
 bool sgxemu_usse_describe(uint64_t w, struct sgxemu_usse_form *f);
 /*

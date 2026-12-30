@@ -28,6 +28,8 @@ enum jit_x86_kind {
 	JIT_X86_BITWISE,	/* d = s1 op s2, rpt + 1 times */
 	JIT_X86_NOTHING,	/* nop, wdf and idf */
 	JIT_X86_FA44,		/* the task's ran_fa44 */
+	JIT_X86_RELEASE,	/* release #s2: the lock freed (usse2.c lock_release()) */
+	JIT_X86_MOE_SET,	/* smoa, smbo: the task's MOE offsets set to moe_val */
 	JIT_X86_U1_ALU,		/* USSE1 mov and bitwise: per lane d = s1, or d = s1 op s2 */
 	JIT_X86_U1_BRANCH,	/* USSE1 ba, br and lapc: the stretch's last word */
 	JIT_X86_U1_PHASI,	/* USSE1 phas.i with no [end]: phase 1's address */
@@ -57,6 +59,9 @@ struct jit_x86_lane {
 /* JIT_X86_U1_BRANCH's forms */
 enum jit_x86_branch { JIT_X86_BRANCH_BA, JIT_X86_BRANCH_BR, JIT_X86_BRANCH_LAPC };
 
+/* a task's MOE operand offsets (sgxemu_int.h SGXEMU_MOE_OPERANDS) */
+#define JIT_X86_MOE_OPERANDS	4
+
 typedef bool (*jit_x86_handler)(struct sgxemu *e, struct sgxemu_task *t, const void *arg);
 
 struct jit_x86_op {
@@ -66,6 +71,7 @@ struct jit_x86_op {
 	uint8_t rpt;		/* JIT_X86_BITWISE: repeats after the first */
 	bool inv;		/* JIT_X86_BITWISE: s2 inverted first (an immediate s2 comes inverted) */
 	struct jit_x86_opnd d, s1, s2;
+	int16_t moe_val[JIT_X86_MOE_OPERANDS];	/* JIT_X86_MOE_SET */
 	jit_x86_handler fn;	/* JIT_X86_CALL */
 	const void *arg;
 	/* the USSE1 kinds */
