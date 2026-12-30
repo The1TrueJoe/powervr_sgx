@@ -1876,6 +1876,27 @@ sgx_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
    uint8_t *base;
    uint32_t stride;
 
+   /* glthread's upload buffer, mapped from the application's thread while
+    * this context runs on glthread's: nothing of the context is touched, and
+    * the open map keeps every draw from it copying what it reads */
+   if (usage & PIPE_MAP_THREAD_SAFE) {
+      assert(prsc->target == PIPE_BUFFER && (usage & PIPE_MAP_UNSYNCHRONIZED));
+      trans = CALLOC_STRUCT(sgx_transfer);
+      if (!trans)
+         return NULL;
+      ptrans = &trans->base;
+      pipe_resource_reference(&ptrans->resource, prsc);
+      ptrans->level = level;
+      ptrans->usage = usage;
+      ptrans->box = *box;
+      if (usage & PIPE_MAP_WRITE) {
+         p_atomic_inc(&res->gen);
+         p_atomic_inc(&res->write_maps);
+      }
+      *out = ptrans;
+      return (uint8_t *)res->data + box->x;
+   }
+
    /* a held clear of it (sgx_draw.c), or of it as a depth/stencil buffer */
    if (prsc->target != PIPE_BUFFER)
       sgx_lazy_apply(ctx, res);
@@ -2775,10 +2796,13 @@ sgx_transfer_unmap(struct pipe_context *pctx, struct pipe_transfer *ptrans)
          buffer_dirty(ctx, res, ptrans->box.x,
                       ptrans->box.x + ptrans->box.width);
       if (res->write_maps)
-         res->write_maps--;
+         p_atomic_dec(&res->write_maps);
    }
    pipe_resource_reference(&ptrans->resource, NULL);
-   slab_free(&ctx->transfer_pool, ptrans);
+   if (ptrans->usage & PIPE_MAP_THREAD_SAFE)
+      FREE(ptrans);
+   else
+      slab_free(&ctx->transfer_pool, ptrans);
 }
 
 /* Shared and scanout buffers are linear, so LINEAR (or "any", INVALID) is the
