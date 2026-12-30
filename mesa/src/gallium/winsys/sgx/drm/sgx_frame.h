@@ -311,11 +311,11 @@ struct sgxws_ctx {
       struct sgxws_ring vdm;
    } lanes[SGXWS_LANES];
    unsigned lane_kicks; /* stats */
-   /* frames in flight: the ring slot recording now, and the kick that last
-    * used each slot */
+   /* frames in flight: the ring slot recording now, and the kicks that last
+    * used each slot (first to seq: a pre-pass, the frame, its lanes) */
    unsigned slot, slots;
    struct {
-      uint32_t seq;
+      uint32_t first, seq;
       uint64_t kicked_ns;
       bool scanout;
    } slot_kick[SGXWS_MAX_SLOTS];

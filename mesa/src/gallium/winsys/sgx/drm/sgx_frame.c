@@ -3104,6 +3104,13 @@ sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq)
    return c->dev->nosubmit || !sgxws_seq_after(seq, c->done_seq);
 }
 
+/* slot i's kicks started by seq: it holds seq's kick, or one before it */
+static bool
+slot_by(const struct sgxws_ctx *c, unsigned i, uint32_t seq)
+{
+   return !sgxws_seq_after(c->slot_kick[i].first, seq);
+}
+
 bool
 sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
 {
@@ -3114,7 +3121,7 @@ sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
    for (unsigned n = 1; n <= c->slots; n++) {
       unsigned i = (c->slot + n) % c->slots;
 
-      if (!sgxws_seq_after(c->slot_kick[i].seq, seq) && slot_wait(c, i, 0))
+      if (slot_by(c, i, seq) && slot_wait(c, i, 0))
          return false;
    }
    return !sgxws_seq_after(seq, c->done_seq);
@@ -3127,6 +3134,10 @@ sgxws_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t
       return -ENOTSUP;
    if (!seq || sgxws_seq_after(seq, c->kicks) || sgxws_seq_done(c, seq))
       return -ENOENT;
+   /* (its flush's last kick: the lanes after the frame) */
+   for (unsigned i = 0; i < c->slots; i++)
+      if (slot_by(c, i, seq) && !sgxws_seq_after(seq, c->slot_kick[i].seq))
+         seq = c->slot_kick[i].seq;
    return c->dev->kif->seq_syncobj(c, seq, syncobj, point);
 }
 
@@ -3153,8 +3164,7 @@ sgxws_wait_seq_(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms)
    for (unsigned n = 1; n <= c->slots; n++) {
       unsigned i = (c->slot + n) % c->slots;
 
-      if (!sgxws_seq_after(c->slot_kick[i].seq, seq) &&
-          slot_wait(c, i, timeout_ms))
+      if (slot_by(c, i, seq) && slot_wait(c, i, timeout_ms))
          return -ETIMEDOUT;
    }
    return 0;
@@ -3287,8 +3297,8 @@ target_wait(struct sgxws_ctx *c)
 
    if (!c->dev->kif->rt_one_in_flight || c->ta_kicks || c->dev->nosubmit)
       return;
-   if (sgxws_seq_after(s->seq, c->done_seq) &&
-       c->slot_kick[s->seq_slot].seq == s->seq &&
+   if (sgxws_seq_after(s->seq, c->done_seq) && slot_by(c, s->seq_slot, s->seq) &&
+       !sgxws_seq_after(s->seq, c->slot_kick[s->seq_slot].seq) &&
        slot_wait(c, s->seq_slot, 2000))
       mesa_loge("sgx: the target's last render did not finish");
    c->ns_target_wait += sgxws_now_ns() - t0;
@@ -3623,7 +3633,7 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
 {
    const struct sgxws_kif *kif = c->dev->kif;
    struct sgxws_rt *s;
-   uint32_t seq = c->kicks + 1, frame_seq;
+   uint32_t first = c->kicks + 1, seq = first, frame_seq;
    int e, built = 0;
 
    sgxws_lane(c, 0); /* (from a lane: the frame and every lane) */
@@ -3665,6 +3675,7 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    c->kicks = seq;
    if (c->dev->nosubmit)
       c->done_seq = seq;
+   c->slot_kick[c->slot].first = first;
    c->slot_kick[c->slot].seq = seq;
    c->slot_kick[c->slot].kicked_ns = sgxws_now_ns();
    c->slot_kick[c->slot].scanout = c->target.scanout;
