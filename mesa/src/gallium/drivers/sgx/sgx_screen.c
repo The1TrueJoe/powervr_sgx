@@ -211,7 +211,7 @@ static const struct debug_named_value sgx_drv_debug2_options[] = {
    {"texcopyinplace", SGX_DEBUG2_TEX_COPY_INPLACE,
     "SGX544: a changed texture's sampled copy is rewritten in place, as before, though queued renders may still read it (wrong pictures), not given fresh memory while they do"},
    {"nolazyrows", SGX_DEBUG2_NO_LAZY_ROWS,
-    "SGX544: a texture that is sampled from a copy gets its own buffer (rows) when it is made, as before, not when a render or a sampler first needs it"},
+    "SGX544, and a host-tiled core's mipmapped render target: a texture that is sampled from a copy gets its own buffer (rows) when it is made, as before, not when a render or a sampler first needs it"},
    {"norowscopies", SGX_DEBUG2_NO_ROWS_COPIES,
     "SGX544: a write to a texture all of whose own buffers renders read waits for them, and a spare is brought up to date where the write goes too"},
    {"nodepmarks", SGX_DEBUG2_NO_DEP_MARKS,

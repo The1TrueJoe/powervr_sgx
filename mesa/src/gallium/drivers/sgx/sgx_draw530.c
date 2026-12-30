@@ -1566,6 +1566,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    }
    st->indexed = info->index_size != 0;
 
+   sgx_frame_rows_need(ctx);
    simple_mtx_lock(&screen->lock);
    if (sgx_draw_begin_frame(ctx)) {
       st->pos = draw_current_shader_position_output(draw);

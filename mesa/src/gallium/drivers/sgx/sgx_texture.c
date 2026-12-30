@@ -340,8 +340,8 @@ sgx_tex_bgra(enum pipe_format format)
 }
 
 /* A depth texture is F32 on the device whatever its format, in rows of a
- * multiple of 32 texels read strided (T1 layout 6); the CPU copy keeps its
- * own format.  The TPU doesn't filter it. */
+ * multiple of 32 texels (a host-tiled core's: sgx_tex_row_align) read
+ * strided (T1 layout 6); the CPU copy keeps its own format.  The TPU doesn't filter it. */
 bool
 sgx_tex_depth(enum pipe_format format)
 {
@@ -433,7 +433,7 @@ sgx_tex_ht_chain_needed(const struct pipe_resource *r)
    return r->target == PIPE_TEXTURE_2D && r->last_level &&
           (r->bind & PIPE_BIND_RENDER_TARGET) && !(r->flags & SGX_RESOURCE_LINEAR) &&
           util_is_power_of_two_nonzero(r->width0) && util_is_power_of_two_nonzero(r->height0) &&
-          sgx_screen(r->screen)->core->host_tiled && sgx_screen(r->screen)->core->pbe_rows_only;
+          sgx_screen(r->screen)->core->pbe_rows_only;
 }
 
 /* a texture the SGX544 may render into */
@@ -2255,6 +2255,9 @@ sgx_tex_direct_ok(const struct sgx_resource *res, unsigned level,
 
    /* (not the SGX544's: sgx_tex_encode_rows writes the other cores' layout, not sgx544_tex_encode_level's) */
    if (sgx_screen(prsc->screen)->core->usse == SGX_USSE2)
+      return false;
+   /* (nor a host-tiled chain's: sgx_tex_ht_chain would read the rows back from the device) */
+   if (sgx_tex_ht_chain_needed(prsc))
       return false;
    if ((prsc->format != PIPE_FORMAT_R8G8B8A8_UNORM &&
         prsc->format != PIPE_FORMAT_B8G8R8A8_UNORM) ||

@@ -411,7 +411,8 @@ sgx_resource_create(struct pipe_screen *pscreen,
         (templ->bind & PIPE_BIND_SAMPLER_VIEW))) {
       res->texture = true;
       res->tail_from = templ->last_level;
-      if (((sgx_drv_debug2 & SGX_DEBUG2_NO_LAZY_ROWS) || !sgx_tex544_shadowed(prsc)) &&
+      if (((sgx_drv_debug2 & SGX_DEBUG2_NO_LAZY_ROWS) ||
+           !(sgx_tex544_shadowed(prsc) || sgx_tex_ht_chain_needed(prsc))) &&
           !tex_bo_make(screen, res)) {
          cpu_copy_free(res->data);
          goto fail;
