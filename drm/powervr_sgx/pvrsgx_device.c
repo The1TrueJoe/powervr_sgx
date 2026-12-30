@@ -584,6 +584,17 @@ u32 pvrsgx_reset_bif_value(struct pvrsgx_device *sdev, u32 i)
 	return 0;
 }
 
+/* A single-core SGX544: the units' clocks automatic; with them at 0 nothing runs. */
+static void unit_clocks_auto(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+
+	if (sdev->family->core != PVRSGX_CORE_SGX544)
+		return;
+	sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO));
+	sgx_wr(sdev, cr->clkgatectl2, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_AUTO));
+}
+
 /*
  * The reset sequence for a single-core SGX5xx: reset everything, clear the directory
  * lists, take the cores out of reset with list 0 on a scratch directory that
@@ -596,6 +607,9 @@ void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery)
 		mp_reset(sdev);
 		return;
 	}
+	unit_clocks_auto(sdev);
+	if (sdev->family->core == PVRSGX_CORE_SGX544)
+		sgx_wr(sdev, SGX_OCP_DEBUG_CONFIG, SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG);
 	if (sdev->family->quirks & PVRSGX_QUIRK_BRN_23944)
 		bif_pause(sdev);
 	soft_reset(sdev, true);
@@ -647,6 +661,16 @@ void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery)
 
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
 	reset_sleep(sdev);
+	if (sdev->family->core == PVRSGX_CORE_SGX544) {
+		/*
+		 * The MP part's reset leaves the units' MMU bypass bits set in
+		 * BIF_CTRL; assume the same here, and clear them once the BIF
+		 * is out of reset.
+		 */
+		unit_clocks_auto(sdev);
+		sgx_wr(sdev, SGX_CR_BIF_CTRL, 0);
+		inval_dc(sdev);
+	}
 }
 
 /*
