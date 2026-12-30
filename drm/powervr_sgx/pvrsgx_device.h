@@ -292,7 +292,7 @@ struct pvrsgx_device {
 	bool probe_init_pending;
 	/** @fw_gen: Restarts (resets and runtime resumes) since load. */
 	u32 fw_gen;
-	/** @lost: Firmware failed to restart; every job fails with -EIO. */
+	/** @lost: The GPU could not restart; every job fails with -EIO. */
 	bool lost;
 	/**
 	 * @reset_lock: Serializes a GPU reset, from stopping the scheduler to

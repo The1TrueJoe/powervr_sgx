@@ -244,15 +244,21 @@ static int pvrsgx_resume(struct device *dev)
 
 	guard(mutex)(&sdev->pm_lock);
 	err = pm_runtime_force_resume(dev);
-	if (err)
-		return err;
-
-	/* Powered up again: no render yet (DRM_POWERVR_SGX_STATE_RENDERED). */
-	spin_lock_irqsave(&sdev->fence_lock, flags);
-	sdev->renders_at_power_up = sdev->renders_done;
-	spin_unlock_irqrestore(&sdev->fence_lock, flags);
-	if (!sdev->hw_only)
+	if (!err) {
+		/* Powered up again: no render yet (DRM_POWERVR_SGX_STATE_RENDERED). */
+		spin_lock_irqsave(&sdev->fence_lock, flags);
+		sdev->renders_at_power_up = sdev->renders_done;
+		spin_unlock_irqrestore(&sdev->fence_lock, flags);
+	}
+	if (!sdev->hw_only) {
+		/*
+		 * Jobs waiting on dependencies can outlive the drain. Let run_job
+		 * fail them with -EIO before it touches the unpowered GPU.
+		 */
+		if (err)
+			WRITE_ONCE(sdev->lost, true);
 		pvrsgx_job_unquiesce(sdev);
+	}
 	return err;
 }
 
