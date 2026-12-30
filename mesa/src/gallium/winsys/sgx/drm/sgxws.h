@@ -831,6 +831,25 @@ int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
  * its state's clip is the pre-pass target's. -ENOTSUP with no frame begun or
  * on a host-tiled core. */
 int sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
+/*
+ * Plane lanes: lane n (1 to SGXWS_LANES) is a frame of its own, into
+ * another plane of the frame's color buffer, recorded beside the frame's
+ * and kicked right after it by every flush (sgxws_lanes_seq: the last
+ * kick).  sgxws_lane_begin begins lane n's frame (rt, into t) while the
+ * frame records; -EBUSY when it records into another.  sgxws_lane picks
+ * where begins, clears and draws go: lane n, begun, or the frame (0).  A
+ * flush from a lane flushes the frame and every lane, and leaves the frame
+ * recording (lane 0).  SGX545 only: -ENOTSUP elsewhere.
+ */
+#define SGXWS_LANES 3
+int sgxws_lane_begin(struct sgxws_ctx *c, unsigned n, struct sgxws_rt *rt,
+                     const struct sgxws_target *t);
+int sgxws_lane(struct sgxws_ctx *c, unsigned n);
+/* lane n's frame records into t_va (0: it records nothing) */
+uint32_t sgxws_lane_target(const struct sgxws_ctx *c, unsigned n);
+/* the kick that ends the frame's lanes too: sgxws_next_seq and one more a
+ * lane that records */
+uint32_t sgxws_lanes_seq(const struct sgxws_ctx *c);
 /* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
  * driver shaded and clipped, in window coordinates (x and y in pixels from
  * the target's top left, z 0 to 1, then 1/w), with a color per vertex

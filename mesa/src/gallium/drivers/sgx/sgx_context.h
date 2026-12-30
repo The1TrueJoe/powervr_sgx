@@ -1008,6 +1008,18 @@ struct sgx_context {
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
+   /* Planes 1 and on record in plane lanes (sgxws_lane_begin, lanes_for): a
+    * frame each, begun with plane 0's, so a pass a plane is no render of its
+    * own and each runs the draw's whole depth and stencil test.  rt_in_lane:
+    * this pass records in lane rt_plane.  Each lane's depth and stencil
+    * buffer is its own: zs's as the render of kick zs_seq stored it. */
+   bool rt_in_lane;
+   struct {
+      struct sgxws_bo zls;
+      uint32_t zls_bytes;
+      const struct sgx_resource *zs;
+      uint32_t zs_seq;
+   } lane[SGXWS_LANES];
    /* USSE2: 1 + the color buffer a shader being made (sgx_usse2_mrt_variant) is for, 0 at
     * other times (st's shaders are buffer 0's) */
    uint8_t mrt_target_next544;

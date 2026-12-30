@@ -251,6 +251,8 @@ sgxws_bo_wait(const struct sgxws_bo *bo, unsigned timeout_ms)
 #define PRE_OFF(f)                                                             \
    (offsetof(struct sgxws_ctx, f) - offsetof(struct sgxws_ctx, rt))
 
+static int flush_go_on(struct sgxws_ctx *c);
+
 static int
 ring_init(struct sgxws_dev *d, struct sgxws_ring *r, enum sgx_heap heap,
           uint32_t size)
@@ -1283,7 +1285,8 @@ ctx_free(struct sgxws_ctx *c)
 {
    struct sgxws_ring *rings[] = {&c->pds_pix, &c->pds_vtx,     &c->gen,
                                  &c->vdm,     &c->eot_pool[0], &c->eot_pool[1],
-                                 &c->pre_vdm};
+                                 &c->pre_vdm, &c->lanes[0].vdm, &c->lanes[1].vdm,
+                                 &c->lanes[2].vdm};
 
    for (unsigned i = 0; i < sizeof(rings) / sizeof(rings[0]); i++) {
       struct sgxws_ring *r = rings[i];
@@ -1316,6 +1319,17 @@ ctx_free(struct sgxws_ctx *c)
       memcpy(&u, (char *)c->pre_frame + PRE_OFF(last_u), sizeof(u));
       free(u);
       free(c->pre_frame);
+   }
+   for (unsigned n = 0; n < SGXWS_LANES; n++) {
+      uint32_t *u, *v;
+
+      if (!c->lanes[n].frame)
+         continue;
+      memcpy(&u, (char *)c->lanes[n].frame + PRE_OFF(last_u), sizeof(u));
+      memcpy(&v, (char *)c->lanes[n].frame + PRE_OFF(last_v), sizeof(v));
+      free(u);
+      free(v);
+      free(c->lanes[n].frame);
    }
    c->dev->kif->ctx_fini(c);
    free(c);
@@ -1534,6 +1548,8 @@ sgxws_rendered(struct sgxws_dev *d)
 int
 sgxws_vis_slot(struct sgxws_ctx *c)
 {
+   if (c->lane) /* (a query counts the frame's samples) */
+      return -1;
    if (c->vis_slot >= 0)
       return c->vis_slot;
    if (!sgxws_vis_ok(c->dev) ||
@@ -1672,7 +1688,13 @@ sgxws_reset_status(struct sgxws_ctx *c, bool ask)
 void
 sgxws_rt_destroy(struct sgxws_ctx *c, struct sgxws_rt *s)
 {
-   if (c->rt == s)
+   bool rec = c->rt == s;
+
+   /* (a lane's, or the frame's while a lane records) */
+   for (unsigned n = 0; n < SGXWS_LANES; n++)
+      rec |= c->lanes[n].frame &&
+             !memcmp((char *)c->lanes[n].frame + PRE_OFF(rt), &s, sizeof(s));
+   if (rec)
       sgxws_flush(c, 0);
    sgxws_wait_idle(c, 2000);
    c->dev->kif->rt_fini(c, s);
@@ -2219,8 +2241,6 @@ frame_grow(struct sgxws_ctx *c, uint32_t vertex_bytes)
 static int
 make_room(struct sgxws_ctx *c, uint32_t vertex_bytes)
 {
-   struct sgxws_rt *rt = c->rt;
-   struct sgxws_target t = c->target;
    int e;
 
    if (frame_has_room(c, vertex_bytes) || frame_grow(c, vertex_bytes))
@@ -2228,10 +2248,7 @@ make_room(struct sgxws_ctx *c, uint32_t vertex_bytes)
    if (c->in_pre) /* (the pre-pass can't submit the frame it precedes) */
       return -E2BIG;
    c->room_flushes++;
-   if ((e = sgxws_flush(c, 0)))
-      return e;
-   t.zls_load = t.zls_va != 0; /* and its depth and stencil */
-   if ((e = sgxws_begin(c, rt, &t)))
+   if ((e = flush_go_on(c))) /* (its lanes too) */
       return e;
    return frame_has_room(c, vertex_bytes) || frame_grow(c, vertex_bytes)
              ? 0
@@ -3361,8 +3378,8 @@ pre_kick(struct sgxws_ctx *c, uint32_t *seq)
    return e;
 }
 
-int
-sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+static int
+pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
 {
    enum { W = 32, H = 32 };
    int e = 0;
@@ -3415,14 +3432,202 @@ sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
    return e;
 }
 
+
+/* ------------------------------------------------------------------ plane
+ * lanes */
+
+/* lane n's frame state and VDM ring for the one recording, or back */
+static void
+lane_swap(struct sgxws_ctx *c, unsigned n)
+{
+   char t[PRE_BYTES];
+   void *f = c->lanes[n - 1].frame;
+   struct sgxws_ring r = c->vdm;
+
+   memcpy(t, (char *)c + offsetof(struct sgxws_ctx, rt), PRE_BYTES);
+   memcpy((char *)c + offsetof(struct sgxws_ctx, rt), f, PRE_BYTES);
+   memcpy(f, t, PRE_BYTES);
+   c->vdm = c->lanes[n - 1].vdm;
+   c->lanes[n - 1].vdm = r;
+}
+
+/* lane n's frame state (n not the lane recording) */
+static const char *
+lane_frame(const struct sgxws_ctx *c, unsigned n)
+{
+   return c->lanes[n - 1].frame;
+}
+
+static struct sgxws_rt *
+lane_rt(const struct sgxws_ctx *c, unsigned n)
+{
+   struct sgxws_rt *rt = NULL;
+
+   if (c->lane == n)
+      return c->rt;
+   if (lane_frame(c, n))
+      memcpy(&rt, lane_frame(c, n) + PRE_OFF(rt), sizeof(rt));
+   return rt;
+}
+
+int
+sgxws_lane(struct sgxws_ctx *c, unsigned n)
+{
+   if (n == c->lane)
+      return 0;
+   if (n > SGXWS_LANES || (n && !c->lanes[n - 1].frame))
+      return -EINVAL;
+   if (c->lane)
+      lane_swap(c, c->lane);
+   c->lane = n;
+   if (n)
+      lane_swap(c, n);
+   return 0;
+}
+
+int
+sgxws_lane_begin(struct sgxws_ctx *c, unsigned n, struct sgxws_rt *rt,
+                 const struct sgxws_target *t)
+{
+   struct sgxws_ring *r;
+   int e;
+
+   if (c->dev->core->host_tiled || c->dev->core->usse == SGX_USSE2)
+      return -ENOTSUP;
+   if (!n || n > SGXWS_LANES || c->lane || !c->rt || c->in_pre)
+      return -EINVAL;
+   if (!c->lanes[n - 1].frame &&
+       !(c->lanes[n - 1].frame = calloc(1, PRE_BYTES)))
+      return -ENOMEM;
+   /* (made on first use: a context without lanes keeps its heap layout) */
+   r = &c->lanes[n - 1].vdm;
+   if (!r->size) {
+      if ((e = ring_init(c->dev, r, H_GENERAL, c->slots * 0x80000 + 0x1000))) {
+         r->size = 0;
+         return e;
+      }
+      r->parts = c->slots;
+      ring_mark(r);
+      ring_use_slot(r, c->slot);
+   }
+   sgxws_lane(c, n);
+   e = c->rt && (c->rt != rt || c->target.va != t->va) ? -EBUSY
+                                                       : sgxws_begin(c, rt, t);
+   sgxws_lane(c, 0);
+   return e;
+}
+
+uint32_t
+sgxws_lane_target(const struct sgxws_ctx *c, unsigned n)
+{
+   struct sgxws_target t;
+
+   if (!n || n > SGXWS_LANES || !lane_rt(c, n))
+      return 0;
+   if (c->lane == n)
+      return c->target.va;
+   memcpy(&t, lane_frame(c, n) + PRE_OFF(target), sizeof(t));
+   return t.va;
+}
+
+uint32_t
+sgxws_lanes_seq(const struct sgxws_ctx *c)
+{
+   uint32_t seq = c->kicks + 1;
+
+   for (unsigned n = 1; n <= SGXWS_LANES; n++)
+      seq += lane_rt(c, n) != NULL;
+   return seq;
+}
+
+/* the lanes' frames, after the frame's (from the frame, lane 0): kicked as
+ * the next kicks, or dropped (an error, or a core the lanes aren't for) */
+static int
+lanes_end(struct sgxws_ctx *c, uint32_t *seq, bool kick)
+{
+   int e = 0, vis = c->vis_slot;
+
+   c->vis_slot = -1; /* (a query counts the frame's samples) */
+   for (unsigned n = 1; n <= SGXWS_LANES; n++) {
+      struct sgxws_rt *rt = lane_rt(c, n);
+      int k = 0;
+
+      if (!rt)
+         continue;
+      lane_swap(c, n);
+      if (kick) {
+         target_wait(c);
+         sgxws_vdm_end(c);
+         ++*seq;
+         k = c->dev->nosubmit ? 0 : c->dev->kif->kick(c, *seq);
+         rt->seq = *seq;
+         rt->seq_slot = c->slot;
+         rt->frames++;
+         c->lane_kicks++;
+      }
+      c->rt = NULL;
+      lane_swap(c, n);
+      if (k)
+         mesa_loge("sgx: plane lane %u kick: %d", n, k);
+      e = e ? e : k;
+   }
+   c->vis_slot = vis;
+   return e;
+}
+
+/* submit the frame and its lanes so far and go on with each (the next
+ * renders start from their pixels, as every render does, and their depth
+ * and stencil) */
+static int
+flush_go_on(struct sgxws_ctx *c)
+{
+   struct sgxws_rt *rt[SGXWS_LANES + 1];
+   struct sgxws_target t[SGXWS_LANES + 1];
+   unsigned lane = c->lane;
+   int e;
+
+   sgxws_lane(c, 0);
+   rt[0] = c->rt;
+   t[0] = c->target;
+   for (unsigned n = 1; n <= SGXWS_LANES; n++) {
+      rt[n] = lane_rt(c, n);
+      if (rt[n])
+         memcpy(&t[n], lane_frame(c, n) + PRE_OFF(target), sizeof(t[n]));
+   }
+   if ((e = sgxws_flush(c, 0)))
+      return e;
+   for (unsigned n = 0; n <= SGXWS_LANES && !e; n++) {
+      if (!rt[n])
+         continue;
+      t[n].zls_load = t[n].zls_va != 0;
+      e = n ? sgxws_lane_begin(c, n, rt[n], &t[n]) : sgxws_begin(c, rt[n], &t[n]);
+   }
+   return e ? e : sgxws_lane(c, lane);
+}
+
+int
+sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+{
+   unsigned lane = c->lane;
+   int e;
+
+   /* (a lane's draw: the frame's pre-pass, kicked before the lanes too) */
+   sgxws_lane(c, 0);
+   e = pre_draw(c, d);
+   sgxws_lane(c, lane);
+   return e;
+}
+
 static int
 sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
 {
    const struct sgxws_kif *kif = c->dev->kif;
-   struct sgxws_rt *s = c->rt;
-   uint32_t seq = c->kicks + 1;
+   struct sgxws_rt *s;
+   uint32_t seq = c->kicks + 1, frame_seq;
    int e, built = 0;
 
+   sgxws_lane(c, 0); /* (from a lane: the frame and every lane) */
+   s = c->rt;
    if (!s)
       return 0;
 
@@ -3450,6 +3655,12 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
       e = kif->kick(c, seq);
       e = e ? e : pe;
    }
+   frame_seq = seq;
+   {
+      int le = lanes_end(c, &seq, !e && !built);
+
+      e = e ? e : le;
+   }
    ht = sgxws_host_lap(c, SGXWS_HOST_PHASE_KICK, ht);
    c->kicks = seq;
    if (c->dev->nosubmit)
@@ -3457,7 +3668,7 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    c->slot_kick[c->slot].seq = seq;
    c->slot_kick[c->slot].kicked_ns = sgxws_now_ns();
    c->slot_kick[c->slot].scanout = c->target.scanout;
-   s->seq = seq;
+   s->seq = frame_seq;
    s->seq_slot = c->slot;
    if (!e && timeout_ms && !c->dev->nosubmit) {
       uint64_t t0 = sgxws_now_ns();
@@ -3511,6 +3722,9 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    ring_use_slot(&c->vdm, c->slot);
    if (c->pre_vdm.size)
       ring_use_slot(&c->pre_vdm, c->slot);
+   for (unsigned n = 0; n < SGXWS_LANES; n++)
+      if (c->lanes[n].vdm.size)
+         ring_use_slot(&c->lanes[n].vdm, c->slot);
    if (c->gen.slot) {
       int g;
 

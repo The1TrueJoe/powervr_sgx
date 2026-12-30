@@ -445,6 +445,11 @@ sgx_context_destroy(struct pipe_context *pctx)
          sgxws_wait_idle(ctx->hw, 2000);
       if (sgxws_bo_valid(&ctx->ms_zls))
          sgxws_bo_free(screen->dev, &ctx->ms_zls);
+      for (unsigned n = 0; n < SGXWS_LANES; n++)
+         if (sgxws_bo_valid(&ctx->lane[n].zls)) {
+            sgxws_wait_idle(ctx->hw, 2000);
+            sgxws_bo_free(screen->dev, &ctx->lane[n].zls);
+         }
       if (sgxws_bo_valid(&ctx->flat_depth))
          sgxws_bo_free(screen->dev, &ctx->flat_depth);
    }
