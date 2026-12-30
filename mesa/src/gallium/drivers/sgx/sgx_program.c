@@ -3124,6 +3124,15 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    int plane = -1;
 
    if (!why && out->discards) {
+      /* with no input, an unread gl_FragCoord set goes first, so the plane
+       * isn't in pa0 */
+      if (!pa && fc_set < ARRAY_SIZE(set_used) && n + 2 <= ARRAY_SIZE(p->douti)) {
+         slot_of_set[fc_set] = SGX_HT_SLOT_FRAGCOORD;
+         last_iter = n;
+         p->douti[n++] = 0x0c00000fu | (2 * fc_set) << 12 | 1u << 22;
+         pa = 2;
+         p->n_sets = MAX2(p->n_sets, 2 * (fc_set + 1));
+      }
       if (!pa)
          why = "a discard with no iterated input";
       else if (n + 1 > ARRAY_SIZE(p->douti))
