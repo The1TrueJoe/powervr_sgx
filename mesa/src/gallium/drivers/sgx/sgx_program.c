@@ -4325,6 +4325,52 @@ lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
    NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, false);
 }
 
+/* A host-tiled core's depth texel: its F32 word read as BGRA8 bytes (this
+ * core's T1 0x12 isn't F32, ht_texture) and put back together, X byte 2,
+ * Y byte 1, Z byte 0, W byte 3.  A depth in [0, 1] has no sign: the
+ * exponent is byte 3's low seven bits over byte 2's top one.  Then GL's
+ * depth texel (d, d, d, 1), with the view's swizzle where no compare takes
+ * it (lower_shadow_in_shader swizzles the compare's result).  After
+ * lower_shadow_in_shader, so its compares read the depth. */
+struct ht_depth_data {
+   uint32_t units, shadow;
+   const uint16_t *swz;
+};
+
+static bool
+lower_ht_depth(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   const struct ht_depth_data *hd = data;
+   unsigned u = tex->texture_index;
+
+   if (u >= PIPE_MAX_SAMPLERS || !(hd->units >> u & 1) || nir_tex_instr_is_query(tex) ||
+       tex->is_shadow || tex->def.num_components != 4)
+      return false;
+   b->cursor = nir_after_instr(&tex->instr);
+   nir_def *t = nir_ffloor(b, nir_fadd_imm(b, nir_fmul_imm(b, &tex->def, 255.0), 0.5));
+   nir_def *b2 = nir_channel(b, t, 0), *b1 = nir_channel(b, t, 1);
+   nir_def *b0 = nir_channel(b, t, 2), *b3 = nir_channel(b, t, 3);
+   nir_def *top = nir_ffloor(b, nir_fmul_imm(b, b2, 1.0 / 128.0));
+   nir_def *e = nir_ffma(b, b3, nir_imm_float(b, 2.0f), top);
+   nir_def *m = nir_ffma(b, nir_ffma(b, top, nir_imm_float(b, -128.0f), b2),
+                         nir_imm_float(b, 65536.0f),
+                         nir_ffma(b, b1, nir_imm_float(b, 256.0f), b0));
+   nir_def *d = nir_fmul(b, nir_fadd_imm(b, nir_fmul_imm(b, m, 1.0 / 8388608.0), 1.0),
+                         nir_fexp2(b, nir_fadd_imm(b, e, -127.0)));
+   nir_def *one = nir_imm_float(b, 1.0f), *zero = nir_imm_float(b, 0.0f);
+   nir_def *r[4] = {d, d, d, one};
+
+   if (hd->swz && hd->swz[u] && !(hd->shadow >> u & 1)) {
+      for (unsigned c = 0; c < 4; c++) {
+         unsigned sw = hd->swz[u] >> (3 * c) & 7;
+
+         r[c] = sw <= PIPE_SWIZZLE_Z ? d : sw == PIPE_SWIZZLE_0 ? zero : one;
+      }
+   }
+   nir_def_rewrite_uses_after(&tex->def, nir_vec(b, r, 4));
+   return true;
+}
+
 /* A shadow sample: the compare is the sampler's (smp .pcf, TEX.md section 15:
  * the reference is the coordinate's last component, the function the state's
  * T3 b29-31; the variant key still holds compare_func, which
@@ -7998,8 +8044,11 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    uint32_t shadow = shadow_units(nir);
    /* (a vertex program's samples too, sgx_vtf: its units' variant from
     * sgx_vs_for) */
-   opts.tex_bgra = ~not_bgra & ~(depth | shadow);
-   opts.tex_f32 = depth | shadow;
+   /* (a host-tiled variant's depth units: BGRA8 bytes, lower_ht_depth) */
+   const uint32_t ht_depth = screen->core->host_tiled && !vertex ? depth : 0;
+
+   opts.tex_bgra = ~not_bgra & ~((depth | shadow) & ~ht_depth);
+   opts.tex_f32 = (depth | shadow) & ~ht_depth;
    /* RGBA32 and RG32: a read of each channel's R32 plane (each read's
     * plane in its sample info, sgx_draw.c adds it to the address) */
    opts.tex_r32x4 = so->r32x4;
@@ -8066,8 +8115,13 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
        * smp .pcf and T3's compare bits are measured on the SGX545 alone */
       if (shadow && screen->core->host_tiled)
          lower_shadow_in_shader(nir, compare, swz, ref_clamp, true);
+      if (ht_depth) {
+         struct ht_depth_data hd = {ht_depth, shadow, swz};
+
+         NIR_PASS(_, nir, nir_shader_tex_pass, lower_ht_depth, nir_metadata_control_flow, &hd);
+      }
       for (unsigned u = 0; swz && u < PIPE_MAX_SAMPLERS; u++) {
-         if (!swz[u] || (shadow >> u & 1))
+         if (!swz[u] || ((shadow | ht_depth) >> u & 1))
             continue;
          tex.swizzle_result |= 1u << u;
          for (unsigned c = 0; c < 4; c++)
@@ -9624,8 +9678,8 @@ sgx_create_shader_state(struct pipe_context *pctx,
       if (!fixed && so->ht_why)
          fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n",
                  so->ht_why);
-      /* (kept for an NPOT cube's variant, or a shadow sampler's state's,
-       * sgx_fs_for_ht) */
+      /* (kept for an NPOT cube's variant, or a depth texture's or a shadow
+       * sampler's state's, sgx_fs_for_ht) */
       bool cube = false;
 
       nir_foreach_uniform_variable (var, ht_fs)
@@ -9633,7 +9687,7 @@ sgx_create_shader_state(struct pipe_context *pctx,
                  glsl_get_sampler_dim(glsl_without_array(var->type)) ==
                     GLSL_SAMPLER_DIM_CUBE;
       so->ht_shadow = shadow_units(ht_fs);
-      if (cube || so->ht_shadow)
+      if (cube || !BITSET_IS_EMPTY(ht_fs->info.textures_used))
          so->ht_nir = ht_fs;
       else
          ralloc_free(ht_fs);
@@ -10814,7 +10868,7 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
    uint8_t cmp[PIPE_MAX_SAMPLERS] = {0};
    uint16_t swz[PIPE_MAX_SAMPLERS] = {0};
    bool shadow = false;
-   uint32_t m = 0;
+   uint32_t m = 0, depth = 0;
    unsigned unit;
 
    if (!fs->ht_nir)
@@ -10825,12 +10879,16 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
 
       if (v && v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture))
          m |= 1u << unit;
-      /* a shadow unit's compare function and depth mode (the view's
-       * swizzle) are compiled in (lower_shadow_in_shader); fs has LEQUAL
-       * and none */
-      if (!v || !ss || !(fs->ht_shadow >> unit & 1))
+      /* a depth texture's texels are put back together (lower_ht_depth) */
+      if (v && sgx_tex_depth(v->format))
+         depth |= 1u << unit;
+      /* a shadow unit's compare function, and a shadow or depth unit's
+       * depth mode (the view's swizzle), are compiled in
+       * (lower_shadow_in_shader, lower_ht_depth); fs has LEQUAL and none */
+      if (!v || !ss || !((fs->ht_shadow | depth) >> unit & 1))
          continue;
-      if (ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE &&
+      if ((fs->ht_shadow >> unit & 1) &&
+          ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE &&
           ss->compare_func != PIPE_FUNC_LEQUAL)
          cmp[unit] = ss->compare_func + 1;
       if (v->swizzle_r != PIPE_SWIZZLE_X || v->swizzle_g != PIPE_SWIZZLE_Y ||
@@ -10839,11 +10897,11 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
                      v->swizzle_b << 6 | v->swizzle_a << 9;
       shadow |= cmp[unit] || swz[unit];
    }
-   if (!m && !shadow)
+   if (!m && !shadow && !depth)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && !fs->variants_srgb[i]->failed &&
-          fs->variants_srgb[i]->npot_cube == m &&
+          fs->variants_srgb[i]->npot_cube == m && fs->variants_srgb[i]->depth == depth &&
           !memcmp(fs->variants_srgb[i]->compare, cmp, sizeof(cmp)) &&
           !memcmp(fs->variants_srgb[i]->swz, swz, sizeof(swz)))
          return fs->variants_srgb[i];
@@ -10855,10 +10913,11 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
    (*slot)->discard_pa = -1;
    (*slot)->depth_pa = -1;
    (*slot)->npot_cube = m;
+   (*slot)->depth = depth;
    memcpy((*slot)->compare, cmp, sizeof(cmp));
    memcpy((*slot)->swz, swz, sizeof(swz));
    (*slot)->ht_compiled = compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0,
-                                         shadow ? swz : NULL, 0, NULL, false, 0,
+                                         shadow ? swz : NULL, 0, NULL, false, depth,
                                          shadow ? cmp : NULL, 0, 0, 0, 0, false, false);
    if (!(*slot)->ht_compiled) {
       destroy_variant(ctx, *slot);

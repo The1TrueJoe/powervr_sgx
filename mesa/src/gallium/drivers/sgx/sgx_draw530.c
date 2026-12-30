@@ -1098,6 +1098,13 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (t->t1_format == SGX_TEXSTATE_FORMAT_A8 || t->t1_format == SGX_TEXSTATE_FORMAT_L8 ||
        t->t1_format == SGX_TEXSTATE_FORMAT_LA88)
       return false;
+   /* a depth texture's F32 words: 0x12 isn't F32 here (2026-12-30), so
+    * they are read as BGRA8 bytes and put back together in the program
+    * (sgx_program.c lower_ht_depth), NEAREST: bytes can't be mixed */
+   bool depth = sgx_tex_depth(view->texture->format);
+
+   if (depth)
+      t->t1_format = 0x0c;
    t->wrap_s = t->wrap_t = 2;
    if (sampler) {
       t->linear = sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
@@ -1105,6 +1112,8 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       t->wrap_s = ht_wrap(sampler->wrap_s);
       t->wrap_t = ht_wrap(sampler->wrap_t);
    }
+   if (depth)
+      t->linear = t->min_linear = t->mip_linear = false;
    if (atlas)
       t->wrap_s = t->wrap_t = ht_wrap(PIPE_TEX_WRAP_CLAMP_TO_EDGE);
    if (res->texture) {
