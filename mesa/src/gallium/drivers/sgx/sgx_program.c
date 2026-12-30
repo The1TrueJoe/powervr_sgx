@@ -9624,14 +9624,16 @@ sgx_create_shader_state(struct pipe_context *pctx,
       if (!fixed && so->ht_why)
          fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n",
                  so->ht_why);
-      /* (kept for an NPOT cube's variant, sgx_fs_for_ht) */
+      /* (kept for an NPOT cube's variant, or a shadow sampler's state's,
+       * sgx_fs_for_ht) */
       bool cube = false;
 
       nir_foreach_uniform_variable (var, ht_fs)
          cube |= glsl_type_is_sampler(glsl_without_array(var->type)) &&
                  glsl_get_sampler_dim(glsl_without_array(var->type)) ==
                     GLSL_SAMPLER_DIM_CUBE;
-      if (cube)
+      so->ht_shadow = shadow_units(ht_fs);
+      if (cube || so->ht_shadow)
          so->ht_nir = ht_fs;
       else
          ralloc_free(ht_fs);
@@ -10809,6 +10811,9 @@ struct sgx_pipe_shader *
 sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
 {
    struct sgx_pipe_shader **slot;
+   uint8_t cmp[PIPE_MAX_SAMPLERS] = {0};
+   uint16_t swz[PIPE_MAX_SAMPLERS] = {0};
+   bool shadow = false;
    uint32_t m = 0;
    unsigned unit;
 
@@ -10816,15 +10821,31 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
       return fs;
    BITSET_FOREACH_SET (unit, fs->ht_nir->info.textures_used, SGX_K_TEXSIZE_UNITS) {
       const struct pipe_sampler_view *v = ctx->views[unit];
+      const struct pipe_sampler_state *ss = ctx->samplers[unit];
 
       if (v && v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture))
          m |= 1u << unit;
+      /* a shadow unit's compare function and depth mode (the view's
+       * swizzle) are compiled in (lower_shadow_in_shader); fs has LEQUAL
+       * and none */
+      if (!v || !ss || !(fs->ht_shadow >> unit & 1))
+         continue;
+      if (ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE &&
+          ss->compare_func != PIPE_FUNC_LEQUAL)
+         cmp[unit] = ss->compare_func + 1;
+      if (v->swizzle_r != PIPE_SWIZZLE_X || v->swizzle_g != PIPE_SWIZZLE_Y ||
+          v->swizzle_b != PIPE_SWIZZLE_Z || v->swizzle_a != PIPE_SWIZZLE_W)
+         swz[unit] = 0x8000 | v->swizzle_r | v->swizzle_g << 3 |
+                     v->swizzle_b << 6 | v->swizzle_a << 9;
+      shadow |= cmp[unit] || swz[unit];
    }
-   if (!m)
+   if (!m && !shadow)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       if (fs->variants_srgb[i] && !fs->variants_srgb[i]->failed &&
-          fs->variants_srgb[i]->npot_cube == m)
+          fs->variants_srgb[i]->npot_cube == m &&
+          !memcmp(fs->variants_srgb[i]->compare, cmp, sizeof(cmp)) &&
+          !memcmp(fs->variants_srgb[i]->swz, swz, sizeof(swz)))
          return fs->variants_srgb[i];
    }
    slot = &fs->variants_srgb[fs->next_variant_srgb++ % ARRAY_SIZE(fs->variants_srgb)];
@@ -10834,8 +10855,11 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
    (*slot)->discard_pa = -1;
    (*slot)->depth_pa = -1;
    (*slot)->npot_cube = m;
-   (*slot)->ht_compiled = compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL,
-                                         false, 0, NULL, 0, 0, 0, 0, false, false);
+   memcpy((*slot)->compare, cmp, sizeof(cmp));
+   memcpy((*slot)->swz, swz, sizeof(swz));
+   (*slot)->ht_compiled = compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0,
+                                         shadow ? swz : NULL, 0, NULL, false, 0,
+                                         shadow ? cmp : NULL, 0, 0, 0, 0, false, false);
    if (!(*slot)->ht_compiled) {
       destroy_variant(ctx, *slot);
       *slot = NULL;
