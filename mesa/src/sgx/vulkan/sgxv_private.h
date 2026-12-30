@@ -566,6 +566,7 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(sgxv_sampler, base, VkSampler,
 #define SGXV_STAGE_SSBOS         4u  /* the storage buffers: Vulkan's floor */
 #define SGXV_UBOS_MAX            (SGXV_STAGE_UBOS + SGXV_STAGE_SSBOS)
 #define SGXV_IMAGES_MAX          4u /* storage images and storage texel buffers: Vulkan's floor */
+#define SGXV_BINDING_NUMBER_MAX  65536u /* the highest descriptor binding number, one past */
 #define SGXV_TEX_UNITS_MAX       SGX_DEP_TEX_UNITS /* images with their samplers */
 #define SGXV_DYNAMIC_BUFFERS_MAX 12u
 /* push constants: 128 bytes (Vulkan's floor), dwords of the programs' values */

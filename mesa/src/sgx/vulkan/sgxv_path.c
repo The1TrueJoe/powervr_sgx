@@ -255,6 +255,8 @@ usse2_finish(struct sgxv_device *dev, const struct sgx_shader *out, bool vertex,
 
       if (!sgx_hoist_eval(out->hoist, out->n_hoist, values, n_values, vals)) {
          *why = "its hoisted uniform expressions don't evaluate";
+         sgxws_code_free(dev->code_ctx, prog->code);
+         prog->code = 0;
          return false;
       }
       for (unsigned k = 0; k < prog->n_xsa544; k++)

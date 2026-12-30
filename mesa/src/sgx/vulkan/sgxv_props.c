@@ -229,7 +229,7 @@ sgxv_props_fill(const struct sgx_core *core,
    p->optimalBufferCopyRowPitchAlignment = SGXV_COPY_PITCH_ALIGN;
    p->nonCoherentAtomSize = SGXV_ATOM_BYTES;
 
-   /* sparse: none (docs/VULKAN.md) */
+   /* sparse: none (docs/porting/vulkan-sgx544.md) */
    p->sparseResidencyStandard2DBlockShape = false;
 
    /* views: a replay of the render each (sgxv_cmd.c "Views"); an instance's index is the draw's own count

@@ -82,6 +82,7 @@ struct sgxws_dev {
    bool state_always; /* every draw its own programs and TA state */
    bool grow_rings;
    bool no_ring_cap; /* SGX_DEBUG=noringcap (RING_SLOTS_CAP_BYTES) */
+   bool no_sec_reuse; /* SGX_DEBUG=nosecreuse */
    unsigned slots;
    int dry_run;
    bool fprint;   /* SGX_DEBUG=fprint: log a fingerprint per job */
@@ -262,6 +263,10 @@ struct sgxws_ctx {
    uint32_t last_blk[32];
    unsigned last_blk_n;
    uint32_t *last_u, last_u_cap, last_u_dwords, last_u_va;
+   /* that block's DMA program (for the task word it was built with), and
+    * the frame's last vertex secondary block with its program */
+   uint32_t last_u_task, last_u_sec, last_u_rows;
+   uint32_t *last_v, last_v_cap, last_v_dwords, last_v_va, last_v_task, last_v_sec, last_v_rows;
    /* the uniform blocks the frame has copied, by key (sgxws_ubo) */
    struct {
       uint64_t key;

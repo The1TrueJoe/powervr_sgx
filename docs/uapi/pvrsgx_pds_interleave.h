@@ -70,8 +70,10 @@ static inline unsigned int pvrsgx_pds_ds_word(unsigned int reg, int interleave_2
 	unsigned int k = pvrsgx_pds_ds_k(reg), ds1 = pvrsgx_pds_ds_ds1(reg);
 
 	if (interleave_2dwords)
-		return (k >> PDS_INTERLEAVE_2DWORDS_PAIR_LOG2) * PDS_INTERLEAVE_2DWORDS_ROW_WORDS +
-		       ds1 * PDS_INTERLEAVE_2DWORDS_DS1_OFFSET + (k & PDS_INTERLEAVE_WORD_EVEN_MASK);
+		return (k >> PDS_INTERLEAVE_2DWORDS_PAIR_LOG2) *
+		       PDS_INTERLEAVE_2DWORDS_ROW_WORDS +
+		       ds1 * PDS_INTERLEAVE_2DWORDS_DS1_OFFSET +
+		       (k & PDS_INTERLEAVE_WORD_EVEN_MASK);
 	return (k >> PDS_INTERLEAVE_8WORDS_BLOCK_LOG2) * PDS_INTERLEAVE_8WORDS_BLOCK_WORDS +
 	       ds1 * PDS_INTERLEAVE_8WORDS_DS1_OFFSET + (k & PDS_INTERLEAVE_8WORDS_IN_BLOCK_MASK);
 }
@@ -81,10 +83,11 @@ static inline unsigned int pvrsgx_pds_ds_rows(unsigned int n0, unsigned int n1,
 					      int interleave_2dwords)
 {
 	unsigned int n = n0 > n1 ? n0 : n1;
+	unsigned int blocks = (n + PDS_INTERLEAVE_8WORDS_PER_BLOCK - 1) /
+			      PDS_INTERLEAVE_8WORDS_PER_BLOCK;
 
 	return interleave_2dwords ? (n + 1) / PDS_INTERLEAVE_2DWORDS_PER_ROW :
-				    ((n + PDS_INTERLEAVE_8WORDS_PER_BLOCK - 1) /
-				     PDS_INTERLEAVE_8WORDS_PER_BLOCK) * PDS_INTERLEAVE_8WORDS_BLOCK_ROWS;
+				    blocks * PDS_INTERLEAVE_8WORDS_BLOCK_ROWS;
 }
 
 #endif /* PVRSGX_PDS_INTERLEAVE_H */

@@ -430,7 +430,7 @@ sgxv_GetPhysicalDeviceMemoryProperties2(
 {
    /* The GPU shares the system's memory. One heap, and one type: the CPU maps
     * every buffer, its mapping write-combined, and the kernel cleans and
-    * invalidates the GPU's caches around each job (docs/VULKAN.md,
+    * invalidates the GPU's caches around each job (docs/porting/vulkan-sgx544.md,
     * "host-coherent types") */
    props->memoryProperties = (VkPhysicalDeviceMemoryProperties){
       .memoryTypeCount = 1,
@@ -985,7 +985,9 @@ sgxv_AllocateMemory(VkDevice _device, const VkMemoryAllocateInfo *pAllocateInfo,
    VkResult r;
    int e;
 
-   if (pAllocateInfo->allocationSize > UINT32_MAX ||
+   /* (the size and its tail and alignment are one uint32) */
+   if (pAllocateInfo->allocationSize >
+          UINT32_MAX - SGXV_MEM_TAIL_BYTES - SGXV_IMAGE_ALIGN_BYTES ||
        pAllocateInfo->memoryTypeIndex)
       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
    mem = vk_device_memory_create(&dev->vk, pAllocateInfo, pAllocator,
