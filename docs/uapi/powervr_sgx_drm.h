@@ -903,13 +903,17 @@ struct drm_powervr_sgx_ext {
 /* &struct drm_powervr_sgx_ext_sgx544_zls, for sgx544 */
 #define DRM_POWERVR_SGX_EXT_SGX544_ZLS 9
 
+/* &struct drm_powervr_sgx_ext_sgx544_depth_bias, for sgx544 */
+#define DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS 10
+
 /**
  * struct drm_powervr_sgx_cmd_render - A render command
  *
  * Extensions: &struct drm_powervr_sgx_ext_sgx545_render,
  * &struct drm_powervr_sgx_ext_vis_results,
  * &struct drm_powervr_sgx_ext_sgx544_render,
- * &struct drm_powervr_sgx_ext_sgx544_zls.
+ * &struct drm_powervr_sgx_ext_sgx544_zls,
+ * &struct drm_powervr_sgx_ext_sgx544_depth_bias.
  */
 struct drm_powervr_sgx_cmd_render {
 	/** @head: The common head. */
@@ -1230,6 +1234,29 @@ struct drm_powervr_sgx_ext_sgx544_zls {
 
 	/** @flags: %DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG or 0. */
 	__u32 flags;
+
+	/** @_padding_14: Reserved. This field must be zero. */
+	__u32 _padding_14;
+};
+
+/**
+ * struct drm_powervr_sgx_ext_sgx544_depth_bias - Extension %DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS
+ *
+ * For &struct drm_powervr_sgx_cmd_render, on sgx544. Present, @unit_log2 sets
+ * the size of a polygon-offset unit for the render: 2^(unit_log2 + 23) float32
+ * steps at the pixel's depth. Without it the unit is the kernel's default, 2^3
+ * steps.
+ * Absent, its fields read as zero.
+ */
+struct drm_powervr_sgx_ext_sgx544_depth_bias {
+	/** @base: The common head. */
+	struct drm_powervr_sgx_ext base;
+
+	/**
+	 * @unit_log2: A unit is 2^(unit_log2 + 23) float32 steps at the pixel's
+	 * depth: -23 is one step, and -128 to 127 are taken.
+	 */
+	__s32 unit_log2;
 
 	/** @_padding_14: Reserved. This field must be zero. */
 	__u32 _padding_14;

@@ -103,6 +103,14 @@ struct pvrsgx_render_ctx {
 
 /* The largest render target, in pixels: LIMITS_GET's rt_max_width and height. */
 #define PVRSGX_RT_MAX_DIM	2048
+/*
+ * The SGX544's: 3072 a side. The TA clips geometry to its window range, which ends at 3072 pixels
+ * on each axis (its vertices are 16ths of a pixel biased by 1024 pixels, in 16 bits): past it a
+ * target's pixels are never drawn. The A31's SGX544MP2 renders 3072 x 3072 exactly and loses
+ * every pixel past x or y 3072 of wider ones (docs/porting/cores/sgx544-a31.md, "Render targets
+ * past 2048").
+ */
+#define PVRSGX_SGX544_RT_MAX_DIM	3072
 
 /* 16 MiB: the device's one PB holds every client's scenes (pvrsgx_render.c). */
 #define PVRSGX_PB_DEFAULT_PAGES	0x1000
@@ -302,6 +310,8 @@ void pvrsgx_render_job_done(struct pvrsgx_job *job);
 int pvrsgx_render_vis_init(struct drm_file *file, struct pvrsgx_job *job);
 /* The most samples a pixel an RT dataset may have on this device. */
 u32 pvrsgx_rt_max_samples(const struct pvrsgx_device *sdev);
+/* The largest side of a render target on this device, in pixels. */
+u32 pvrsgx_rt_max_dim(const struct pvrsgx_device *sdev);
 
 int pvrsgx_render_ctx_init(struct pvrsgx_device *sdev, struct pvrsgx_context *ctx, u32 pb_pages);
 u32 pvrsgx_pb_prewarm(struct pvrsgx_device *sdev);

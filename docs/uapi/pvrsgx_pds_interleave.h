@@ -34,13 +34,46 @@
 #ifndef PVRSGX_PDS_INTERLEAVE_H
 #define PVRSGX_PDS_INTERLEAVE_H
 
+/* An operand's unified register number: 0x00-0x3f DS0, 0x40-0x7f DS1, 0x80 on inputs. */
+#define PDS_INTERLEAVE_WORD_MASK	0x3fU
+#define PDS_INTERLEAVE_DS1_BASE		0x40
+#define PDS_INTERLEAVE_WORD_EVEN_MASK	0x1U	/* the word in its pair */
+
+/* The 2-dword layout: rows of DS0 DS0 DS1 DS1. */
+#define PDS_INTERLEAVE_2DWORDS_PER_ROW	2	/* DS0 words in a row */
+#define PDS_INTERLEAVE_2DWORDS_ROW_WORDS 4	/* words in a row */
+#define PDS_INTERLEAVE_2DWORDS_PAIR_LOG2	1	/* a row holds two words of each */
+#define PDS_INTERLEAVE_2DWORDS_DS1_OFFSET 2	/* DS1 two words after DS0 */
+
+/* The 8-word layout: blocks of DS0[0..7] then DS1[0..7]. */
+#define PDS_INTERLEAVE_8WORDS_PER_BLOCK	8	/* DS0 words in a block */
+#define PDS_INTERLEAVE_8WORDS_BLOCK_WORDS 16	/* words in a block */
+#define PDS_INTERLEAVE_8WORDS_BLOCK_ROWS 4	/* 16-byte rows in a block */
+#define PDS_INTERLEAVE_8WORDS_BLOCK_LOG2	3	/* a block holds eight words of each */
+#define PDS_INTERLEAVE_8WORDS_DS1_OFFSET 8	/* DS1 eight words after DS0 */
+#define PDS_INTERLEAVE_8WORDS_IN_BLOCK_MASK 0x7U
+
+/* An operand's word inside DS0 or DS1, 0-0x3f; inputs (0x80 on) read DS0. */
+static inline unsigned int pvrsgx_pds_ds_k(unsigned int reg)
+{
+	return reg & PDS_INTERLEAVE_WORD_MASK;
+}
+
+/* DS1's words start at 0x40; a DS1 operand's index is what is above it. */
+static inline unsigned int pvrsgx_pds_ds_ds1(unsigned int reg)
+{
+	return reg >= PDS_INTERLEAVE_DS1_BASE ? 1u : 0u;
+}
+
 static inline unsigned int pvrsgx_pds_ds_word(unsigned int reg, int interleave_2dwords)
 {
-	unsigned int k = reg & 0x3f, ds1 = reg >= 0x40 ? 1u : 0u;
+	unsigned int k = pvrsgx_pds_ds_k(reg), ds1 = pvrsgx_pds_ds_ds1(reg);
 
 	if (interleave_2dwords)
-		return (k >> 1) * 4 + ds1 * 2 + (k & 1);
-	return (k >> 3) * 16 + ds1 * 8 + (k & 7);
+		return (k >> PDS_INTERLEAVE_2DWORDS_PAIR_LOG2) * PDS_INTERLEAVE_2DWORDS_ROW_WORDS +
+		       ds1 * PDS_INTERLEAVE_2DWORDS_DS1_OFFSET + (k & PDS_INTERLEAVE_WORD_EVEN_MASK);
+	return (k >> PDS_INTERLEAVE_8WORDS_BLOCK_LOG2) * PDS_INTERLEAVE_8WORDS_BLOCK_WORDS +
+	       ds1 * PDS_INTERLEAVE_8WORDS_DS1_OFFSET + (k & PDS_INTERLEAVE_8WORDS_IN_BLOCK_MASK);
 }
 
 /* 16-byte data rows a program of @n0 DS0 words and @n1 DS1 words occupies. */
@@ -49,7 +82,9 @@ static inline unsigned int pvrsgx_pds_ds_rows(unsigned int n0, unsigned int n1,
 {
 	unsigned int n = n0 > n1 ? n0 : n1;
 
-	return interleave_2dwords ? (n + 1) / 2 : ((n + 7) / 8) * 4;
+	return interleave_2dwords ? (n + 1) / PDS_INTERLEAVE_2DWORDS_PER_ROW :
+				    ((n + PDS_INTERLEAVE_8WORDS_PER_BLOCK - 1) /
+				     PDS_INTERLEAVE_8WORDS_PER_BLOCK) * PDS_INTERLEAVE_8WORDS_BLOCK_ROWS;
 }
 
 #endif /* PVRSGX_PDS_INTERLEAVE_H */
