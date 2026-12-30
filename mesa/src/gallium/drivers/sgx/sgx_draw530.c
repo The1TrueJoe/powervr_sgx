@@ -1372,7 +1372,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    struct draw_vertex_shader *dvs;
    struct ht_stage *st;
 
-   if (fs && !(fs = sgx_fs_for_ht(ctx, fs))) {
+   if (fs && !(fs = sgx_fs_for_ht(ctx, fs, u_reduced_prim(info->mode) == MESA_PRIM_TRIANGLES))) {
       ht_cant_sample(ctx);
       return;
    }

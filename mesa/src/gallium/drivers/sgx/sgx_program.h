@@ -117,7 +117,8 @@ struct sgx_pipe_shader *sgx_fs_for(struct sgx_context *ctx,
 /* A host-tiled core's fragment shader, or a variant for F32 depth
  * samples, NPOT cube atlases (lower_npot_cube_ht) and the LOD of
  * mipmapped cube samples (lower_dep_lod). NULL on failure. */
-struct sgx_pipe_shader *sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs);
+struct sgx_pipe_shader *sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs,
+                                      bool tris);
 
 /* A USSE2 program as the draw needs it: made again when the values it was made
  * for have changed: the constant buffer dwords it reads (per-value immediates
