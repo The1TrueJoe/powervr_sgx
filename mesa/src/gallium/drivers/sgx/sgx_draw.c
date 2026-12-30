@@ -171,8 +171,7 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
          sgxws_bo_free(screen->dev, &ctx->ms_zls);
       }
       if (!sgxws_bo_valid(&ctx->ms_zls)) {
-         if (sgxws_resource_alloc(screen->dev, ctx->hw, &ctx->ms_zls, SGXWS_MEM_ZLS,
-                                  bytes, 0x1000))
+         if (sgxws_bo_alloc(screen->dev, &ctx->ms_zls, SGXWS_MEM_ZLS, bytes, 0x1000))
             return false;
          ctx->ms_zls_bytes = bytes;
       }
@@ -193,8 +192,7 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
       zs->zls_samples = 0;
    }
    if (!sgxws_bo_valid(&zs->zls)) {
-      if (sgxws_resource_alloc(screen->dev, ctx->hw, &zs->zls, SGXWS_MEM_ZLS,
-                               bytes, 0x1000))
+      if (sgxws_bo_alloc(screen->dev, &zs->zls, SGXWS_MEM_ZLS, bytes, 0x1000))
          return false;
       zs->zls_bytes = bytes;
    }

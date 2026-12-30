@@ -646,9 +646,6 @@ const struct sgxws_device_info *sgxws_dev_info(const struct sgxws_dev *d);
 
 int sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
                    uint32_t size, uint32_t align);
-/* With the screen lock held, retry after releasing idle parameter buffers. */
-int sgxws_resource_alloc(struct sgxws_dev *d, struct sgxws_ctx *c, struct sgxws_bo *bo,
-                         enum sgxws_mem mem, uint32_t size, uint32_t align);
 /* a CPU mapping (the fbdev framebuffer) made a render target; services only
  * (-ENOTSUP) */
 int sgxws_bo_wrap(struct sgxws_dev *d, struct sgxws_bo *bo, void *cpu,

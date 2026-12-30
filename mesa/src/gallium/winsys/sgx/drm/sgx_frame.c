@@ -94,11 +94,23 @@ u8(float x)
 
 /* ------------------------------------------------------------------ memory */
 
+/* The host tiler's parameter buffers, which each slot keeps, take the general
+ * heap's addresses. When it is full the idle ones are released
+ * (sgxws_ht_trim) and the allocation is tried again. The caller holds the
+ * screen lock. */
 int
 sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
                     enum sgx_heap heap, uint32_t attribs, uint32_t size,
                     uint32_t align)
 {
+   if (heap == SGX_HEAP_GENERAL && d->ht_ctx) {
+      int e = d->kif->bo_alloc(d, bo, heap, attribs | SGXWS_ALLOC_RECOVERS, size, align);
+
+      if (e != -ENOMEM)
+         return e;
+      if (sgxws_ht_trim(d->ht_ctx) && d->verbose)
+         mesa_logi("sgx: trimmed idle parameter buffers for %#x bytes", size);
+   }
    return d->kif->bo_alloc(d, bo, heap, attribs, size, align);
 }
 
@@ -136,33 +148,9 @@ texture_heap_full(void)
    }
 }
 
-/* Color, texture and depth buffers compete with the host tiler's
- * parameter buffers for the same virtual addresses. On allocation
- * pressure reclaim those buffers through the context's idle wait. */
-static int
-general_alloc(struct sgxws_dev *d, struct sgxws_ctx *c, struct sgxws_bo *bo,
-              uint32_t flags, uint32_t size, uint32_t align)
-{
-   if (c && c->ht) {
-      int e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, flags | SGXWS_ALLOC_RECOVERS,
-                                   size, align);
-
-      if (e != -ENOMEM)
-         return e;
-      if (!sgxws_ht_trim(c)) {
-         if (d->verbose)
-            mesa_logi("sgx: no idle parameter buffers to release for %#x bytes", size);
-         return e;
-      }
-      if (d->verbose)
-         mesa_logi("sgx: trimmed idle parameter buffers for %#x bytes", size);
-   }
-   return sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, flags, size, align);
-}
-
-static int
-bo_alloc(struct sgxws_dev *d, struct sgxws_ctx *c, struct sgxws_bo *bo,
-         enum sgxws_mem mem, uint32_t size, uint32_t align)
+int
+sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
+               uint32_t size, uint32_t align)
 {
    /* a color buffer's attributes; a scanout one's memory contiguous */
    const uint32_t color = SGXWS_ATTRIBS_COLOR |
@@ -197,7 +185,7 @@ bo_alloc(struct sgxws_dev *d, struct sgxws_ctx *c, struct sgxws_bo *bo,
             texture_heap_full();
       }
       if (e)
-         e = general_alloc(d, c, bo, color, size, align);
+         e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, color, size, align);
       if (!e)
          sgxws_bo_prepare_target(d, bo);
       return e;
@@ -205,29 +193,15 @@ bo_alloc(struct sgxws_dev *d, struct sgxws_ctx *c, struct sgxws_bo *bo,
       e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_TEXTURE, 0x3, size, align);
       if (e) {
          texture_heap_full();
-         e = general_alloc(d, c, bo, 0x3, size, align);
+         e = sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, 0x3, size, align);
       }
       return e;
    case SGXWS_MEM_VERTEX:
-      return general_alloc(d, c, bo, 0x1, size, align);
+      return sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, 0x1, size, align);
    case SGXWS_MEM_ZLS: /* the 3D writes it: read and write */
-      return general_alloc(d, c, bo, 0x3, size, align);
+      return sgxws_bo_alloc_heap(d, bo, SGX_HEAP_GENERAL, 0x3, size, align);
    }
    return -EINVAL;
-}
-
-int
-sgxws_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgxws_mem mem,
-               uint32_t size, uint32_t align)
-{
-   return bo_alloc(d, NULL, bo, mem, size, align);
-}
-
-int
-sgxws_resource_alloc(struct sgxws_dev *d, struct sgxws_ctx *c, struct sgxws_bo *bo,
-                     enum sgxws_mem mem, uint32_t size, uint32_t align)
-{
-   return bo_alloc(d, c, bo, mem, size, align);
 }
 
 int
@@ -247,8 +221,14 @@ int
 sgxws_bo_import(struct sgxws_dev *d, struct sgxws_bo *bo, int dmabuf_fd,
                 uint32_t size)
 {
-   return d->kif->bo_import ? d->kif->bo_import(d, bo, dmabuf_fd, size)
-                            : -ENOTSUP;
+   if (!d->kif->bo_import)
+      return -ENOTSUP;
+   int e = d->kif->bo_import(d, bo, dmabuf_fd, size);
+
+   /* (its addresses may be the general heap's: sgxws_bo_alloc_heap) */
+   if (e == -ENOMEM && d->ht_ctx && sgxws_ht_trim(d->ht_ctx))
+      e = d->kif->bo_import(d, bo, dmabuf_fd, size);
+   return e;
 }
 
 int

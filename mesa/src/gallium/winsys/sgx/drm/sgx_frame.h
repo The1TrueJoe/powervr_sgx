@@ -77,6 +77,8 @@ struct sgxws_dev {
    uint8_t usse_window_log2;      /* each code base's window (the pixel heap's) */
    bool doutu_offset_bytes;       /* a DOUTU's code offset is in bytes */
    int verbose;
+   struct sgxws_ctx *ht_ctx; /* the host-tiled context, whose idle parameter buffers
+                              * sgxws_bo_alloc_heap may release */
    bool flush_rt; /* sgxws_dev_options */
    unsigned frame_gap_us;
    bool state_always; /* every draw its own programs and TA state */
@@ -432,6 +434,7 @@ uint32_t sgxws_usse_upload_win(struct sgxws_ctx *c, bool vertex, const uint32_t 
 bool sgxws_code_ready(struct sgxws_ctx *c, bool vertex, uint32_t bytes);
 /* bytes of the PDS pixel ring for this frame: the device address, the CPU's in *cpu */
 uint32_t sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu);
+
 
 /* host-tiled frames (sgx_frame530.c) */
 int sgxws_ht_init(struct sgxws_ctx *c);

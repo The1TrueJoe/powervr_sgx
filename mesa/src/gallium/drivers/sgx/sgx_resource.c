@@ -236,7 +236,7 @@ tex_bo_make(struct sgx_screen *screen, struct sgx_resource *res)
    int e;
 
    simple_mtx_lock(&screen->lock);
-   e = sgxws_resource_alloc(screen->dev, screen->hw, &res->bo, SGXWS_MEM_TEXTURE, bytes, 0x1000);
+   e = sgxws_bo_alloc(screen->dev, &res->bo, SGXWS_MEM_TEXTURE, bytes, 0x1000);
    simple_mtx_unlock(&screen->lock);
    if (e) {
       memset(&res->bo, 0, sizeof(res->bo));
@@ -350,7 +350,7 @@ sgx_resource_create(struct pipe_screen *pscreen,
 
       res->stride = res->pitch * util_format_get_blocksize(templ->format);
       simple_mtx_lock(&screen->lock);
-      e = sgxws_resource_alloc(screen->dev, screen->hw, &res->bo,
+      e = sgxws_bo_alloc(screen->dev, &res->bo,
                          contig ? SGXWS_MEM_SCANOUT : SGXWS_MEM_RENDER_TARGET,
                          align(res->stride * templ->height0, 4096), 0x1000);
       simple_mtx_unlock(&screen->lock);
@@ -1547,8 +1547,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
    if (sgxws_bo_valid(&res->zls) && res->zls_bytes < bytes)
       sgxws_bo_free(screen->dev, &res->zls);
    if (!sgxws_bo_valid(&res->zls)) {
-      if (sgxws_resource_alloc(screen->dev, screen->hw, &res->zls, SGXWS_MEM_ZLS, bytes,
-                         0x1000)) {
+      if (sgxws_bo_alloc(screen->dev, &res->zls, SGXWS_MEM_ZLS, bytes, 0x1000)) {
          simple_mtx_unlock(&screen->lock);
          return -ENOMEM;
       }

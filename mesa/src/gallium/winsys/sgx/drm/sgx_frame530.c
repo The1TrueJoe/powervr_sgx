@@ -337,6 +337,7 @@ sgxws_ht_init(struct sgxws_ctx *c)
       return -ENOMEM;
    }
    c->ht = h;
+   c->dev->ht_ctx = c;
    return 0;
 }
 
@@ -356,6 +357,7 @@ sgxws_ht_fini(struct sgxws_ctx *c)
    free(h->relocs);
    free(h);
    c->ht = NULL;
+   c->dev->ht_ctx = NULL;
 }
 
 void
@@ -883,7 +885,7 @@ pixel_event(struct sgxws_ctx *c, uint32_t pbe_va, bool one_tile, uint32_t *rows)
 bool
 sgxws_ht_trim(struct sgxws_ctx *c)
 {
-   if (!c || !c->ht || sgxws_wait_idle(c, 2000))
+   if (sgxws_wait_idle(c, 2000))
       return false;
 
    bool freed = false;
@@ -910,12 +912,8 @@ pb_room(struct sgxws_ctx *c, uint32_t size)
       sgxws_bo_free(c->dev, &h->pb[s]);
    h->pb_size[s] = 0;
    size = (size + 0xfff) & ~0xfffu;
-   e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL,
-                           0x1 | SGXWS_ALLOC_HIGH | SGXWS_ALLOC_RECOVERS, size, HT_PB_ALIGN);
-   if (e == -ENOMEM && sgxws_ht_trim(c)) {
-      e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL,
-                              0x1 | SGXWS_ALLOC_HIGH, size, HT_PB_ALIGN);
-   }
+   e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL, 0x1 | SGXWS_ALLOC_HIGH, size,
+                           HT_PB_ALIGN);
    if (e)
       return e;
    h->pb_size[s] = size;
