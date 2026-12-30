@@ -367,19 +367,19 @@ The stage scripts sum it over the window with the busy columns.
 | `sgx544_ta_spin_us` | 0644 | 200 | 0 |
 | `sgx544_ta_finish_poll_us` | 0644 | 20 | 0 |
 | `sgx544_pb_halves` | 0444 | 0 | a |
-| `sgx544_overlap` | 0444 | 0 | b, c |
+| `sgx544_overlap` | 0444 | -1: by the image (§13) | b, c |
 | `sgx544_ovl_ta_inval` | 0644 | 1 | c |
 | `sgx544_ovl_3d_inval` | 0644 | 1 | c |
 | `sgx544_ovl_load_sel` | 0644 | 0 | c |
 | `sgx544_ovl_begin_late` | 0644 | 0 | c |
 | `sgx544_ovl_dealloc` | 0644 | 1 | c |
 | `sgx544_ovl_log` | 0644 | 0 | c |
-| `sgx544_ovl_one_list` | 0444 | 0 | §12 |
+| `sgx544_ovl_one_list` | 0444 | -1: as `sgx544_overlap`'s pick (§13) | §12 |
 | `sgx544_ovl_list_check` | 0644 | 0 | §12 |
 | `sgx544_ovl_load_wait_us` | 0644 | 0 | §12 |
 
-No microkernel change: the render image (sgx544_ukernel-render.bin) as
-today.
+The microkernel image picks the default (§13): mode 2 on the one list needs one that leaves the
+3D's pages and the TA's events to the host (features 0x600); with any other image the default is mode 0.
 
 ## 8. Page faults with list 0 idle (cmb5's full glmark2 run)
 
@@ -727,3 +727,56 @@ the list walked in memory at the hand-overs (`sgx544_ovl_list_check`):
 So the TA may not take pages while the 3D returns them. Returning them all at the render's end
 isn't enough either, when that falls in the next scene's kicks. They are returned between the
 TA and the next 3D instead (ta-3d-single-list.md §9 and §10).
+
+## 13. Overlap by default: the image picks, and the check list
+
+The kernel's defaults are now `sgx544_overlap=-1` and `sgx544_ovl_one_list=-1`: the module
+picks by the microkernel image it loads. An image whose features have both the host's release
+(bit 9) and the host's events (bit 10), `PVRSGX_UKFW_FEATURES_FOR_ONE_LIST`, gets mode 2 on the
+one free list, the form of ta-3d-single-list.md §10-12, which ran its 54 long comparisons with no
+hang, fault or wrong frame. Any other image gets mode 0, the serial path, untouched: the
+installed image (md5 8136e31a, features 0x182) keeps today's behavior with the new module. An
+explicit value of either parameter is taken as before; `sgx544_ovl_one_list=1` with an image
+that lacks the two bits warns once, since a TA beside a 3D can then break the list (§12).
+
+The halves (`sgx544_pb_halves=1`) stay opt-in. Their scenes share one page count, and that hangs
+a TA beside a 3D now and then (§12); nothing picks them by default.
+
+**The image.** `ukernel/build.py` builds the one-list image from this tree byte for byte as the
+one that ran those tests (md5 a310122f, features 0x682): the options of 8136e31a
+(`UK_XFER_CONST_DROP=0x63c,0x480 UK_TA_FINISH_GUARD=1 UK_USSE2_GUESS=idf`) with
+`UK_XR_RELEASE_BY_HOST=1 UK_HOST_EVENTS=1` in place of `UK_HOST_TA_EVENTS=1`, packed with
+features 0x682. With the same tree and assembler, 8136e31a comes out byte for byte too. Making
+overlap the tablet's default is then a matter of installing that image, with a module that has
+this change; a module without it would run the image serially.
+
+**The check list.** Each item says how it is shown, and whether it has been.
+
+| | check | how | shown |
+|---|---|---|---|
+| 1 | the installed image keeps the serial path | the module with no parameters: no "overlap mode" line, one PB of the size asked for | job-ovl1 |
+| 2 | the one-list image turns it on | the same module and parameters, image a310122f: "mode 2, one free list", the PB twice the size | job-ovl1 |
+| 3 | frames are right | sm_jelly's CHECK lines at 800x600 and 2048x1536, and vkcube's saved frames at the same frame numbers, the same as with overlap off | job-ovl1 |
+| 4 | no time-out, reset, fault or lost device | every run's kernel log | job-ovl1 |
+| 5 | the list stays right | `sgx544_ovl_list_check=1` in one sm_jelly run: no list found wrong | job-ovl1; §12 of the single list (54 runs) |
+| 6 | two processes (two VMs) | two sm_jelly at once: the held job's turn (§12) | job-ovl1; the single list's nine two-client runs |
+| 7 | the GL and dEQP results | pass50 and fbo50 against the baselines | job-ovl1 |
+| 8 | Vulkan and GL presenting on the panel | vkcube, glcube: frame times, the job ring's TA beside the 3D | job-ovl1 |
+| 9 | out of pages beside a 3D | 200 pages asked for, the jellyfish twice | the single list §11 (21 times in each of three runs) |
+| 10 | Weston between a client's frames | glmark2 under Weston, the scanout checked | job-ovl2: jellyfish 25 -> 27, desktop blur 23 -> 24 (scores), 0 wrong, 0 late |
+| 11 | a reset while both run; a client killed mid-scene | a scene larger than the buffer beside a 3D (12); a killed sm_jelly | killed client: job-ovl2 (the next client right); the reset: job-ovl3 |
+| 12 | a scene larger than the whole buffer | `SGX_PB_PAGES` small, every fifth scene twelve jellyfish: times out and resets, as with overlap off (no partial render); the next client right | job-ovl3 |
+| 13 | a long soak | glmark2 jellyfish under Weston for 25 minutes; hours with the dEQP GLES2 lists still to do | job-ovl3 |
+| 14 | other core counts | three cores (SGX544MP3), one core (only per-core scenes overlap; Mesa makes no others now) | not yet |
+
+Items 10 to 13 are what to show before the image is installed as the default; 14 before another
+board gets an image with the two bits.
+
+**Results.** job-ovl1 and job-ovl2 (2026-12-24): every check of items 1 to 8, 10 and the killed client
+held, with no time-out, reset, fault or lost device. sm_jelly pipelined, ms a frame, installed image
+against the one-list image: 800x600 7.21 -> 6.80, 1024x768 10.03 -> 9.63, 2048x1536 31.21 -> 30.28.
+vkcube unpaced 38.8 -> 40.4 FPS, glcube 39.7 -> 41.2; paced vkcube still holds two vblanks (292 of
+298). The TA beside a 3D takes 1.5 -> 2.2-2.9 ms and the 3D 5.6 -> 6.7 ms at 800x600, and the frame
+still gains, so the module needs no pick by render size. `sgx544_ovl_list_check=1` costs about 2 ms
+a frame here (8.75 ms): it walks the whole one list, uncached, at each scene's start and hand-over, so
+runs that time overlap leave it off.

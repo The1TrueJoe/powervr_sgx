@@ -5170,7 +5170,7 @@ needed for one lane.
 `sgx_e3probe544` (mesa/tests) sends 48 values through a vertex program and reads the results
 back by transform feedback, then reads three volumes at every texel's middle through the
 driver's tile image and compares every pixel (job-es3p, runs-2026-12-20/gl3/res/e3pa.log and
-e3pt.log). The emulator (a31-emu-cube 2064dfff) now gives the tablet's answer for all of it.
+e3pt.log). The emulator (the `emu-cube` build) now gives the tablet's answer for all of it.
 
 **fract** (class 0x01 sub-op 2) of an infinity is NaN (0x7fffffff), of a zero +0. Of a negative
 value it is x - floor(x) rounded up, not to nearest: fract(-0.1) is 0x3f666667, fract(-1e-7)
