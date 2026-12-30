@@ -101,6 +101,8 @@ struct sgxtex_blit_ctx {
 	uint32_t bg;		/* background-object block, general heap, 24 words */
 	uint32_t pds_secondary;	/* PDS pixel heap: the context's secondary program (1 data row) */
 	uint32_t pds_primary;	/* PDS pixel heap: the background pixel program (16 words) */
+	uint32_t pds_primary_copy;	/* --copy --probe: the copy round's program, submit()'s last write
+					 * of it (the free-standing copy, not the clear's) */
 	uint32_t pds_event;	/* PDS pixel heap: the pixel-event program (5 data rows, 1 code unit) */
 	uint32_t copy_use;	/* pixel-shader heap: `phas.i #0, #0; mov o0, pa0 [end]` */
 	uint32_t eot_use;	/* pixel-shader heap: the end-of-tile program (14 words) */
@@ -240,6 +242,7 @@ extern const uint32_t sgxtex_nop_shader[4];	/* phas.i #0, #0; nop [end] */
 extern const uint32_t sgxtex_emit_shader[6];	/* phas.i #0, #0; limm r0, #0; emit.t0 r0, #0, r0 [end] */
 
 /* DOUTU word 0 for a pixel-shader-heap program (PDS.md): temporaries in fours at b24 */
+uint32_t sgxtex_doutu_movs(uint32_t row);
 uint32_t sgxtex_doutu(uint32_t use_addr, uint32_t temps);
 
 /* ---- another core ---- */
@@ -262,6 +265,25 @@ struct sgxtex_core {
 	uint32_t pe_dma[2];		/* bring-up: end of tile DMAs these (address, control) into pa, not DOUTA */
 	int pe_ptoff_eot;		/* bring-up: the ptoff event runs the end-of-tile program too */
 	uint32_t pe_eot_w0_or;		/* bring-up: bits ORed into the end-of-tile task's DOUTU word 0 */
+	int usse2;			/* USSE2 (SGX544): the programs below are USSE1, use sgxtex_usse2_* */
+	/*
+	 * The background block's PDS words (0 and 2) as the program's full device
+	 * address >> 4, no row count (SGX544, C); bg_rows_shift (bring-up), if not
+	 * 0, puts the rows back at that bit.
+	 */
+	int bg_pds_full;
+	uint32_t bg_rows_shift;
+	/*
+	 * Bring-up (SGX544), values to test, each off at 0: bg_rows_set puts
+	 * bg_rows[0] (word 0, the secondary) and bg_rows[1] (word 2, the
+	 * primary) at bg_rows_shift instead of the programs' data rows; bg_pctl
+	 * replaces the block's word 1 (pixel control); bg_object makes the
+	 * background an object, in the SGX530's form.
+	 */
+	int bg_rows_set;
+	uint32_t bg_rows[2];
+	uint32_t bg_pctl;
+	int bg_object;
 	int pbe_words_545;		/* with sgx530: the PBE words in the SGX545's form (the SGX535) */
 };
 void sgxtex_set_core(const struct sgxtex_core *c);
@@ -277,5 +299,35 @@ uint32_t sgxtex_pds_layout(uint32_t *dst, const uint32_t *src, uint32_t rows, ui
 
 /* a background pixel program (3 data rows, as the blit's) that runs use_addr's shader, no iterations */
 void sgxtex_clear_pixel_program(uint32_t *pds, uint32_t use_addr);
+/* as that one, with the task's count (DOUTU word 0's b24-31) set to temps (rounded up to 4) */
+void sgxtex_clear_pixel_program_temps(uint32_t *pds, uint32_t use_addr, uint32_t temps);
+
+/* ---- USSE2 (SGX544): only words mesa/src/sgx/isa/sgx2.xml encodes ---- */
+
+/*
+ * The end of a USSE2 program: `nop [end]` (h18), with end_word the word
+ * 00000000 fa440700 before it, which an SGX544 EDM task needs before its end
+ * (docs/porting/cores/sgx544-a31.md); whether a pixel task does is open.
+ * Returns the words written (2 or 4).
+ */
+uint32_t sgxtex_usse2_nop(uint32_t *out, int end_word);
+/* limm rN, #imm (2 words) */
+void sgxtex_usse2_limm(uint32_t *out, uint32_t reg, uint32_t imm);
+/*
+ * A clear made of stores (docs/porting/first-output.md, step 3): color into
+ * the w x h block of 32-bit pixels at addr, pitch pixels a row, with
+ * st.a.d [moe] (base + 4·i), then wdf and the end. Every instance writes the
+ * whole block. r0-r3 only. A full-width block is one loop (w·h up to 65535),
+ * anything else one loop a row (w up to 65535); then 16 nops, so the program
+ * is longer than the blit's inline slot and gets a code object of its own.
+ * tools/first-output/clear_stores.py --usse2 writes the same as sgx2-asm
+ * source. Returns the words written, 0 if it doesn't fit in max_words or
+ * a counter would overflow.
+ */
+uint32_t sgxtex_usse2_clear_stores(uint32_t *out, uint32_t max_words, uint32_t addr, uint32_t color,
+				   uint32_t w, uint32_t h, uint32_t pitch, int end_word);
+/* limm r0, #addr; limm r1, #val; st.a.d r0, #0, r1 [moe]; wdf: one word stored (8 words) */
+#define SGXTEX_USSE2_PROBE_WORDS 8
+void sgxtex_usse2_probe_store(uint32_t *out, uint32_t addr, uint32_t val);
 
 #endif

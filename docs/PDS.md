@@ -10,6 +10,9 @@ their data segments and their instruction set on the Cedarview DDK 1.7 SGX545.
 
     python3 tools/pds/dis.py CAPTURE.bin [--kick N] [--raw]
     python3 tools/pds/dis.py --words 87000000 90000006 07000203 af000000
+    python3 tools/pds/dis.py --sgx544 --words 07000985 87800000 90800004 af000000
+
+`--sgx544` reads the words as an SGX544 event or emitted program ("On the SGX544" below).
 
 Each fact carries one of these tags:
 
@@ -458,7 +461,7 @@ and every field below that it sets is hardware.
 | program | seen in captures | open stack |
 |---|---|---|
 | **vertex fetch**: per stream `MUL16 ds1[0x32], in0/in1 . lo, stride`, then per element `MOVS.x DOUTD (addr, ctrl, ds1[0x32])`, then `MOVS.cc3 DOUTU`, HALT. Optional instance divisor (reciprocal MUL/SHR/ADD), power-of-two shift (SHR), 32-bit index/stride splits, and DOUTA of in0/in1 | yes: all vertex programs | builds the per-vertex form (no instancing) |
-| **pixel program**: DOUTU, then per iterated input a DOUTI and, for samples, a DOUTT (merging a sample into the preceding iteration when it can) | yes | builds it |
+| **pixel program**: DOUTU, then per iterated input a DOUTI and, for samples, a DOUTT (merging a sample into the preceding iteration when it can) | yes | builds it (plain iterations then a merged sample: the DOUTT reads data row 2, words 8-11; sgx544-a31.md "A sample merged after plain iterations") |
 | **secondary / state**: optional DOUTD (uniforms, state), then DOUTU | yes: 0x2e0061a0, 0x30401120 | builds it |
 | VDM type 6: DOUTA (0x2000, 0), 3 × DOUTA (x, 0x100), DOUTU | yes: 0x30400000 | builds it (TA terminate) |
 | the **pixel-event** program (0xc4 bytes) with its data words patched | yes: 0x2e006000 | builds its own (below) |
@@ -499,6 +502,61 @@ The `cap` pattern ran on a CE5300 board, 2026-10-27. All runs rc=0.
 | attr3 | 4 streams: vec2, vec4, vec3, float | 4 MUL16/DOUTD pairs, strides 8/16/12/4, attr regs 0/12/4/8 |
 | attri | same, interleaved client array | identical PDS: GL de-interleaves client arrays into separate VB copies |
 | vary2 | vec4 + vec2 varyings | two DOUTIs, tc0 ×4 then tc1 ×2 (last) |
+
+## On the SGX544
+
+The A31's SGX544MP2 runs the same instruction set with some fields read
+differently, settled on the hardware for the event program and the programs a
+USSE `emit` starts (docs/porting/cores/sgx544-a31.md, "The emit's control word",
+"Event programs with several data rows", "A DOUTD in an emitted program" and "Round
+3"; docs/porting/cores/usse2-isa.md "Round 3" for the ALU):
+
+- An event program's code starts at word 4 x `EVENT_PDS_DATA0`; an emitted
+  program's after the data rows that bits 23 up of the emit's control word count.
+  Every word of the program loads into the data store whatever the row count; row
+  r is DS0 words 2r, 2r+1 at program words 4r, 4r+1 and DS1's at 4r+2, 4r+3. A zero
+  word runs as a skipped MOVS.
+- A DOUTU and a DOUTD take their first word by MOVS b10-11 and their second by
+  b8-9, the selects DOUTA has (round 3): 0 src1.lo, 1 src1.hi (src1's row, b18-23, of
+  DS0), 2 src2.lo, 3 src2.hi (src2's row, b12-17, six bits, of DS1). The usual
+  0x07000185 takes src1's pair; 0x07000985 takes src2.lo and then src1.hi, the
+  second DS0 word of the row. A low byte of 0x45 did what 0x85 does. The DOUTD's two
+  words are the address and the control word, whose count less one is b0-7 and
+  whose first register is b8-15; the words go to the started task's primaries (b25
+  sent nothing to its secondaries), or, when the USSE `emit` that started the
+  program has h7 set, to the core's secondaries from that register, where they stay
+  for later tasks.
+- The DOUTU's second word's b0 lifts the ten-memory-operation limit of the task it
+  starts, an event program's task as well as an emitted one's (clear: ten; the
+  event program's 0x04000000 is limited, 0x04000001 is not).
+- DOUTA's value is select b10-11 and its control word select b8-9 (0, 1: src1's
+  pair; 2, 3: src2's); it writes the primary in the control word's b8-15, and
+  nothing when the control word has b16 up set.
+- Rows 0x20 up are the inputs, through src1 and src2 alike: in0 tells the cause
+  (0x00010000 an `EVENT_KICK2`, 2 the event timer, whose run flag and count are then
+  in4).
+  A doorbell start (`EVENT_KICK`, 0x0ac8, with a mapped word in `EVENT_KICKER`,
+  0x0ac4) has in0 = 0 and in2 = 0x40 | n << 16, n the doorbells since the reset
+  before this one; an `EVENT_KICK2` start has the same count in in2's b16 up. An
+  emitted program has the emit's third word as in0 (its b0-23) and in2 (its
+  b24-31), in1 and in3 0.
+- TST with S1 0x80 + 2k reads in(k). The ALU's S1 (b16-23) counts 16-bit halves
+  of DS0 (S1 0x38 is DS0 word 28's low half), and its destination (b0-8) counts DS0
+  words. A TST sees an ALU write outside the program's own data rows (OR to 0x10,
+  then TST S1 0x20); it does not see one inside them, and no DOUT MOVS or DOUTA has
+  seen any ALU write. DS words past the fetched program hold stale values. BRA's
+  condition 0 takes p0, b23 inverts it and its target (b0-22) counts words from the
+  first code word.
+- A changed event program at the same address is not fetched again until a
+  reset: the old one runs.
+
+Open: whether the SGX544's 3D-side programs read MOVS this way (the winsys builds
+them with this page's SGX545 fields, and they run), the DOUTU's third word and MOVS
+b6-7, a DOUTD with x2, where a DOUTD's words go in a program that starts no task,
+the ALU's S2 (b9-15 with b8) and how DS1 maps, and where ALU writes inside the
+program's data rows go.
+`tools/ukernel/pds.py` (`PDS544`) runs such programs; the tracking list is
+docs/porting/cores/isa-tools-status.md.
 
 ## Open questions
 

@@ -61,5 +61,55 @@ int main(void)
 			printf("\n");
 		}
 	}
+	{
+		/* the SGX544's clear of stores: check_c.py assembles clear_stores.py --usse2 to compare */
+		static const uint32_t cl[][6] = { { 0x3000a000, 0xff00ff00, 64, 64, 64, 1 },
+						  { 0x3000a000, 0x12345678, 16, 16, 64, 1 },
+						  { 0x30010000, 0xcafef00d, 1, 1, 64, 0 } };
+		uint32_t w[2048];
+
+		for (unsigned i = 0; i < sizeof cl / sizeof *cl; i++) {
+			uint32_t n = sgxtex_usse2_clear_stores(w, 2048, cl[i][0], cl[i][1], cl[i][2], cl[i][3],
+							       cl[i][4], cl[i][5]);
+
+			printf("usse2clear %#x %#x %u %u %u %u", cl[i][0], cl[i][1], cl[i][2], cl[i][3], cl[i][4],
+			       cl[i][5]);
+			for (uint32_t j = 0; j < n; j++)
+				printf(" %#x", w[j]);
+			printf("\n");
+		}
+	}
+	{
+		/*
+		 * The SGX544 forms powervr_sgx_blit -b tests (values to test, not facts): the
+		 * block's PDS words with the rows field at bit 28, the pixel control word, the
+		 * background as an object, for a 64x64 target. Checked here, not by check_c.py.
+		 */
+		struct sgxtex_core k = { .pds_base = 0xf0000000, .use_base = 0xe0000000, .use_window_log2 = 19,
+					 .pds_8word = 1, .tile_w_log2 = 4, .usse2 = 1, .bg_pds_full = 1,
+					 .bg_rows_shift = 28, .bg_rows_set = 1, .bg_rows = { 0, 1 },
+					 .bg_pctl = 0x0801e000, .bg_object = 1 };
+		struct sgxtex_blit_ctx c = { .bg = 0x10001000, .pds_secondary = 0xf0000000, .pds_primary = 0xf0002000 };
+		static const uint32_t want[SGXTEX_BLIT_BG_WORDS] = {
+			0x0f000000, 0x0801e000, 0x1f000200, 0, 0, 0x3f800000, 0, 0, 0x3f800000, 2, 0,
+			0x40004000, 0x3f800000, 0x44004000, 0x3f800000, 0x40004400, 0x3f800000,
+		};
+		static const struct sgxtex_core sgx545 = {
+			.pds_base = 0x2e000000u, .use_base = 0x37000000u, .use_window_log2 = 19, .tile_w_log2 = 5,
+		};
+		uint32_t w[SGXTEX_BLIT_BG_WORDS];
+		int bad = 0;
+
+		sgxtex_set_core(&k);
+		sgxtex_blit_bg(w, &c, 64, 64);
+		for (int i = 0; i < SGXTEX_BLIT_BG_WORDS; i++)
+			if (w[i] != want[i]) {
+				fprintf(stderr, "sgx544 bg word %d: %#x, want %#x\n", i, w[i], want[i]);
+				bad = 1;
+			}
+		sgxtex_set_core(&sgx545);
+		if (bad)
+			return 1;
+	}
 	return 0;
 }

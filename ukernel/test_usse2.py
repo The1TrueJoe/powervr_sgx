@@ -8,7 +8,11 @@ sgx2-asm is taken from beside SGX_ASM (or SGX2_ASM), sgx2-disasm from beside
 sgx2-asm. The image is the core file's (cores/sgx544/core.usasm), lowered from
 the handlers' USSE1 spelling (docs/USSE-ASM.md, "Lowering"). Checks:
   - the image disassembles through sgx2-disasm with no word undecoded, and
-    idf is the SGX545's word f8200000;
+    every idf (a settled USSE2 form, usse2-isa.md "Round 2") is the word
+    00000000 f8200000;
+  - the forms the hardware rounds settled (setl, savl, ldr with a register
+    index, str's four forms, idf with its DRC, suspend, ...) assemble to the
+    words the hardware ran;
   - every ld/st carries moe (h21: base + 4*i on the SGX544);
   - h18 is set only in nop (the end flag the hardware confirmed) and in the
     fixed word fa440700, and the
@@ -21,7 +25,8 @@ the handlers' USSE1 spelling (docs/USSE-ASM.md, "Lowering"). Checks:
     emit, fa440700 and nop [end], with no memory operation, and the worker after it
     starts with the ctlblk patch site;
   - the serial variant (HOST_EVENTS and XR_RELEASE_BY_HOST off,
-    HOST_TA_EVENTS on) builds, with feature bits 7 and 8 and not 9 or 10.
+    HOST_TA_EVENTS on) builds, with feature bits 7 and 8 and not 9 or 10;
+  - idf=drop (UK_USSE2_GUESS) builds and leaves no idf word.
 """
 import json
 import re
@@ -32,7 +37,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-IDF_WORD = (0, 0xf8200000)      # `.lower usse1, idf=f8200000`
+IDF_WORD = (0, 0xf8200000)      # idf, the SGX545's word
 EMIT_WORD = (0x00c00082, 0xfb20b108)
 END_WORD = (0, 0xfa440700)
 RENDER_3D, HOST_TA_EVENTS, XR_RELEASE_BY_HOST, HOST_EVENTS = (1 << b for b in (7, 8, 9, 10))
@@ -46,6 +51,45 @@ def build(tmp, extra=None):
     p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "build.py"), "sgx544", b, j],
                        env=env, capture_output=True, text=True)
     return p, b, j
+
+
+# The second, fourth and fifth rounds' words (usse2-isa.md "Round 2", "Round 4" and "Round 5";
+# sgx544-a31.md "setl and savl", "The core register store's forms", "ldr and
+# idf with h0", "The suspend word", "Round 4"): text -> (lo, hi), from sgx2-asm.
+SETTLED_WORDS = {
+    "setl r5": (0x00000280, 0xf80000c0),
+    "savl r5": (0x00a00000, 0xf8000100),
+    "setl r23": (0x00000b80, 0xf80000c0),
+    "savl r23": (0x02e00000, 0xf8000100),
+    "ldr r7, r5": (0x00e00005, 0xfe200000),
+    "ldr r7, pa5": (0x20e00005, 0xfe200000),
+    "ldr r7, r5 [drc=1]": (0x00e00005, 0xfe200001),
+    "str #657, r3": (0x20014191, 0xfe290000),
+    "str r5, r3": (0x00000185, 0xfe280000),
+    "str #666, #112": (0xa001781a, 0xfe2b0000),
+    "str r5, #112": (0x80003805, 0xfe2a0000),
+    "idf": (0x00000000, 0xf8200000),
+    "idf [drc=1]": (0x00000000, 0xf8200001),
+    "suspend": (0x00000000, 0xfac80000),
+    # the fourth round's (usse2-isa.md "Round 4"; sgx544-a31.md "Round 4")
+    "(p0) str #666, r2": (0x2001411a, 0xfe290200),
+    "lock #0": (0x00000000, 0xfd200000),  # round 4's "wslc" (A31 2026-12-27)
+    "ima32 r10, r1, r2, r3 [s1hi]": (0x01404103, 0xd0100000),
+    "ld.a.d r4, r1, #5 [postinc rpt=2]": (0xa0804280, 0xe8031200),
+    "st.a.d r1, #0, r20 [preinc rpt=2]": (0x80004014, 0xf0021100),
+    "or r11, sa[idx1+16], #0": (0x21603800, 0x50030008),
+    # the fifth round's (usse2-isa.md "Round 5"): h21 in the bitwise class changed nothing
+    "or r8, r20, #0 [rpt=3 h21]": (0x21000a00, 0x50212008),
+}
+
+
+def asm_words(asm2, texts):
+    """The words sgx2-asm gives for @texts, one line each."""
+    p = subprocess.run([asm2], input="".join(t + "\n" for t in texts), capture_output=True,
+                       text=True)
+    if p.returncode:
+        return None
+    return [tuple(int(x, 16) for x in line.split()[:2]) for line in p.stdout.splitlines()]
 
 
 def words(path):
@@ -67,6 +111,9 @@ def main():
             fails.append(what)
 
     with tempfile.TemporaryDirectory() as tmp:
+        got = asm_words(asm2, list(SETTLED_WORDS))
+        check(got == list(SETTLED_WORDS.values()),
+              f"{len(SETTLED_WORDS)} settled forms assemble to the words the hardware ran")
         p, b, j = build(tmp)
         check(p.returncode == 0, "the image builds")
         if p.returncode:
@@ -77,8 +124,8 @@ def main():
         text = subprocess.run([dis2, b], capture_output=True, text=True).stdout.splitlines()
         undecoded = [i for i, t in enumerate(text) if t.startswith(("no match", "unknown"))]
         idf = [i for i, x in enumerate(w) if x == IDF_WORD]
-        check(len(text) == len(w) and not undecoded and idf and all(text[i] == "f8200000" for i in idf),
-              f"{len(w)} words, none undecoded; {len(idf)} idf as f8200000")
+        check(len(text) == len(w) and not undecoded and idf and all(text[i] == "idf" for i in idf),
+              f"{len(w)} words, none undecoded; {len(idf)} idf, each 00000000 f8200000")
         check(man["features"] & (RENDER_3D | XR_RELEASE_BY_HOST | HOST_EVENTS)
               == RENDER_3D | XR_RELEASE_BY_HOST | HOST_EVENTS and not man["features"] & HOST_TA_EVENTS,
               f"features {man['features']:#x}: RENDER_3D, XR_RELEASE_BY_HOST, HOST_EVENTS")
@@ -129,7 +176,7 @@ def main():
         ev, wk = man["entries"]["event"] // 8, man["entries"]["worker"] // 8
         epds = man["patches"]["emitpds"] // 8
         lo, hi = w[epds]
-        check(text[ev:wk] == ["limm r0, #8390912", text[epds], "limm r4, #0", "emit.t2 r0, r1, r2 [f12 f13 imm=2115]",
+        check(text[ev:wk] == ["limm r0, #8390912", text[epds], "limm r4, #0", "emit.t2 r0, r2, r4 [f12 f13 imm=2115]",
                               "fa440700", "nop [end]"] and epds == ev + 1
               and w[ev + 3] == EMIT_WORD and w[ev + 4] == END_WORD
               and text[epds].startswith("limm r2") and (lo & 0x1fffff) == 0xdbeef
@@ -143,6 +190,11 @@ def main():
         check(p.returncode == 0 and f & (RENDER_3D | HOST_TA_EVENTS) == RENDER_3D | HOST_TA_EVENTS
               and not f & (XR_RELEASE_BY_HOST | HOST_EVENTS),
               f"the serial variant: features {f:#x}, RENDER_3D and HOST_TA_EVENTS")
+
+        p, b, j = build(tmp, {"UK_USSE2_GUESS": "idf=drop"})
+        w2 = words(b) if p.returncode == 0 else []
+        check(p.returncode == 0 and IDF_WORD not in w2 and len(w2) == len(w) - len(idf),
+              "idf=drop: no idf word left")
 
     print("all OK" if not fails else f"{len(fails)} FAILED")
     return 1 if fails else 0

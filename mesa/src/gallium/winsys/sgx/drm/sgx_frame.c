@@ -23,6 +23,7 @@
 
 #include <xf86drm.h>
 
+#include "util/libsync.h"
 #include "util/log.h"
 #include "util/macros.h"
 #include "util/u_debug.h"
@@ -1222,6 +1223,13 @@ sgxws_dev_create(int fd, const struct sgxws_dev_options *opts)
    if (d->core->tier != SGX_TIER_SUPPORTED)
       mesa_logw("sgx: PowerVR %s support is %s", d->core->name,
                 d->core->tier == SGX_TIER_BRINGUP ? "being brought up" : "experimental");
+   /* the winsys's own USSE2 programs exist for one encoding only (SGXWS_544_ISA_CORE) */
+   if (d->core->usse == SGX_USSE2 && sgx_core_isa_core(d->core) != SGXWS_544_ISA_CORE) {
+      mesa_loge("sgx: PowerVR %s's instruction set (sgx2.xml core %u) has no fixed programs yet",
+                d->core->name, sgx_core_isa_core(d->core));
+      d->kif->dev_destroy(d);
+      return NULL;
+   }
    /* render-target limits the kernel didn't report: the core's */
    if (!d->info.rt_max_width) {
       d->info.rt_max_width = d->core->rt_max_width;
@@ -1281,6 +1289,8 @@ static uint32_t clear_pds_masked(struct sgxws_ctx *c, unsigned wmask);
 static void
 ctx_free(struct sgxws_ctx *c)
 {
+   if (c->dep_fd >= 0)
+      close(c->dep_fd);
    struct sgxws_ring *rings[] = {&c->pds_pix, &c->pds_vtx,     &c->gen,
                                  &c->vdm,     &c->eot_pool[0], &c->eot_pool[1],
                                  &c->pre_vdm};
@@ -1355,12 +1365,15 @@ struct sgxws_ctx *
 sgxws_ctx_create(struct sgxws_dev *d, int priority)
 {
    struct sgxws_ctx *c = calloc(1, sizeof(*c));
+   uint32_t rows;
    struct sgxws_ptr p;
+   struct pds t = {0};
 
    if (!c)
       return NULL;
    c->dev = d;
    c->priority = priority;
+   c->dep_fd = -1;
    c->slots = d->slots;
    c->vis_slot = -1;
    /* the kernel side first: under services, the kernel-data and sync
@@ -1523,6 +1536,35 @@ bool
 sgxws_vis_ok(struct sgxws_dev *d)
 {
    return d->kif->vis_ok && d->kif->vis_ok(d);
+}
+
+bool
+sgxws_bias_unit_ok(struct sgxws_dev *d)
+{
+   return d->kif->bias_unit_ok && d->kif->bias_unit_ok(d);
+}
+
+/* SGX544: a draw with its own polygon-offset unit: the render takes it, or, when it has
+ * another, is submitted and the draw starts the next (as depth_bias, for the unit alone) */
+int
+sgxws_544_bias_unit(struct sgxws_ctx *c, const struct sgxws_state *st)
+{
+   struct sgxws_rt *rt = c->rt;
+   struct sgxws_target t = c->target;
+   int e;
+
+   if (!st->depth_bias || !st->bias_unit)
+      return 0;
+   if (c->bias_unit_set && c->bias_unit_log2 != st->bias_unit_log2) {
+      if ((e = sgxws_flush(c, 0)))
+         return e;
+      t.zls_load = t.zls_va != 0;
+      if ((e = sgxws_begin(c, rt, &t)))
+         return e;
+   }
+   c->bias_unit_set = true;
+   c->bias_unit_log2 = st->bias_unit_log2;
+   return 0;
 }
 
 int
@@ -1980,6 +2022,8 @@ sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
    c->bias_set = false;
    c->bias_units = 0;
    c->bias_factor = 0.0f;
+   c->bias_unit_set = false;
+   c->bias_unit_log2 = 0;
    c->clip = (struct sgxws_rect){0, 0, rt->w, rt->h};
    c->damage = (struct sgxws_rect){0, 0, 0, 0};
 
@@ -3106,7 +3150,7 @@ sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
 int
 sgxws_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point)
 {
-   if (!c->dev->kif->seq_syncobj)
+   if (!c->dev->kif->seq_syncobj || c->dev->nosubmit)
       return -ENOTSUP;
    if (!seq || sgxws_seq_after(seq, c->kicks) || sgxws_seq_done(c, seq))
       return -ENOENT;
@@ -3144,11 +3188,37 @@ sgxws_wait_seq_(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms)
 }
 
 int
+sgxws_ctx_fence_wait(struct sgxws_ctx *c)
+{
+   int e;
+
+   if (c->dep_fd < 0)
+      return 0;
+   e = sync_wait(c->dep_fd, -1) ? -errno : 0;
+   close(c->dep_fd);
+   c->dep_fd = -1;
+   return e;
+}
+
+int
 sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms)
 {
+   /* a dependency no kick took: what follows runs on the CPU, after it */
+   if (sgxws_ctx_fence_wait(c))
+      return -ETIMEDOUT;
    if (c->dev->nosubmit)
       return 0;
    return sgxws_wait_seq_(c, c->kicks, timeout_ms);
+}
+
+int
+sgxws_ctx_wait_fence(struct sgxws_ctx *c, int fd)
+{
+   if (fd < 0)
+      return -EINVAL;
+   if (c->dev->nosubmit)
+      return sync_wait(fd, -1) ? -errno : 0;
+   return sync_accumulate("sgx", &c->dep_fd, fd) ? -errno : 0;
 }
 
 /* code written since the last kick, to the GPU */
@@ -3447,6 +3517,7 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
       e = 0; /* built (and fingerprinted) only: never kicked */
    else {
       int pe = pre_kick(c, &seq);
+
       e = kif->kick(c, seq);
       e = e ? e : pe;
    }

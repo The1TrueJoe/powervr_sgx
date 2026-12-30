@@ -106,7 +106,14 @@
 #define SGX_DEBUG2_NO_DISK_CACHE     (1ull << 21)
 #define SGX_DEBUG2_NO_RING_CAP       (1ull << 22)
 #define SGX_DEBUG2_NO_BEGIN_SAME     (1ull << 23)
+#define SGX_DEBUG2_NO_ES3            (1ull << 24)
 #define SGX_DEBUG2_NO_SEC_REUSE      (1ull << 25)
+#define SGX_DEBUG2_NO_INDEP_BLEND    (1ull << 26)
+#define SGX_DEBUG2_NO_CLEAR_TOGETHER (1ull << 27)
+#define SGX_DEBUG2_NO_ADV_BLEND      (1ull << 28)
+#define SGX_DEBUG2_NO_DEPTH_MIP      (1ull << 29)
+#define SGX_DEBUG2_DEPTH_MIP_BASE    (1ull << 30)
+#define SGX_DEBUG2_NO_GL31           (1ull << 31)
 
 extern uint64_t sgx_drv_debug;
 extern uint64_t sgx_drv_debug2;
@@ -162,10 +169,13 @@ sgx_norm16(void)
 }
 bool sgx_vtf(void);
 struct sgx_core;
-/* a USSE2 core's OpenGL ES 3.0 pieces, off unless SGX_ES3=1 */
+/* a USSE2 core's OpenGL ES 3.0 pieces, on by default (SGX_ES3=0 or SGX_DEBUG=noes3: off) */
 bool sgx_es3_544(const struct sgx_core *f);
+bool sgx_vary_mem(const struct sgx_core *f);
 bool sgx_tbo(void);
-bool sgx_gs(void);
+/* a USSE2 core's desktop OpenGL 3.1 pieces on top of its ES 3.0 ones (sgx_gl31_544) */
+bool sgx_gl31_544(const struct sgx_core *f);
+bool sgx_gs(const struct sgx_core *f);
 /* SGX_DUMP_CODE=dir: every compiled program's instructions written there */
 const char *sgx_dump_code_dir(void);
 

@@ -58,10 +58,17 @@ struct sgx544_tex_fmt {
    uint8_t zf32;       /* not 0: the CPU copy's texel is this many bytes, a float depth (Z32F) and for
                         * 8 a stencil byte after it (Z32F_S8X24), stored as the 24-bit depth's word,
                         * Z24S8's, to be sampled as one (ARB_depth_buffer_float) */
+   uint8_t snorm16;    /* not 0: the CPU copy's texel is this many signed 16-bit values, each stored here
+                        * as a half float */
 };
 
 /* RGBA32F's planes: R, G and B, A, each an F32F32 texture */
 #define SGX544_TEX_HALVES_RGBA32F 2u
+/* RGBA32I's and RGBA32UI's the same way: their words read as floats come back as written */
+#define SGX544_TEX_HALVES_RGBA32 SGX544_TEX_HALVES_RGBA32F
+/* RGBA16I's and RGBA16UI's: R, G and B, A, each a UNORM16X2 texture (no four-channel 16-bit code
+ * is known), turned back into integers as RG16I's are */
+#define SGX544_TEX_HALVES_RGBA16 2u
 
 /* the PBE's format code of a BGRA8888 target (the one every SGX544 target has: STATE.md's side word
  * b0-5, 0 for B, G, R, A bytes) */
@@ -70,6 +77,8 @@ struct sgx544_tex_fmt {
 /* srgb_half: the order of the CPU copy's bytes */
 #define SGX544_SRGB_HALF_RGBA 1u
 #define SGX544_SRGB_HALF_BGRA 2u
+#define SGX544_SRGB_HALF_R    3u /* one byte, R8_SRGB: the copy's G and B 0, A 1 */
+#define SGX544_SRGB_HALF_RG   4u /* two bytes, R8G8_SRGB: the copy's B 0, A 1 */
 
 /* T1's format codes */
 #define SGX544_T1_FORMAT_VAL_L8_A8_OTHER 0x00u /* L8 and A8, told apart by T3 */
@@ -109,8 +118,18 @@ bool sgx544_tex_format(enum pipe_format format, struct sgx544_tex_fmt *out);
 /* a texture's format as it is stored: sgx544_tex_format's, but for an sRGB 8888 texture with SGX_ES3 that
  * is never a render target, display or shared buffer, whose texels are kept decoded as half floats */
 bool sgx544_tex_res_format(const struct pipe_resource *prsc, struct sgx544_tex_fmt *out);
+/* the stored-decoded form of an sRGB 8888 format (four half floats a texel, decoded by the CPU copy);
+ * false for any other format */
+bool sgx544_tex_srgb_half_format(enum pipe_format format, struct sgx544_tex_fmt *out);
 /* whether prsc is stored decoded (sgx544_tex_res_format) */
 bool sgx544_tex_srgb_half(const struct pipe_resource *prsc);
+/* whether the twiddled copy of an sRGB texture st may render into (its resource kept as the bytes the
+ * target's rows are) holds decoded half floats: for a view that decodes (view is sRGB). A view of the
+ * linear twin (GL_SKIP_DECODE_EXT, a copy) has the bytes copied */
+bool sgx544_tex_copy_half(const struct pipe_resource *prsc, enum pipe_format view);
+/* the format of a texture's texels: sgx544_tex_res_format's, or with half (sgx544_tex_copy_half) the
+ * half floats' */
+bool sgx544_tex_copy_format(const struct pipe_resource *prsc, bool half, struct sgx544_tex_fmt *out);
 /* SGX_ES3's switch for the above, set with the screen */
 void sgx544_tex_set_srgb_half(bool on);
 /* An R8 or RG8 texture the SGX544 may render into, with its ES 3.0 pieces (ARB_texture_rg): stored
@@ -145,6 +164,21 @@ bool sgx544_tex_is_es3(enum pipe_format format);
  * two or four channels is drawn a pass a channel into its planes (sgx_tex_raw32's layout,
  * sgx_draw544_vbo). The planes, 1, 2 or 4; 0: not such a format */
 unsigned sgx544_rt_words(enum pipe_format format);
+/* Such a target whose words are the format's own texels, several channels a word (RGB10_A2, RG16F,
+ * R11G11B10F; RGBA16F two words, red and green then blue and alpha), or R16F's F32 word: the program
+ * packs them and, for a blend or a color mask, unpacks the tile's (sgx_program.c lower_packed_output544) */
+enum sgx544_rt_packing {
+   SGX544_RT_PACKING_NONE = 0,
+   SGX544_RT_PACKING_UNORM10_2,
+   SGX544_RT_PACKING_UINT10_2,
+   SGX544_RT_PACKING_F11F11F10,
+   SGX544_RT_PACKING_F16F16, /* a word's two channels, the pass's */
+   SGX544_RT_PACKING_F32,    /* R16F: rounded to a half float when it leaves the rows */
+};
+enum sgx544_rt_packing sgx544_rt_packing(enum pipe_format format);
+/* An 8-bit integer format a target may be: rows of words of R, G, B, A bytes, R8's and RG8's too, which
+ * the program packs (SGX_RT_PACK_BYTES) and the target stores as they are */
+bool sgx544_rt_bytes(enum pipe_format format);
 
 /* How a program gets an integer format's texels back: the sampler has no integer format known, so
  * each channel is sampled as unorm (n / max) and turned into its integer in the shader
@@ -176,6 +210,7 @@ void sgx544_tex_untwiddle(size_t index, unsigned pw, unsigned ph, unsigned *x, u
 /* the units a w x h level spans along each side (blocks for ETC1) */
 unsigned sgx544_tex_units_w(const struct sgx544_tex_fmt *f, unsigned w);
 unsigned sgx544_tex_units_h(const struct sgx544_tex_fmt *f, unsigned h);
+
 /* the bytes of a unit in the CPU copy the encoders read: the sampled unit's, but for the
  * formats converted a texel at a time (signed bytes, sRGB halves, widened R8 and RG8, the
  * planes of RGBA32F, float depth) */
@@ -184,26 +219,29 @@ unsigned sgx544_tex_src_unit_bytes(const struct sgx544_tex_fmt *f);
 /* the bytes of a w x h level in memory: its padded units */
 size_t sgx544_tex_level_bytes(const struct sgx544_tex_fmt *f, unsigned w, unsigned h);
 
-/* The padded units (pw x ph) of level `level` of a chain whose level 0 is w0 x h0, as the sampler
+/* The units (pw x ph) level `level` of a chain whose level 0 is w0 x h0 has room for, as the sampler
  * walks the chain: level 0 padded to powers of two, then halved per level (at least one texel), not
  * each level padded by its own size. The two differ only for an NPOT side whose level is a power of
  * two before the last level: 17 x 13's level 1 is 8 x 6 in 16 x 8, so its level 2 starts 128 texels
- * on, not 64. Deduced, not measured (sgx_seam544 2026-12-21: every read of that level 2 came back
- * 0, alpha 0, in every wrap, the memory past the chain; the other sizes, whose chains are alike
- * both ways, read right). SGX_NPOT_CHAIN=0 pads each level by its own size, as before. */
+ * on, not 64 (sgx_seam544 2026-12-21: every read of that level 2 came back 0, alpha 0, in every
+ * wrap, the memory past the chain). That is where a level starts; inside it the units are twiddled
+ * as a texture of the level's own size has them: 57 x 44's level 4, 3 x 2 with room for 4 x 4, is
+ * read in the order of a 4 x 2 one (sgx_npotlevels 2026-12-27; the two orders differ only for a
+ * level at least twice as wide as high). SGX_NPOT_CHAIN=0 places each level by its own size, as
+ * before. */
 void sgx544_tex_level_pad(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0, unsigned level,
                           unsigned *pw, unsigned *ph);
 /* the bytes of that level in memory */
 size_t sgx544_tex_chain_level_bytes(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0,
                                     unsigned level);
-/* whether that level's units lie where a texture of the level's own size has them (a level read as a
- * texture of its own: sgx544_tex_level_reads) */
-bool sgx544_tex_level_own(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0, unsigned level);
 
 /* the byte offset of a level of a chain whose level 0 is w0 x h0, and the
  * bytes of the levels 0 to last */
 size_t sgx544_tex_level_offset(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0,
                                unsigned level);
+/* whether level is GL's last of a chain whose padded size has one more, which sgx544_tex_encode_level
+ * then writes too and sgx544_tex_chain_bytes counts */
+bool sgx544_tex_chain_end(unsigned w0, unsigned h0, unsigned level);
 size_t sgx544_tex_chain_bytes(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0,
                               unsigned last_level);
 
@@ -235,14 +273,14 @@ size_t sgx544_tex_layer_stride(const struct sgx544_tex_fmt *f, unsigned w0, unsi
 
 /* Copy the box x0..x1, y0..y1 (texels, clamped to the level; ETC1 takes the
  * blocks it touches) of a level from its linear copy (src, rows src_stride
- * bytes apart, units as a util_format row has them) into the level's memory
+ * bytes apart, units sgx544_tex_src_unit_bytes wide) into the level's memory
  * (dst, the level's offset already added). */
 void sgx544_tex_encode_box(const struct sgx544_tex_fmt *f, unsigned w, unsigned h, uint8_t *dst,
                            const uint8_t *src, size_t src_stride, unsigned x0, unsigned y0,
                            unsigned x1, unsigned y1);
 
-/* the same for a box of level `level` of a chain whose level 0 is w0 x h0, laid out as the chain
- * pads it (sgx544_tex_level_pad) */
+/* the same for a box of level `level` of a chain whose level 0 is w0 x h0, and for the chain's end
+ * past the last level (sgx544_tex_chain_end) */
 void sgx544_tex_encode_level(const struct sgx544_tex_fmt *f, unsigned w0, unsigned h0, unsigned level,
                              uint8_t *dst, const uint8_t *src, size_t src_stride, unsigned x0,
                              unsigned y0, unsigned x1, unsigned y1);
@@ -279,11 +317,13 @@ void sgx544_tex_decode_level(const struct sgx544_tex_fmt *f, unsigned w0, unsign
 /* ---- 3D textures ---- */
 
 /* No volume layout is known, so a 3D texture is a 2D one of its levels' slices (struct
- * sgx_slices). The grid that pads to the fewest texels; false if none fits the sampler's size */
+ * sgx_slices), or several where one has no room (its pages). The grid that pads to the fewest texels;
+ * false if none fits the sampler's size */
 bool sgx544_tex_slice_grid(unsigned w, unsigned h, unsigned d, unsigned levels, struct sgx_slices *s);
-/* the 2D texture's size, and its bytes */
+/* a page's size, its bytes (the pages' stride) and those of all pages */
 unsigned sgx544_tex_slices_w(const struct sgx_slices *s);
 unsigned sgx544_tex_slices_h(const struct sgx_slices *s);
+size_t sgx544_tex_slices_page_bytes(const struct sgx544_tex_fmt *f, const struct sgx_slices *s);
 size_t sgx544_tex_slices_bytes(const struct sgx544_tex_fmt *f, const struct sgx_slices *s);
 /* copy the box x0..x1, y0..y1 of level's slice z from its rows (src) into its tile, and what of it is at an
  * edge into the gutter at the opposite one */
@@ -312,12 +352,15 @@ bool sgx544_tex_slice_words(const struct sgx544_tex_fmt *f, const struct sgx_sli
 #define SGX544_T0_MIN_LINEAR_FLAG        BIT(SGX544_T0_MIN_LINEAR_SHIFT)
 #define SGX544_T0_MAG_LINEAR_SHIFT       12
 #define SGX544_T0_MAG_LINEAR_FLAG        BIT(SGX544_T0_MAG_LINEAR_SHIFT)
-/* b17-26: 0x3ff, the SGX545's "no bias" in b21-26 included, without mipmaps;
- * with them b17 and b18 are clear. A mipmapped texture's chain is implied
- * by its size: there is no level count or LOD field. */
-#define SGX544_T0_B17_26_MASK            GENMASK(26, 17)
-#define SGX544_T0_B17_26_VAL_NO_MIPS     0x3ffu
-#define SGX544_T0_B17_26_VAL_MIPS        0x3fcu
+/* the last level read, counted from T1's (mesa/tests/sgx_lodfield.c, on the tablet: 1 to 7 of an
+ * eight-level chain, LINEAR and NEAREST mip filters, 2D and cube; 0 is level 0 alone), or no
+ * mipmaps. The levels' places are the whole chain's all the same: they follow from the size */
+#define SGX544_T0_LAST_LEVEL_MASK        GENMASK(20, 17)
+#define SGX544_T0_LAST_LEVEL_VAL_MAX     12u /* 4096 texels' 1 x 1, and what a whole chain has */
+#define SGX544_T0_LAST_LEVEL_VAL_NO_MIPS 15u
+/* the level of detail's bias, (this - 63) / 8: 0 down to -7.875 (sgx_lodfield) */
+#define SGX544_T0_LOD_BIAS_MASK          GENMASK(26, 21)
+#define SGX544_T0_LOD_BIAS_VAL_NONE      63u
 #define SGX544_T0_ETC1_SHIFT             31
 #define SGX544_T0_ETC1_FLAG              BIT(SGX544_T0_ETC1_SHIFT)
 
@@ -352,6 +395,14 @@ bool sgx544_tex_slice_words(const struct sgx544_tex_fmt *f, const struct sgx_sli
  * shaders use (0x8000 | r | g<<3 | b<<6 | a<<9), or false for XYZW.  An X8 color format
  * (4 bytes, no alpha, channel 3 void) reads its X byte as alpha, which GL reads as 1: the
  * X byte is replaced by PIPE_SWIZZLE_1. */
+/* a stack of layers: a 2D array, or a 1D one, which is the 2D array a texel high it is sampled as
+ * (nir_lower_tex's lower_1d): its layers at sgx_tex544_layer_stride, each a 2D level chain */
+static inline bool
+sgx544_tex_is_array(enum pipe_texture_target target)
+{
+   return target == PIPE_TEXTURE_2D_ARRAY || target == PIPE_TEXTURE_1D_ARRAY;
+}
+
 /* a target held and sampled as a 2D texture: a rectangle, or a 1D one, which is a texel high */
 static inline bool
 sgx544_tex_is_2d(enum pipe_texture_target target)
@@ -382,6 +433,7 @@ struct sgx544_tex_state {
    uint8_t wrap_s, wrap_t; /* enum pipe_tex_wrap */
    uint8_t min_linear, mag_linear, mip_filter; /* enum pipe_tex_filter, enum pipe_tex_mipfilter */
    bool mipmapped; /* the view has more than one level */
+   uint8_t last;   /* a mipmapped one's last level, counted from w x h's; 0: the whole chain */
    bool cube;      /* a cube map: T1's layout 2 */
 };
 
@@ -395,12 +447,17 @@ bool sgx544_tex_words_raw(const struct sgx544_tex_fmt *f, unsigned w, unsigned h
 /* The same from gallium's state: the view's first level, its levels and the
  * sampler. base is the device address of the view's first level. */
 /* How an ES 3.0 context's cube (st's seamless_cube_map) is filtered seamless on the SGX544:
- * SGX_SEAMLESS=0 within each face (CLAMP_TO_EDGE, as before); 1 (the default) in the program
- * (sgx_program.c lower_seamless_cube544, from the TPU's CLAMP_TO_EDGE samples); 2 by the TPU
- * itself where it can, a power-of-two cube minified and magnified LINEAR sampled with REPEAT
- * wraps, whose LINEAR taps past a face's edge read the face across it (the emulator's model of
- * the tablet, sgx544_tex.c seam_texel); the rest in the program (a NEAREST tap at a face's edge
- * wraps to the far side under REPEAT, and an NPOT level's LINEAR taps are read wrongly) */
+ * SGX_SEAMLESS=0 within each face (CLAMP_TO_EDGE, as before); 1 in the program
+ * (sgx_program.c lower_seamless_cube544, from the TPU's CLAMP_TO_EDGE samples); 2 (the default
+ * since gl7g, 2026-12-29) by the TPU itself where it can, a power-of-two cube minified and
+ * magnified LINEAR sampled with REPEAT wraps, whose LINEAR taps past a face's edge read the face
+ * across it (the emulator's model of the tablet, sgx544_tex.c seam_texel); the rest in the
+ * program (a NEAREST tap at a face's edge wraps to the far side under REPEAT, and an NPOT level's
+ * LINEAR taps are read wrongly). The two give the same dEQP results case by case over 384
+ * GLES3 and 227 GLES2 cube cases on the emulator and the S4, and the same counts on the A31 and
+ * the Fire's samples (the `gl7g` build), where a LINEAR textureCube read in the program took
+ * ~10x the TPU's time on the S4 (c1-tex_cube 42.4 ms against 4.0 for 8 blended 512 x 512 draws;
+ * a 2D read 1.8) */
 #define SGX544_SEAMLESS_VAL_OFF     0u
 #define SGX544_SEAMLESS_VAL_PROGRAM 1u
 #define SGX544_SEAMLESS_VAL_TPU     2u
@@ -409,8 +466,19 @@ unsigned sgx544_seamless_mode(void);
 bool sgx544_seamless_tpu(const struct pipe_resource *prsc, unsigned first_level,
                          const struct pipe_sampler_state *ss);
 
+/* Whether the words hold a sampler's MAX_LOD for this view: no clamp below the view's last level, or one
+ * on a 2D texture (a cube's seamless filter picks its levels in the program) that leaves whole levels:
+ * any with a NEAREST mip filter, a whole number with a LINEAR one */
+bool sgx544_tex_max_lod_fits(const struct pipe_sampler_view *view, const struct pipe_sampler_state *ss);
+/* whether the sampler reads the view as one of several levels: false, a cube's faces then lie a level
+ * apart (sgx_tex544_cube0) */
+bool sgx544_tex_reads_mips(const struct pipe_sampler_view *view, const struct pipe_sampler_state *ss);
+
 bool sgx544_tex_words(const struct pipe_sampler_view *view, const struct pipe_sampler_state *ss,
                       uint32_t base, uint32_t t[SGX544_TEX_WORDS]);
+/* the same for a copy of the texture, decoded with half (sgx544_tex_copy_half) */
+bool sgx544_tex_copy_words(const struct pipe_sampler_view *view, const struct pipe_sampler_state *ss,
+                           bool half, uint32_t base, uint32_t t[SGX544_TEX_WORDS]);
 
 /* The levels of a mipmap the sampler wraps wrongly, for the program to read one at a time (struct
  * sgx_level_reads); false, and 0 levels, for a view and sampler it reads right by itself.
@@ -458,6 +526,18 @@ enum sgx544_read {
    SGX544_READ_COPY,
    SGX544_READ_CUBE0,
 };
+/* a view's level count past one, for the one-level checks (sgx_draw544.c view_level) */
+#define SGX544_VIEW_LEVELS (~0u)
+/* the bytes of a texel whose mipmap levels are rows a level may be sampled in */
+#define SGX544_LEVEL_ROWS_BYTES 4u
+/* whether each level of a 2D render target is rows of its own (sgx_resource_target) that a view of
+ * that level alone may sample where they lie, and that a render into the next level may read: a
+ * glGenerateMipmap on the GPU (sgx_state.c sgx_blit_gpu) */
+bool sgx544_level_rows(const struct pipe_resource *p);
+/* whether the draw reads view through its texture's decoded copy (sgx544_tex_copy_half), not the
+ * target's rows where they lie */
+bool sgx544_view_half(const struct sgx_context *ctx, const struct pipe_sampler_view *view,
+                      const struct pipe_sampler_state *ss);
 /* the words of the texture and sampler bound to a unit of the context (sgx_draw544.c), or false
  * with the reason in *why */
 bool sgx544_unit_words(struct sgx_context *ctx, unsigned unit, uint32_t t[SGX544_TEX_WORDS],

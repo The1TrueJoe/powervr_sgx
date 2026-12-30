@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright © 2026 Andrew Haines
+ *
+ * zig-rt-local.map: zigcc's version script for a shared library that has none of its own. zig links its
+ * compiler-rt into every shared library and exports it, weak: the ARM unwinder's personality routines
+ * (__aeabi_unwind_cpp_pr0-2, stubs here) then interpose on libgcc's, and a thread cancelled in such a
+ * process aborts in glibc's forced unwind; and its memcpy, sin and the rest can stand in for glibc's.
+ * Everything zig adds is kept local: the helpers by their prefix, the libc and libm names one by one.
+ */
+{
+  local:
+    __*;
+    bcmp;
+    ceil;
+    ceilf;
+    ceill;
+    ceilq;
+    cos;
+    cosf;
+    cosl;
+    cosq;
+    exp;
+    exp2;
+    exp2f;
+    exp2l;
+    exp2q;
+    expf;
+    expl;
+    expq;
+    fabs;
+    fabsf;
+    fabsl;
+    fabsq;
+    floor;
+    floorf;
+    floorl;
+    floorq;
+    fma;
+    fmaf;
+    fmal;
+    fmaq;
+    fmax;
+    fmaxf;
+    fmaxl;
+    fmaxq;
+    fmin;
+    fminf;
+    fminl;
+    fminq;
+    fmod;
+    fmodf;
+    fmodl;
+    fmodq;
+    log;
+    log10;
+    log10f;
+    log10l;
+    log10q;
+    log2;
+    log2f;
+    log2l;
+    log2q;
+    logf;
+    logl;
+    logq;
+    memcmp;
+    memcpy;
+    memmove;
+    memset;
+    round;
+    roundf;
+    roundl;
+    roundq;
+    sin;
+    sincos;
+    sincosf;
+    sincosl;
+    sincosq;
+    sinf;
+    sinl;
+    sinq;
+    sqrt;
+    sqrtf;
+    sqrtl;
+    sqrtq;
+    tan;
+    tanf;
+    tanl;
+    tanq;
+    trunc;
+    truncf;
+    truncl;
+    truncq;
+};

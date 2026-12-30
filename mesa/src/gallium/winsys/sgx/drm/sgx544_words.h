@@ -21,6 +21,13 @@
 /* BIT(), GENMASK(), FIELD_PREP(), FIELD_GET() */
 #include "sgx2_isa.h"
 
+/* The core the winsys's own USSE2 programs (sgx_frame544.c: the state, clear,
+ * pixel-event and end-of-tile words it assembles from text) and the driver's
+ * patched literals (sgx_spec_patch.c) are encoded for: sgx2.xml's SGX544
+ * (SGX2_ISA_CORE_SGX544). A USSE2 core whose sgx_core.isa_core is another is
+ * refused at open until these programs take the core's. */
+#define SGXWS_544_ISA_CORE SGX2_ISA_CORE_SGX544
+
 /* ---- addresses ---------------------------------------------------------- */
 
 /*
@@ -164,8 +171,11 @@
 #define SGX544_MT_BLOCK_TILES              SGX544_MT_SIDE_ALIGN
 /* The 4 x 4 grid from this many target tiles (640 x 480 pixels and up) */
 #define SGX544_MT_GRID_LARGE_MIN_TILES     300u
-/* The largest target tried (round 32): the panel's 2048 pixels a side */
-#define SGX544_TARGET_PX_MAX               2048u
+/* The largest target: 3072 pixels a side, where the TA's window range ends (its vertices are 16ths
+ * of a pixel biased by 1024 pixels, SGX544_OBJ_VTX_*): it clips there, and a wider target's pixels
+ * past 3072 are never drawn. 3072 x 3072 renders exactly on the A31 (sgx544-a31.md, "Render targets
+ * past 2048"); 2048 before */
+#define SGX544_TARGET_PX_MAX               3072u
 /* The same at 4x: its array of 1024 x 1024 is the largest one of 1x */
 #define SGX544_TARGET_PX_MAX_4X            1024u
 #define SGX544_TARGET_TILES_MAX            (SGX544_TARGET_PX_MAX / SGX544_TILE_PX)
@@ -181,10 +191,11 @@
  * its own array, which starts as a copy of core 0's; the stride a multiple
  * of 16, at most 0x40000. The count is the device query's num_cores; a
  * kernel that predates it reports 0, and gets the A31's SGX544MP2's two.
- * At most the kernel's PVRSGX_SGX544_MAX_CORES.
+ * At most the kernel's PVRSGX_SGX544_MAX_CORES, the family's sixteen (the
+ * kernel runs more than three only with its mp_max_cores).
  */
 #define SGX544_TA_CORES_DEFAULT            2u
-#define SGX544_TA_CORES_MAX                4u
+#define SGX544_TA_CORES_MAX                16u
 #define SGX544_RGN_CORE_ALIGN              16u
 #define SGX544_RGN_CORE_STRIDE_MAX         0x40000u
 #define SGX544_RGN_COORD_PX                16u /* the coordinates' unit */
@@ -293,7 +304,9 @@
  * (a color mask of 0).
  */
 /* A draw of an occlusion query: both set, and the query's result word's index in its ISP B word. The
- * word gets 1 when a sample passes, never a count */
+ * word gets 1 when a sample passes, never a count. The first alone does that too (points, lines and
+ * triangles, on the tablet). The second moves a point of one pixel whose position is exactly a pixel's
+ * corner: it draws the pixel right of and below the corner, and without it the one left of and above */
 #define SGX544_ISPA_VIS_TEST_SHIFT         14
 #define SGX544_ISPA_VIS_TEST_FLAG          BIT(SGX544_ISPA_VIS_TEST_SHIFT)
 #define SGX544_ISPA_VIS_SET_SHIFT          18
@@ -316,6 +329,15 @@
 #define SGX544_ISPA_OBJTYPE_VAL_TRIANGLE   0u
 #define SGX544_ISPA_OBJTYPE_VAL_LINE       1u
 #define SGX544_ISPA_OBJTYPE_VAL_POINT      3u
+/*
+ * b28-31: a line's width in whole pixels, less one (1 to 16); the stock sets a point's size here
+ * too (sgx544-a31.md "Stock captures: depth bias...", "Smaller items"). Measured on our lines
+ * (2026-12-28, sgx_pl544 ln=4: 3 here gives a line 4 pixels across, horizontal and vertical);
+ * a point's size comes from its vertex program and does not need it.
+ */
+#define SGX544_ISPA_SIZE_MASK              GENMASK(31, 28)
+#define SGX544_ISPA_SIZE_BIAS              1u
+#define SGX544_ISPA_SIZE_MAX               16u
 /*
  * The ISP C word (stencil), the SGX545's layout (STATE.md "ISPC"): b0-7 the write mask,
  * b8-15 the compare mask, b16-18 the zpass op, b19-21 the zfail op, b22-24 the sfail op,
@@ -592,6 +614,10 @@
  * address is the low 27 bits; 0x17000802 for 8 data words, 0x27000802 for 16) */
 #define SGX544_PDS_STATE_DATA_MASK         GENMASK(31, 27)
 #define SGX544_PDS_STATE_DATA_UNIT_WORDS   4u
+/* SGX544_PDS_STATE_ROWS_VAL_PRIMARY is 8 data words in this field: the DOUTI words 3-7 of a primary
+ * of up to five iterations. The sixth's (word 8) is past it and would run as code, so a primary of
+ * more says its whole 12 */
+#define SGX544_PRIMARY_ITERS_IN_ROWS_VAL   5u
 
 /* ---- a sample merged after plain iterations (sgx544_primary_merged) ------
  *
@@ -702,6 +728,20 @@
  * event's high half with low half 0x0002 (0xfb200002) is a --copy run's
  * (C 2026-12-15; the change alone untested). */
 #define SGX544_EMIT_HI_RAW_PBE             0xfb240000u
+
+/*
+ * Several targets from one end-of-tile task (sgx544-a31.md "Several color targets on the A31",
+ * settled 2026-12-27): every PBE emit stores the pixel program's o0, each in its own r0 format,
+ * r1 base, r2 pitch and r5 extents. Every emit but the last has r5 b31 set and its high word's
+ * end bit (b18) clear; an even count of emits a tile never completes, so an even count of
+ * targets is padded with an empty emit (r4 1, r5 0: SGX544_STORE2_*) that ends the task. Five
+ * emits a tile completed; six (even) did not and seven are not run, so at most five.
+ */
+#define SGX544_EMIT_HI_END_SHIFT           18
+#define SGX544_EMIT_HI_END_FLAG            BIT(SGX544_EMIT_HI_END_SHIFT)
+#define SGX544_EOT_R5_MORE_SHIFT           31
+#define SGX544_EOT_R5_MORE_FLAG            BIT(SGX544_EOT_R5_MORE_SHIFT)
+#define SGX544_EOT_EMITS_MAX               5u
 
 /*
  * The end-of-render task (the pixel event's second path): limm r0 and r1
@@ -976,6 +1016,11 @@
 /* the products' DS1 words, reused in turn: stream k writes word
  * TMP_FIRST + TMP_STRIDE * (k % TMPS), its DOUTD reading it at once */
 #define SGX544_PDS_VTX_DS1_TMPS            4u
+/* A masked stream's index (sgx544_vertex_stream index_mask): LOGIC AND of in0 (S1, as the
+ * pixel-event program reads it) with the mask's DS1 word into DS0 word 0x30, which the MUL16
+ * then reads as S1 0x60 (its low half): the pixel-event program's operand forms. */
+#define SGX544_PDS_VTX_INDEX_TMP_DST       0x30u /* U: ds0[0x30] */
+#define SGX544_PDS_VTX_INDEX_TMP_S1        0x60u /* S1: ds0[0x30]'s low half */
 #define SGX544_PDS_MOVS_DEST_VAL_DOUTD     3u
 /* The .x2 MOVS: b24-27 set and op 2. */
 #define SGX544_PDS_MOVS_OPCC_MASK          GENMASK(31, 24)
@@ -1033,7 +1078,12 @@
  * on both cores). The object's pixel control word needs b17 or the values never arrive. A
  * DOUTD (DMA) form faults and is not used.
  */
-#define SGX544_SECONDARY_SA_MAX            16u
+/* up to 16 ran from 2026-12-16. The limit is the PDS data: the DOUTU row may be row 23 at most
+ * (96 data words); with it at row 24 the A31 hung, whatever the number of DOUTAs before it (the
+ * padded secondaries of superopt5, 2026-12-28; the vertex PDS's temporaries start in that row,
+ * DS0 word 0x30). So 23 values. The registers they name stop at sa31 (SGX_SEC_SA_LAST_REG): a
+ * DOUTA to sa32 or past it is not seen by the pixel task, and does not wrap to sa0 */
+#define SGX544_SECONDARY_SA_MAX            23u
 #define SGX544_DOUTA_CTL_REG_SHIFT         8u
 #define SGX544_PCTL_SECONDARY_FLAG         BITFIELD_BIT(17)
 #define SGX544_PIXEL_SECONDARY_WORDS(n)    (SGX544_PDS_ROW_WORDS * ((n) + 1u) + (n) + 2u)

@@ -248,33 +248,13 @@ const struct sgx2_isa_unnamed_field
       U(C08, H9_11, "h9_11"),
       U(C08, H12_15, "h12_15"),
       U(C08, H16, "h16"),
-      U(C08, H17_21, "h17_21"),
+      U(C08, H17, "h17"),
+      U(C08, H19_21, "h19_21"),
       U(C08, H23, "h23"),
       U(C08, H24_26, "h24_26"),
       U(C1C, H1, "h1"),
       U(C1C, H5_6, "h5_6"),
       U(C1C, H19_22, "h19_22"),
-      U(C07, L0_5, "l0_5"),
-      U(C07, L7_8, "l7_8"),
-      U(C07, L9_11, "l9_11"),
-      U(C07, L12_17, "l12_17"),
-      U(C07, L18, "l18"),
-      U(C07, L22_23, "l22_23"),
-      U(C07, L24_25, "l24_25"),
-      U(C07, L26_29, "l26_29"),
-      U(C07, L30_31, "l30_31"),
-      U(C07, H0_2, "h0_2"),
-      U(C07, H4, "h4"),
-      U(C07, H5, "h5"),
-      U(C07, H6_7, "h6_7"),
-      U(C07, H8, "h8"),
-      U(C07, H9, "h9"),
-      U(C07, H10, "h10"),
-      U(C07, H11, "h11"),
-      U(C07, H12_13, "h12_13"),
-      U(C07, H14_22, "h14_22"),
-      U(C07, H23, "h23"),
-      U(C07, H24_26, "h24_26"),
       U(C05, L0_20, "l0_20"),
       U(C05, L28_31, "l28_31"),
       U(C05, H0_3, "h0_3"),
@@ -286,10 +266,62 @@ const struct sgx2_isa_unnamed_field
       U(C05, H16_17, "h16_17"),
       U(C05, H18, "h18"),
       U(C05, H19_26, "h19_26"),
+      U(C02, H11, "h11"),
+      U(C02, H17, "h17"),
+      U(C02, H19_20, "h19_20"),
+      U(C02, H23_26, "h23_26"),
+      U(C04, L14_15, "l14_15"),
+      U(C04, L20, "l20"),
+      U(C04, L30_31, "l30_31"),
+      U(C04, H0_1, "h0_1"),
+      U(C04, H9, "h9"),
+      U(C04, H10, "h10"),
+      U(C04, H16_19, "h16_19"),
+      U(C04, H20, "h20"),
+      U(C04, H21, "h21"),
+      U(C04, H23, "h23"),
+      U(C04, H24_25, "h24_25"),
 #define UF(cls, bits, text, form)                                              \
    [SGX2_ISA_UNNAMED_##cls##_##bits] = {#cls "_" #bits, text,                  \
                                         SGX2_ISA_##cls##_##bits##_VAL_USUAL,   \
                                         SGX2_ISA_OPC_##form}
+      UF(C07M, L0_5, "l0_5", MOVE),
+      UF(C07M, L12_17, "l12_17", MOVE),
+      UF(C07M, L28_29, "l28_29", MOVE),
+      UF(C07M, H2, "h2", MOVE),
+      UF(C07M, H4, "h4", MOVE),
+      UF(C07M, H5, "h5", MOVE),
+      UF(C07M, H6, "h6", MOVE),
+      UF(C07M, H7, "h7", MOVE),
+      UF(C07M, H10, "h10", MOVE),
+      UF(C07M, H11, "h11", MOVE),
+      UF(C07M, H14_16, "h14_16", MOVE),
+      UF(C07M, H17, "h17", MOVE),
+      UF(C07M, H19, "h19", MOVE),
+      UF(C07M, H21, "h21", MOVE),
+      UF(C07M, H23, "h23", MOVE),
+      UF(C07M, H24, "h24", MOVE),
+      UF(C07M, H25_26, "h25_26", MOVE),
+      UF(C07P, L6_13, "l6_13", MOVP),
+      UF(C07P, L14_17, "l14_17", MOVP),
+      UF(C07P, L30_31, "l30_31", MOVP),
+      UF(C07P, H2, "h2", MOVP),
+      UF(C07P, H3, "h3", MOVP),
+      UF(C07P, H4, "h4", MOVP),
+      UF(C07P, H5, "h5", MOVP),
+      UF(C07P, H6, "h6", MOVP),
+      UF(C07P, H7, "h7", MOVP),
+      UF(C07P, H9, "h9", MOVP),
+      UF(C07P, H10, "h10", MOVP),
+      UF(C07P, H11, "h11", MOVP),
+      UF(C07P, H14, "h14", MOVP),
+      UF(C07P, H15_16, "h15_16", MOVP),
+      UF(C07P, H17, "h17", MOVP),
+      UF(C07P, H19, "h19", MOVP),
+      UF(C07P, H21, "h21", MOVP),
+      UF(C07P, H23, "h23", MOVP),
+      UF(C07P, H24, "h24", MOVP),
+      UF(C07P, H25_26, "h25_26", MOVP),
       UF(C08P, L18, "l18", PCK),
       UF(C08P, H7_8, "h7_8", PCK),
       UF(C08V, L18, "l18", VMOV),
@@ -344,6 +376,13 @@ sgx2_isa_rpt(const struct sgx2_isa_instr *instr)
 #define SGX2_SRC0()    SGX2_OPND(_src0, 0, &src->src[0])
 /* smp: the coord and the lod source count pairs in every bank (MODE 4) */
 #define SGX2_SRC0P()   SGX2_OPND(_src0, 4, &src->src[0])
+/* sgx2.xml's operand MODE 3 (#m-pair): bank r's field counts register pairs */
+#define SGX2_MODE_VAL_PAIR_R 3
+/* emit.t2: bank r counts register pairs in its three slots */
+#define SGX2_EMIT_MODE()                                                       \
+   (src->tgt == SGX2_ISA_EMIT_TGT_VAL_T2 ? SGX2_MODE_VAL_PAIR_R : 0)
+#define SGX2_ESRC0()   SGX2_OPND(_src0, SGX2_EMIT_MODE(), &src->src[0])
+#define SGX2_ESRC(n)   SGX2_SRC(n, SGX2_EMIT_MODE())
 /* Pair operands: NUM | BANK << 6 */
 #define SGX2_PDST()    SGX2_OPND(_pdst, 0, &src->dst)
 #define SGX2_PSRC(n)   SGX2_OPND(_psrc, 0, &src->src[n])
@@ -396,10 +435,8 @@ enum sgx2_isa_opc
 sgx2_isa_unknown_opc(unsigned cls)
 {
    static const enum sgx2_isa_opc opc[SGX2_ISA_CLASSES] = {
-      [0x02] = SGX2_ISA_OPC_UNKNOWN_C02,
       [0x04] = SGX2_ISA_OPC_UNKNOWN_C04,
-      [0x0e] = SGX2_ISA_OPC_UNKNOWN_C0E,
-      [0x13] = SGX2_ISA_OPC_UNKNOWN_C13, [0x16] = SGX2_ISA_OPC_UNKNOWN_C16,
+      [0x16] = SGX2_ISA_OPC_UNKNOWN_C16,
       [0x17] = SGX2_ISA_OPC_UNKNOWN_C17, [0x1b] = SGX2_ISA_OPC_UNKNOWN_C1B,
    };
 
@@ -438,8 +475,17 @@ sgx2_isa_opc_class(enum sgx2_isa_opc opc)
    case SGX2_ISA_OPC_FDSY:
    case SGX2_ISA_OPC_FMIN:
    case SGX2_ISA_OPC_FMAX:
-   case SGX2_ISA_OPC_FOP7:
+   case SGX2_ISA_OPC_FDP2:
       return SGX2_ISA_CLASS_VAL_FALU;
+   case SGX2_ISA_OPC_FMUL16:
+   case SGX2_ISA_OPC_FADD16:
+   case SGX2_ISA_OPC_FSUBFL16:
+   case SGX2_ISA_OPC_FSUB16B:
+   case SGX2_ISA_OPC_FSUB16:
+   case SGX2_ISA_OPC_FMIN16:
+   case SGX2_ISA_OPC_FMAX16:
+   case SGX2_ISA_OPC_FDP4_16:
+      return SGX2_ISA_CLASS_VAL_F16;
    case SGX2_ISA_OPC_FRCP:
    case SGX2_ISA_OPC_FRSQ:
    case SGX2_ISA_OPC_FLOG2:
@@ -447,10 +493,13 @@ sgx2_isa_opc_class(enum sgx2_isa_opc opc)
       return SGX2_ISA_CLASS_VAL_FSCALAR;
    case SGX2_ISA_OPC_FDP:
       return SGX2_ISA_CLASS_VAL_FDP;
+   case SGX2_ISA_OPC_FDUAL:
+      return SGX2_ISA_CLASS_VAL_FDUAL;
    case SGX2_ISA_OPC_PCK:
    case SGX2_ISA_OPC_VMOV:
       return SGX2_ISA_CLASS_VAL_MOVE;
    case SGX2_ISA_OPC_MOVE:
+   case SGX2_ISA_OPC_MOVP:
       return SGX2_ISA_CLASS_VAL_MOVE07;
    case SGX2_ISA_OPC_SEL:
       return SGX2_ISA_CLASS_VAL_SEL;

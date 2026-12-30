@@ -103,6 +103,8 @@ struct sgx_pds_doutu {
    uint32_t offset;
    uint8_t temps4; /* bits 24-31: temporaries in fours */
    /* word 1 */
+   bool unlimited; /* b0: SGX544, no ten-memory-operation limit for an
+                      event or emitted task */
    bool b1;    /* microkernel tasks */
    bool pixel; /* pixel tasks (b2) */
    bool b22, b23;

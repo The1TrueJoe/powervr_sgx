@@ -408,7 +408,8 @@ static void test_sgx544(void)
 	EXPECT_EQ(pvrsgx_cmd_ext_mask(c->cmds[PVRSGX_CMD_RENDER]),
 		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_RENDER) |
 		  BIT_ULL(DRM_POWERVR_SGX_EXT_VIS_RESULTS) |
-		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_ZLS), "the SGX544 render extensions");
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_ZLS) |
+		  BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS), "the SGX544 render extensions");
 	EXPECT_EQ(pvrsgx_cmd_ext_mask(c->cmds[PVRSGX_CMD_TA_KICK]), 0, "no SGX544 kick extension");
 	EXPECT_EQ(def->supported, 1, "the SGX544 transfer");
 	EXPECT_EQ(pvrsgx_cmd_ext_mask(def),

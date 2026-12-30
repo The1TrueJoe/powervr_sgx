@@ -15,11 +15,13 @@
 #include "sgx_compiler.h"
 #include "sgx_spec_patch.h"
 #include "sgx_umem.h"
+#include "sgx_vary_mem544.h"
 #include "sgxws.h"
+#include "sgx_tskip.h"
 
 /* The SGX544's color buffers: its end-of-tile task stores one target, so a draw into several
  * is a pass a buffer, as the SGX545's (sgx_draw544_vbo, sgx_usse2_mrt_variant): ES 3.0's 4.
- * SGX_DEBUG=nomrt, or without SGX_ES3=1: one */
+ * SGX_DEBUG=nomrt or noes3, or SGX_ES3=0: one */
 #define SGX544_RENDER_TARGETS_MAX 4u
 
 struct sgx_resource;
@@ -215,6 +217,23 @@ static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
  * (the compiler's sgx_sample_info.state: one per way a unit is read, 4 SA
  * dwords each, so no more than SA holds) */
 #define SGX_MAX_DEP_SAMPLES SGX_MAX_SAMPLES
+/* the programs that write a level of a rendered mipmap's sampled copy (sgx_state.c
+ * sgx_tex544_gpu_shadow): what places one, all of it in its immediates */
+#define SGX_GPU_SHADOW_FS_SLOTS 48
+struct sgx_gpu_shadow_key {
+   uint16_t x0, row0;           /* the level's first texel in the window's rows */
+   uint16_t w, h;               /* the level it is read from */
+   uint8_t win_log2;            /* the window's row width */
+   uint8_t pw_log2, ph_log2;    /* the padded size it is twiddled by */
+   uint8_t whole_rows;          /* it fills rows of the window */
+   uint8_t force_alpha;         /* an X8 format: alpha 1 */
+   uint8_t pad[3];
+};
+/* the same-size blit programs a context keeps, one a source size (sgx_state.c blit_fs544) */
+#define SGX_BLIT_FS544_SLOTS 4
+/* its TGSI: tokens and text, both well over what the program takes */
+#define SGX_BLIT_FS544_TOKENS 256
+#define SGX_BLIT_FS544_TEXT_BYTES 512
 #define SGX_MAX_DEP_STATES 32
 
 /* the fragment driver block's register that sets gl_FrontFacing's sense:
@@ -240,10 +259,27 @@ struct ht_stage;
  * program works out where a texel's word is in the linear 8888 image that
  * buffer is (sgx_zls_image), reads it and has the depth, a float.
  * size: the texture's, 0 for a unit that is not read so. */
+/* A depth unit of lower_depth_taps' level form: the levels past its base (top), its filters and its sampler's LOD
+ * bias and clamps (SGX_DEPTH_MIP_LOD_*, the clamps relative to the base level) */
+#define SGX_DEPTH_MIP_ON_FLAG      BITFIELD_BIT(0) /* the level form */
+#define SGX_DEPTH_MIP_MIN_LIN_FLAG BITFIELD_BIT(1) /* a LINEAR minifier in a level */
+#define SGX_DEPTH_MIP_MAG_LIN_FLAG BITFIELD_BIT(2) /* a LINEAR magnifier */
+#define SGX_DEPTH_MIP_LIN_FLAG     BITFIELD_BIT(3) /* a LINEAR mip filter (else NEAREST, or none: top 0) */
+#define SGX_DEPTH_MIP_FLAGS_SHIFT  8
+#define SGX_DEPTH_MIP_LOD_BIAS     0u
+#define SGX_DEPTH_MIP_LOD_MIN      1u
+#define SGX_DEPTH_MIP_LOD_MAX      2u
+#define SGX_DEPTH_MIP_LOD_WORDS    3u
+struct sgx_depth_mip {
+   uint8_t top;
+   uint8_t flags;
+   float lod[SGX_DEPTH_MIP_LOD_WORDS];
+};
+
 struct sgx_depth_inplace {
    uint16_t size[2];
    uint16_t across;   /* the blocks of 32 x 32 pixels in a row of them */
-   uint16_t image[2]; /* the image's width (1024 or 2048) and height */
+   uint16_t image[2]; /* the image's width (1024, 2048 or 4096) and height */
    uint8_t wrap[2];   /* SGX_SLICE_WRAP_* */
 };
 
@@ -283,8 +319,14 @@ struct sgx_draw_knobs {
    bool tex_probe;
    unsigned tex_probe_code, tex_probe_select, tex_probe_linear;
    /* sgx_draw544.c's in-place sampling knobs (sgx544_rt_knobs_read): SGX_RT_NO_INPLACE,
-    * SGX_RT_INPLACE_ANY, SGX_RT_SAMPLE_LAYOUT */
-   bool rt_no_inplace, rt_inplace_any;
+    * SGX_RT_INPLACE_ANY, SGX_RT_SAMPLE_LAYOUT; SGX_RT_LEVEL_INPLACE=0 keeps a one-level view of a
+    * mipmapped render target off its rows (the sampled copy then, as before), and glGenerateMipmap of
+    * one on the CPU (sgx_state.c sgx_blit_gpu); SGX_RT_GPU_SHADOW=0 makes a rendered mipmap's
+    * sampled copy on the CPU (sgx_state.c sgx_tex544_gpu_shadow) */
+   bool rt_no_inplace, rt_inplace_any, rt_level_inplace, rt_gpu_shadow;
+   /* SGX_RT_COPY_GPU=0: a copy of a rendered level into a render target's level (st's new storage
+    * at a texture's first glGenerateMipmap) through the CPU, as before (sgx_state.c copy_region_gpu) */
+   bool rt_copy_gpu;
    int rt_sample_layout;
    /* every mipmap is the sampler's, its wrapped edge as it reads it: SGX_LEVEL_READS=1 clears it, for
     * tests (the reads a level at a time have the same edge, and more wrong) */
@@ -324,6 +366,9 @@ struct sgx_usse2_spec {
    struct sgx_depth_inplace inplace[SGX_SPEC_TEX_UNITS];
    /* SGX_DEPTH_PCF: the size of each depth unit whose LINEAR filter the program does; 0 for the rest */
    uint16_t depth_taps[SGX_SPEC_TEX_UNITS][2];
+   /* of those, the units whose level the program picks too (lower_depth_taps' level form: a mipmap, a 2D
+    * array, or a magnifier and minifier of different filters): flags 0 for the rest */
+   struct sgx_depth_mip depth_mip[SGX_SPEC_TEX_UNITS];
    /* how each unit's integer texels are got back (enum sgx544_int_texel; 0: not an integer format) */
    uint8_t int_texel[SGX_SPEC_TEX_UNITS];
    /* the units with a 2D array, its layers and the bytes between them (lower_tex_array); 0 layers for
@@ -335,6 +380,9 @@ struct sgx_usse2_spec {
    /* each bound unit's view for textureSize and texelFetch: its base level's width, height, and depth
     * or layers, and its level count (fold_tex_sizes) */
    uint32_t tex_size[SGX_SPEC_TEX_UNITS][SGX_SPEC_SIZE_WORDS];
+   /* each unit bound to a buffer texture: its view's format, which the program's texelFetch unpacks
+    * (lower_tbo); PIPE_FORMAT_NONE for the others and for a format no buffer texture has */
+   uint16_t buf_fmt[SGX_SPEC_TEX_UNITS];
    /* the units whose samples take their LOD from the program (lower_lod_ctl), for a sampler's bias
     * and clamps, which the texture words don't hold, or (ofs) for a texel offset in a mipmapped
     * view; ofs_lin: such a unit's mip filter is LINEAR. Their bias and clamps are lod, below; the
@@ -353,6 +401,9 @@ struct sgx_usse2_spec {
    /* arithmetic on uniform values is left to the program, not folded into one immediate
     * (sgx_compile_options.no_uniform_fold): a program whose values keep changing is then
     * patched, not compiled again (sgx_pipe_shader spec.no_uniform_fold) */
+   /* a pixel program: the bound vertex shader declares every float uniform it reads, so its
+    * varying sums may take uniform terms (sgx_nir_fold_varying_sums_u) */
+   bool vs_uniforms;
    bool no_uniform_fold;
    /* n_values entries: which uniform components' values are their own (not a special constant
     * the compiler treats alike wherever it is): sgx_compile_options.uniform_distinct */
@@ -365,6 +416,12 @@ struct sgx_usse2_spec {
     * it, SGX_RT_PACK_WORD for one channel, SGX_RT_PACK_PLANE0 + the plane for a pass of one of
     * several; 0 for the BGRA8888 color */
    uint8_t rt_pack;
+   /* a target of packed texels that is blended (sgx544_rt_packing): the blend color, unclamped, the
+    * unit + 1 the tile's alpha is read at when another pass's word has it (0: none), and that
+    * texture's size */
+   float rt_blend_color[4];
+   uint8_t rt_alpha_unit;
+   uint16_t rt_size[2];
    /* an sRGB 8888 target (EXT_sRGB): the color encoded from linear before its pack
     * (sgx_program.c lower_srgb_output) */
    bool rt_srgb;
@@ -391,9 +448,13 @@ struct sgx_usse2_spec {
     * (GL_COORD_REPLACE), and whether its t grows up the window (sprite_coord_mode) */
    uint32_t point_replace;
    bool point_lower_left;
+   /* a pixel program with so many inputs that some may be in memory (sgx_vary_mem544.h): the
+    * vertices of the draw's primitives when they are lines or points; 0 for triangles, and for
+    * every other program */
+   uint8_t vary_corners;
    /* a pixel program: the user clip planes it discards behind (sgx_program.c move_clip_distances) */
    uint8_t clip_planes;
-   /* a pixel program: the units with a 3D texture, their slices and wraps (sgx_lower_slices_fs);
+   /* a pixel program: the units with a 3D texture, their slices and wraps (sgx_lower_slices);
     * size 0 for the others */
    struct sgx_slices slices[SGX_SPEC_TEX_UNITS];
    /* the units whose mipmap the program reads a level at a time (sgx544_tex_level_reads,
@@ -591,6 +652,8 @@ struct sgx_pipe_shader {
    unsigned n_variants, next_variant;
    bool uses_front_face;      /* fragment: reads SGX_SA_FRONT */
    bool discards544;          /* fragment, SGX544: it discards: two phases, the kill in them */
+   bool writes_depth544;      /* fragment, SGX544: it writes its depth (depthf in the kill's place;
+                               * discards544 too) */
    unsigned phase1_544;       /* and phase 1's index, its first word's phas.i target */
    /* fragment, SGX544: it reads a flat varying, iterated as a plain one: the draw gives every
     * vertex of a primitive its provoking vertex's flat-only inputs (sgx_draw544.c draw_flat) */
@@ -609,7 +672,7 @@ struct sgx_pipe_shader {
    unsigned n_tex_base;
    struct sgx_tex_base tex_base[SGX_TEX_BASES_MAX];
    bool words_stale;
-   int16_t xsa544_node[SGX_SEC_SA_MAX];
+   int16_t xsa544_node[SGX_SEC_SA_WIDE_MAX];
    struct sgx_umem *umem; /* USSE2: its uniform arrays in memory, NULL for none (freed with nir) */
    bool umem_may_help; /* a compile that another with arrays in memory follows: no messages */
    /* USSE2: the program runs its integers as floats, st's integer and boolean uniform words
@@ -621,17 +684,28 @@ struct sgx_pipe_shader {
     * (usse2_push_blocks) */
    struct sgx_ubo_slot *ubo_slots544; /* (freed with nir) */
    unsigned n_ubo_slots544, ubo_first544;
+   /* USSE2: the units it reads a buffer texture from (texelFetch, textureSize), and the uniform slot
+    * from which each has one of its own, in unit order: the buffer's first texel's GPU address and its
+    * size in texels (usse2_push_tbos, usse2_constants) */
+   uint32_t tbo_units544;
+   unsigned tbo_first544;
    bool native_integers;      /* compiled with them: its driver constants in
                                  the SGX_K_SIZE block, raw integers */
    /* fragment, USSE2: the units it reads in a way the read in place has no form for (an offset, a texel
     * fetch, a gather: sgx_depth_unit_inplace), once depth_unfit_known */
    uint32_t depth_unfit;
    bool depth_unfit_known;
+   /* fragment: whether the vertex shader of id vsu_vs_id declares its float uniforms
+    * (sgx_usse2_spec.vs_uniforms), worked out once per vertex shader */
+   uint32_t vsu_vs_id;
+   bool vsu_ok;
    bool point_coord544;       /* fragment, USSE2: it computes gl_PointCoord from a varying the point
                                 draw's vertex program writes (lower_point_coord_fs) */
    uint32_t size_units544; /* USSE2: the units whose size or level count the program reads (fold_tex_sizes) */
    bool line_stipple544; /* a pixel program that reads the lines' starts (lower_line_stipple_fs) */
    bool keeps_tile544;   /* a pixel program whose discards keep the tile's color: no kill */
+   bool fetches_tile544; /* a pixel program that reads the tile's color (caps fbfetch: an advanced
+                          * blend equation, st's lowering): drawn translucent, o0 holding it */
    /* a vertex program for such lines: the attribute slot + 1 the draw gives 1 at a line's start and 0
     * at its end (0: none) */
    unsigned line_start_slot544;
@@ -862,6 +936,9 @@ struct sgx_pipe_shader {
     * each time (sgx_usse2_specialize_fs) */
    struct sgx_pipe_shader *spec_variants[SGX_SPEC_SHAPE_VARIANTS_MAX];
    unsigned next_spec_variant;
+   /* USSE2: what usse2_specialize gathered for this program's last draw but the uniform values,
+    * kept while nothing it read has changed (sgx_spec_memo); NULL: none */
+   struct sgx_spec_memo *spec_memo;
    /* vertex: the spill input (attribute slot + 1, 0: no varyings in
     * memory): the vertex's record in the piece, its primitive's provoking
     * record and its weights (sgx_draw.c spill_vertex) */
@@ -946,6 +1023,8 @@ struct sgx_context {
    struct sgx_usse2_spec usse2_spec;
    /* the debug and probe knobs the draws read, read once */
    struct sgx_draw_knobs knobs;
+   /* sgx_state.c copy_region_gpu's blit into a mip chain's new storage under way (blit_dst_ok) */
+   bool rt_copy_new_chain;
    /* USSE2: set while a program is compiled for probe values (SGX_DEBUG=specpatch): the
     * compile leaves its words here and uploads nothing (usse2_finish) */
    struct sgx_usse2_capture *usse2_capture;
@@ -970,7 +1049,9 @@ struct sgx_context {
    struct sgx_query *occlusion;
    bool queries_off, query_pending;
    struct sgxws_bo query_bo;
+   struct sgxws_bo vs_probe_bo; /* SGX_VS_PROBE's guarded buffer (sgx_program.c) */
    struct sgx_umem_chunks umem; /* its programs' uniform arrays */
+   struct sgx544_vary_mem vary_mem544; /* its programs' varyings past the sets */
    uint32_t query_next, *query_seq, query_last;
    /* the render condition (sgx_state.c): its query (NULL when none), the
     * result that skips (inverted) and its mode */
@@ -1007,6 +1088,9 @@ struct sgx_context {
     * frame's plane, and whether an earlier pass of this draw already wrote
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
+   /* an SGX544 clear drawn as a quad (sgx544_clear_quad): the one color buffer it writes + 1, and the
+    * channels; 0: a draw as any */
+   unsigned quad_rt544, quad_mask544;
    bool rt_later_pass;
    /* USSE2: 1 + the color buffer a shader being made (sgx_usse2_mrt_variant) is for, 0 at
     * other times (st's shaders are buffer 0's) */
@@ -1027,6 +1111,10 @@ struct sgx_context {
     * again, texture key and all (Quake 3 and GoldSrc draw hundreds a frame;
     * the vertex shader's rarely changes between them). */
    uint32_t fs_gen, vs_gen;
+   /* USSE2: up by one at every bind and set a program's specialization reads, all but the
+    * constant buffers (read at each draw): usse2_specialize's memo of the rest (sgx_spec_memo)
+    * holds while it does (sgx_spec_dirty) */
+   uint32_t spec_serial;
    struct {
       uint32_t gen;
       const void *fs;
@@ -1046,6 +1134,10 @@ struct sgx_context {
     * provoking one (sgx_pipe_shader.line_ends): flat_draw, spill_draw */
    bool flat_ends;
    unsigned rt_index;
+   /* SGX544: the targets lazy_apply's render stores its held clear into besides its own (the other held
+    * clears to the same color it takes with it: sgxws_target.also_va), for begin_frame; 0 otherwise */
+   uint32_t lazy_also_va[SGXWS_TARGETS_ALSO_MAX], lazy_also_stride[SGXWS_TARGETS_ALSO_MAX];
+   unsigned n_lazy_also;
    /* one past the highest view bound to the fragment, vertex and geometry
     * stages */
    unsigned n_views, n_vs_views, n_gs_views;
@@ -1108,6 +1200,9 @@ struct sgx_context {
     * device copy marked with the kick that reads it once the draw is in; a
     * device copy that can't be made skips the draw (tbo_failed) */
    struct sgx_resource *draw_tbos[2 * PIPE_MAX_SAMPLERS];
+   /* USSE2: a small buffer of zeros whose device copy a buffer texture unit with nothing to read
+    * points at (sgx_program_usse2.c tbo_slot_words), so that its program's load stays in memory */
+   struct pipe_resource *tbo_zero544;
    unsigned n_draw_tbos;
    bool tbo_failed;
    struct pipe_sampler_state *samplers[PIPE_MAX_SAMPLERS]; /* fragment */
@@ -1160,7 +1255,7 @@ struct sgx_context {
       unsigned fl_switch_clear; /* of the switches, of a frame of clears only */
       /* lazy clears: held, then started a render into their target, were
        * cleared again before that, or made a render of their own */
-      unsigned lz_held, lz_folded, lz_replaced, lz_alone, lz_dropped;
+      unsigned lz_held, lz_folded, lz_replaced, lz_alone, lz_together, lz_dropped;
       unsigned zs_kept; /* depth/stencil unbound, the frame kept */
       /* depth textures a draw sampled in their ZLS buffer, or copied there
        * first, on the GPU or the CPU (sgx_resource_zls_for_sampling) */
@@ -1176,6 +1271,7 @@ struct sgx_context {
        * failed, not compiled again (spec.failed_shape) */
       unsigned base_patches; /* programs uploaded again for new texture addresses alone */
       unsigned spec_rebases, spec_unfolded, spec_give_ups, spec_failed_kept;
+      unsigned spec_memo_hits; /* programs specialized from their memo (usse2_specialize) */
       /* pixel program variants made for another shape (sgx_pipe_shader spec_variants) */
       unsigned spec_variants;
       /* programs made for a template of moving values (spec_patch_adopt: compiled for its probe
@@ -1183,10 +1279,14 @@ struct sgx_context {
       unsigned spec_adopts;
       /* uniform arrays copied to memory, and waits for room there (sgx_umem.c) */
       unsigned umem_copies, umem_waits;
+      unsigned vary_mem_waits; /* for a segment of varyings in memory (sgx_vary_mem544.c) */
       uint64_t umem_bytes;
       uint64_t spec_compile_ns, spec_patch_ns, spec_probe_ns, base_patch_ns;
       uint64_t zc_mapped_bytes; /* copied from buffers mapped for writes */
       unsigned blit_gpu, blit_copy, blit_cpu;
+      /* sampled copies of rendered mipmaps made on the GPU, their texels, the CPU time */
+      unsigned gpu_shadows;
+      uint64_t gpu_shadow_px, gpu_shadow_ns;
       uint64_t blit_cpu_px, blit_cpu_ns;
       /* render-target sets: taken, made, made by evicting one; the
        * sizes asked for (w << 16 | h), up to SGX_STATS_RT_SIZES */
@@ -1202,6 +1302,22 @@ struct sgx_context {
       void *fs;
    } zls_fs[4];
    unsigned zls_fs_next;
+   /* the SGX544's same-size blit programs, one a source size (sgx_state.c blit_fs544) */
+   struct {
+      uint32_t w, h;
+      void *fs;
+   } blit_fs544[SGX_BLIT_FS544_SLOTS];
+   unsigned blit_fs544_next;
+   /* the SGX544's sampled copies of rendered mipmaps made on the GPU (sgx_state.c
+    * sgx_tex544_gpu_shadow): a program a level's place, the de-interleave table and its sampler */
+   struct {
+      struct sgx_gpu_shadow_key key;
+      void *fs;
+   } gshadow_fs[SGX_GPU_SHADOW_FS_SLOTS];
+   unsigned gshadow_fs_next;
+   struct pipe_resource *gshadow_lut;
+   struct pipe_sampler_view *gshadow_lut_view;
+   void *gshadow_sampler;
    /* a host-tiled core's draws (sgx_draw530.c): the draw module, and its
     * last stage, ours */
    struct draw_context *ht_draw;
@@ -1243,6 +1359,11 @@ struct sgx_context {
    uint32_t n_stipples;
    /* an instanced draw's instances drawn as one (batch_draw), 0 otherwise */
    unsigned batch_instances;
+   /* SGX_TSKIP (sgx_tskip.h, sgx_draw544.c): the draw's signature as built, the words of
+    * its part common to the call's draws and to its pieces, and the ns not yet handed on */
+   uint32_t tskip_sig[SGXWS_TSKIP_SIG_WORDS_MAX];
+   unsigned tskip_words, tskip_base_words, tskip_dr_words;
+   uint64_t tskip_ns;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth, warned_fill;
 
@@ -1406,6 +1527,8 @@ void sgx_draw544_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
  * the color buffer, depth and stencil, the stencil value masked to SGX544_STENCIL_MAX */
 void sgx544_clear_quad(struct sgx_context *ctx, unsigned buffers,
                        const union pipe_color_union *color, double depth, unsigned stencil);
+/* the same of the channels mask of the color buffer rt_index alone */
+void sgx544_clear_quad_masked(struct sgx_context *ctx, const union pipe_color_union *color, unsigned mask);
 /* a host-tiled core's draws (sgx_draw530.c) */
 void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      unsigned drawid_offset,
@@ -1421,6 +1544,12 @@ void sgx_dep_knobs_read(struct sgx_draw_knobs *k);
 void sgx544_rt_knobs_read(struct sgx_draw_knobs *k);
 
 void sgx_stats_report(struct sgx_context *ctx);
+/* the SGX544: a rendered mipmap a draw samples whole gets its sampled copy from its rows on the GPU,
+ * before the draw (sgx_state.c); false: the CPU makes it at the draw, as before */
+bool sgx_tex544_gpu_shadow(struct sgx_context *ctx, const struct pipe_sampler_view *view);
+/* whether res's sampled copy is the GPU's of its rows as they are */
+bool sgx_tex544_gpu_shadow_current(const struct sgx_resource *res, bool half);
+void sgx_gpu_shadow_fini(struct sgx_context *ctx);
 
 /* submit the frame being recorded (its render runs on while the CPU goes on) */
 void sgx_flush_frame(struct sgx_context *ctx);
@@ -1445,6 +1574,13 @@ struct sgx_resource *sgx_recording(struct sgx_context *ctx);
 
 /* the color buffer the draw or clear pass is on (MRT: a pass a buffer,
  * rt_index), or an empty surface */
+/* a bind or set a USSE2 program's specialization may read (ctx->spec_serial) */
+static inline void
+sgx_spec_dirty(struct sgx_context *ctx)
+{
+   ctx->spec_serial++;
+}
+
 static inline const struct pipe_surface *
 sgx_cbuf(const struct sgx_context *ctx)
 {

@@ -17,6 +17,11 @@
  *
  *   sgx_drawbench [-f FRAMES] [-v VERTICES] [-s SCENE] [-q]
  *
+ *   sgx_drawbench -t 2d|2darray|cube|3d [-u UNITS]
+ *
+ * times the first draw instead, its compiles in it, of a pixel program that adds up UNITS mipmapped LINEAR
+ * textures of a kind.
+ *
  * Prints, per scene, the microseconds of CPU a frame and a draw.  With -q
  * (the meson test) it runs a few frames of each scene and only checks that
  * every draw was recorded.  Run it under callgrind for the breakdown:
@@ -88,6 +93,7 @@
 #define BENCH_MAT4_ROW_Y        1u
 #define BENCH_MAT4_ROW_Z        2u
 #define BENCH_MAT4_ROW_W        3u
+#define BENCH_US_PER_MS       1000.0
 #define BENCH_NS_PER_US       1000.0
 #define BENCH_ANGLE_STEP      0.01f
 #define BENCH_FAKE_BOS_MAX    4096u
@@ -1177,6 +1183,7 @@ check_discard_patch(struct bench *bb)
 
    /* the discard is off by default on the SGX544 (sgx_program.c) */
    setenv("SGX_DISCARD", "1", 1);
+   sgx_usse2_env_reset();
    for (unsigned mode = 0; mode < 2; mode++) {
       struct sgx_context *ctx = sgx_context(p);
       void *fs;
@@ -1233,6 +1240,7 @@ check_discard_patch(struct bench *bb)
    sgx_drv_debug2 &= ~(SGX_DEBUG2_NO_SPEC_PATCH | SGX_DEBUG2_SPEC_PATCH_CHECK | SGX_DEBUG2_NO_SPEC_DYN);
    p->set_constant_buffer(p, MESA_SHADER_FRAGMENT, 0, NULL);
    unsetenv("SGX_DISCARD");
+   sgx_usse2_env_reset();
    if (n[0] != n[1] || memcmp(runs[0], runs[1], n[0] * sizeof(*runs[0]))) {
       fprintf(stderr, "sgx_drawbench: discard: the patched programs differ from the compiled "
                       "ones\n");
@@ -1344,7 +1352,111 @@ make_texture_fs(void)
    return make_texture_dim_fs(GLSL_SAMPLER_DIM_2D, 2);
 }
 
+/* the sum of units textures, each at its own scale of the color input */
+static nir_shader *
+make_texture_sum_fs(enum glsl_sampler_dim dim, unsigned coords, bool array, unsigned units)
+{
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
+                                                  sgx_get_nir_options(false), "bench_texture_sum_fs");
+   nir_variable *in = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec4_type(), "Coord");
+   nir_variable *out =
+      nir_variable_create(b.shader, nir_var_shader_out, glsl_vec4_type(), "gl_FragColor");
+   nir_def *sum = nir_imm_vec4(&b, 0.0f, 0.0f, 0.0f, 0.0f);
+
+   in->data.location = VARYING_SLOT_VAR0;
+   in->data.interpolation = INTERP_MODE_SMOOTH;
+   out->data.location = FRAG_RESULT_COLOR;
+   nir_def *at = nir_trim_vector(&b, nir_load_var(&b, in), coords);
+
+   for (unsigned u = 0; u < units; u++) {
+      sum = nir_fadd(&b, sum,
+                     nir_tex(&b, nir_fmul_imm(&b, at, 1.0f + u), .texture_index = u, .sampler_index = u, .dim = dim,
+                             .is_array = array, .dest_type = nir_type_float32));
+      BITSET_SET(b.shader->info.textures_used, u);
+      BITSET_SET(b.shader->info.samplers_used, u);
+   }
+   nir_store_var(&b, out, sum, 0xf);
+   nir_shader_gather_info(b.shader, nir_shader_get_entrypoint(b.shader));
+   return b.shader;
+}
+
 #define BENCH_TEXTURE_SIZE 16u
+#define BENCH_TEXTURE_LAST_LEVEL 4u /* of BENCH_TEXTURE_SIZE */
+#define BENCH_TEXTURE_UNITS 16u
+#define BENCH_CUBE_FACES 6u
+
+/* -t: the CPU time of the first draw with units textures of a kind; 0 or the failures */
+static int
+bench_texture_compile(struct bench *bb, const char *kind, unsigned units)
+{
+   static const struct {
+      const char *name;
+      enum pipe_texture_target target;
+      enum glsl_sampler_dim dim;
+      unsigned coords, depth, layers;
+      bool array;
+   } kinds[] = {
+      {"2d", PIPE_TEXTURE_2D, GLSL_SAMPLER_DIM_2D, 2, 1, 1, false},
+      {"2darray", PIPE_TEXTURE_2D_ARRAY, GLSL_SAMPLER_DIM_2D, 3, 1, 4, true},
+      {"cube", PIPE_TEXTURE_CUBE, GLSL_SAMPLER_DIM_CUBE, 3, 1, BENCH_CUBE_FACES, false},
+      {"3d", PIPE_TEXTURE_3D, GLSL_SAMPLER_DIM_3D, 3, BENCH_TEXTURE_SIZE, 1, false},
+   };
+   struct pipe_context *p = bb->pipe;
+   struct pipe_sampler_view *views[BENCH_TEXTURE_UNITS];
+   void *samplers[BENCH_TEXTURE_UNITS];
+   struct pipe_sampler_state ss = {
+      .wrap_s = PIPE_TEX_WRAP_REPEAT, .wrap_t = PIPE_TEX_WRAP_REPEAT, .wrap_r = PIPE_TEX_WRAP_REPEAT,
+      .min_img_filter = PIPE_TEX_FILTER_LINEAR, .mag_img_filter = PIPE_TEX_FILTER_LINEAR,
+      .min_mip_filter = PIPE_TEX_MIPFILTER_LINEAR, .max_lod = PIPE_MAX_TEXTURE_LEVELS,
+      .seamless_cube_map = true,
+   };
+   unsigned k = 0;
+
+   while (k < ARRAY_SIZE(kinds) && strcmp(kind, kinds[k].name))
+      k++;
+   if (k == ARRAY_SIZE(kinds) || !units || units > BENCH_TEXTURE_UNITS) {
+      fprintf(stderr, "sgx_drawbench: no texture kind %s, or not 1 to %u units\n", kind, BENCH_TEXTURE_UNITS);
+      return 1;
+   }
+   for (unsigned u = 0; u < units; u++) {
+      struct pipe_resource tt = {
+         .target = kinds[k].target, .format = PIPE_FORMAT_R8G8B8A8_UNORM, .bind = PIPE_BIND_SAMPLER_VIEW,
+         .width0 = BENCH_TEXTURE_SIZE, .height0 = BENCH_TEXTURE_SIZE, .depth0 = kinds[k].depth,
+         .array_size = kinds[k].layers, .last_level = BENCH_TEXTURE_LAST_LEVEL,
+      };
+      struct pipe_resource *tex = bb->screen->resource_create(bb->screen, &tt);
+      struct pipe_sampler_view vt = {
+         .target = tt.target, .format = tt.format, .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y,
+         .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_W, .u.tex.last_level = tt.last_level,
+         .u.tex.last_layer = kinds[k].layers - 1,
+      };
+
+      views[u] = tex ? p->create_sampler_view(p, tex, &vt) : NULL;
+      samplers[u] = p->create_sampler_state(p, &ss);
+      if (!views[u])
+         return 1;
+   }
+   const unsigned before = bench_recorded;
+   struct pipe_shader_state fss = {
+      .type = PIPE_SHADER_IR_NIR,
+      .ir.nir = make_texture_sum_fs(kinds[k].dim, kinds[k].coords, kinds[k].array, units),
+   };
+   const double t0 = cpu_ns();
+   void *fs = p->create_fs_state(p, &fss);
+   const double t1 = cpu_ns();
+
+   set_real_matrix(bb, 0, BENCH_ANGLE_STEP);
+   p->bind_vs_state(p, bb->vs);
+   p->bind_vertex_elements_state(p, bb->velems);
+   p->bind_fs_state(p, fs);
+   p->set_sampler_views(p, MESA_SHADER_FRAGMENT, 0, units, 0, views);
+   p->bind_sampler_states(p, MESA_SHADER_FRAGMENT, 0, units, samplers);
+   draw(bb, bb->qbuf, NULL, BENCH_QUAD_VERTS);
+   printf("%s x%u: create %.1f ms, first draw %.1f ms, recorded %u\n", kind, units,
+          (t1 - t0) / BENCH_NS_PER_US / BENCH_US_PER_MS, (cpu_ns() - t1) / BENCH_NS_PER_US / BENCH_US_PER_MS,
+          bench_recorded - before);
+   return bench_recorded != before + 1;
+}
 
 /* CLAMP_TO_BORDER: the pixel program follows the wrap, the border color and the filter, every
  * draw is recorded, and a state drawn again gets its program again (sgx_program.c sgx544_border).
@@ -1683,6 +1795,8 @@ check_clip_planes(struct bench *bb)
       unsigned before = bench_recorded;
 
       setenv("SGX_DISCARD", t[i].discard, 1);
+
+      sgx_usse2_env_reset();
       p->bind_rasterizer_state(p, rast);
       draw(bb, bb->qbuf, NULL, BENCH_QUAD_VERTS);
       const struct sgx_pipe_shader *v =
@@ -1700,6 +1814,7 @@ check_clip_planes(struct bench *bb)
       p->delete_rasterizer_state(p, rast);
    }
    unsetenv("SGX_DISCARD");
+   sgx_usse2_env_reset();
    p->bind_vs_state(p, bb->vs);
    p->bind_fs_state(p, bb->fs);
    p->delete_vs_state(p, vs);
@@ -1741,6 +1856,7 @@ check_stipple(struct bench *bb)
       for (unsigned y = 0; y < ARRAY_SIZE(st.stipple); y++)
          st.stipple[y] = t[i].row >> (y & 1);
       setenv("SGX_DISCARD", t[i].discard, 1);
+      sgx_usse2_env_reset();
       p->set_polygon_stipple(p, &st);
       p->bind_rasterizer_state(p, rast);
       draw(bb, bb->qbuf, NULL, BENCH_QUAD_VERTS);
@@ -1761,6 +1877,7 @@ check_stipple(struct bench *bb)
       p->delete_rasterizer_state(p, rast);
    }
    unsetenv("SGX_DISCARD");
+   sgx_usse2_env_reset();
    printf("polygon stipple: %d failures\n", fails);
    return fails;
 }
@@ -2488,10 +2605,12 @@ main(int argc, char **argv)
 {
    unsigned frames = BENCH_FRAMES_DEFAULT, verts = BENCH_MESH_VERTS;
    int only = -1, opt;
+   const char *textures = NULL;
+   unsigned units = BENCH_TEXTURE_UNITS;
    bool quick = false;
    struct bench bb;
 
-   while ((opt = getopt(argc, argv, "f:v:s:q")) != -1) {
+   while ((opt = getopt(argc, argv, "f:v:s:qt:u:")) != -1) {
       switch (opt) {
       case 'f':
          frames = (unsigned)atoi(optarg);
@@ -2508,12 +2627,19 @@ main(int argc, char **argv)
             return 2;
          }
          break;
+      case 't':
+         textures = optarg;
+         break;
+      case 'u':
+         units = (unsigned)atoi(optarg);
+         break;
       case 'q':
          quick = true;
          frames = BENCH_FRAMES_QUICK;
          break;
       default:
-         fprintf(stderr, "usage: sgx_drawbench [-f FRAMES] [-v VERTICES] [-s SCENE] [-q]\n");
+         fprintf(stderr, "usage: sgx_drawbench [-f FRAMES] [-v VERTICES] [-s SCENE] [-q]\n"
+                         "       sgx_drawbench -t 2d|2darray|cube|3d [-u UNITS]\n");
          return 2;
       }
    }
@@ -2522,6 +2648,8 @@ main(int argc, char **argv)
       fprintf(stderr, "sgx_drawbench: the fake screen or its state could not be made\n");
       return 1;
    }
+   if (textures)
+      return bench_texture_compile(&bb, textures, units);
    int fails = 0;
 
    for (unsigned sc = 0; sc < BENCH_SCENES; sc++) {

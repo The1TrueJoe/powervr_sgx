@@ -25,7 +25,10 @@ event:
             limm r0, #EMIT_CTRL
             .patch emitpds, r2
             limm r4, #0
-            emit.t2 r0, r1, r2 [f12 f13 imm=%{EMIT_IMM}]
+            ; emit.t2's fields count register pairs (usse2-isa.md "Round 3"), so it
+            ; names r0, r2 and r4: the control word, the address, and the word the
+            ; emitted program reads as in0 and in2
+            emit.t2 r0, r2, r4 [f12 f13 imm=%{EMIT_IMM}]
             fa440700
             end
             ; The worker: the event entry of a core that runs it in the event task.
