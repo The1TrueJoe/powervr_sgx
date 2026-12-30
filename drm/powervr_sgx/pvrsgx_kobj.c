@@ -277,6 +277,18 @@ void pvrsgx_kobj_reap(struct pvrsgx_device *sdev, u64 renders_done, u64 transfer
 	mutex_unlock(&sdev->reap_lock);
 }
 
+/*
+ * Whether a reap has anything to do: released objects, or unmapped ones
+ * waiting for their invalidate. A look without the lock, for the completion
+ * path, which then skips the reap work when nothing waits: an object released
+ * just after the look waits for the next completion's reap, as one released
+ * just after the reap itself always has.
+ */
+bool pvrsgx_kobj_reap_pending(struct pvrsgx_device *sdev)
+{
+	return !list_empty_careful(&sdev->graveyard) || !list_empty_careful(&sdev->kobj_unmapped);
+}
+
 void pvrsgx_kobj_fini(struct pvrsgx_device *sdev)
 {
 	/*

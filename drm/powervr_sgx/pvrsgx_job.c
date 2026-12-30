@@ -56,6 +56,8 @@
 #define PVRSGX_MAX_JOBS		64
 #define PVRSGX_MAX_SYNC_OPS	64
 #define PVRSGX_JOB_TIMEOUT_MS	2000
+/* The completion poll's backstop behind a counting microkernel's interrupt: 100 ms. */
+#define PVRSGX_JOB_POLL_BACKSTOP_JIFFIES	(HZ / 10)
 
 /*
  * SLC (System Level Cache) registers and invalidation bits (sgx544-a31.md, "Cache units").
@@ -903,7 +905,7 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 	dma_fence_end_signalling(cookie);
 	/* Queued under the lock, so a waiter that takes it can flush it. */
-	if (reap || !list_empty_careful(&sdev->inval_waits))
+	if ((reap && pvrsgx_kobj_reap_pending(sdev)) || !list_empty_careful(&sdev->inval_waits))
 		queue_work(sdev->free_wq, &sdev->reap_work);
 	mutex_unlock(&sdev->done_lock);
 
@@ -915,7 +917,25 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 	/* With a count the interrupt does it, and the poll is only a backstop. */
 	if (more)
 		mod_delayed_work(sdev->wq, &sdev->poll_work,
-				 sdev->fw.features & PVRSGX_UKFW_DONE_SEQ && locked ? HZ / 10 : 1);
+				 sdev->fw.features & PVRSGX_UKFW_DONE_SEQ && locked ?
+				 PVRSGX_JOB_POLL_BACKSTOP_JIFFIES : 1);
+}
+
+/*
+ * After a kick, the completion path's first look. A counting microkernel's
+ * interrupt signals the job (one per job, at its 3D's end), so only the
+ * backstop is armed, and not pushed back by every kick: a look at once found
+ * nothing on nearly every job and cost a pass of pvrsgx_job_process_done().
+ * Unless the count already covers the oldest job: it ended, and its interrupt
+ * came, before it was on the active list. Without a count, at once, as before.
+ */
+static void job_poll_after_kick(struct pvrsgx_device *sdev)
+{
+	if ((sdev->fw.features & PVRSGX_UKFW_DONE_SEQ) &&
+	    !pvrsgx_job_oldest_done(sdev))
+		queue_delayed_work(sdev->wq, &sdev->poll_work, PVRSGX_JOB_POLL_BACKSTOP_JIFFIES);
+	else
+		mod_delayed_work(sdev->wq, &sdev->poll_work, 0);
 }
 
 static void reap_work_fn(struct work_struct *work)
@@ -1221,7 +1241,7 @@ static struct dma_fence *run_job_split(struct pvrsgx_job *job, struct dma_fence 
 	if (failed)
 		drm_sched_fault(&sdev->sched);
 	else
-		mod_delayed_work(sdev->wq, &sdev->poll_work, 0);
+		job_poll_after_kick(sdev);
 	drm_dev_exit(idx);
 	return fence;
 }
@@ -1460,7 +1480,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 		job->sent_in_part = true;
 		drm_sched_fault(&sdev->sched);
 	} else {
-		mod_delayed_work(sdev->wq, &sdev->poll_work, 0);
+		job_poll_after_kick(sdev);
 	}
 	drm_dev_exit(idx);
 	return fence;
