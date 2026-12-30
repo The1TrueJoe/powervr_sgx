@@ -104,7 +104,7 @@
  *             (reads plain, dependent, at a LOD, biased, 2 to 8 at once; arithmetic; registers; branches)
  *   wrapcost  the same for a plain read of NPOT REPEAT textures as the driver draws them (SGX_NPOT_WRAP);
  *             both never fail
- *   xfb       transform feedback (SGX_ES3=1, MESA_GLES_VERSION_OVERRIDE=3.0): every captured word, the
+ *   xfb       transform feedback (an ES 3 context, the SGX544's default): every captured word, the
  *             primitives' query, and the captured buffer drawn from at once
  *   xfblong   the same for XFB_LONG_VERTS vertices (70001), XFB_LONG_TIMES times (1), until one is wrong
  *   xfbplain  the same points with no transform feedback, outside the view, and whether they end
@@ -1681,8 +1681,8 @@ case_flatbits(void)
    return draw_vary_cells("flatbits", vs, fs, flatbits_set);
 }
 
-/* The bits of 32-bit float texels through a NEAREST read (an ES 3 context, SGX_ES3=1 and
- * MESA_GLES_VERSION_OVERRIDE=3.0): words that are NaNs, infinities, denormals and integers, as R32F
+/* The bits of 32-bit float texels through a NEAREST read (an ES 3 context, the SGX544's
+ * default): words that are NaNs, infinities, denormals and integers, as R32F
  * and as each channel of RG32F, each drawn to its own pixel a byte a channel. Whether integer
  * texels of 4 and 8 bytes can be read with the float codes (T1 0x12, 0x1e) */
 #define TEXBITS_SIDE  8
@@ -6580,7 +6580,7 @@ es3_program(const char *vs, const char *fs)
    return ok ? p : 0;
 }
 
-/* Transform feedback (an ES 3 context with SGX_ES3=1): what the vertex program worked out comes back
+/* Transform feedback (an ES 3 context, the SGX544's default): what the vertex program worked out comes back
  * from the buffers as the same worked out here. Interleaved and in a buffer each, drawn and with
  * GL_RASTERIZER_DISCARD, as points, lines and triangles, instanced, appended after a pause, past the
  * hardware's index limit, with the written primitives' query; and the captured buffer used at once
