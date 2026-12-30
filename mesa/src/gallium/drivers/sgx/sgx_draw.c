@@ -556,6 +556,50 @@ keep_zs(const struct sgx_context *ctx, const struct sgx_resource *zs,
           rt == ctx->recording_rt && (!zs || zs == ctx->recording_zs);
 }
 
+/* A draw into the frame being recorded, into the same image of the same
+ * color buffer as the begin_frame before it (ctx->bf), with the same
+ * depth/stencil buffer and framebuffer size: that begin_frame's target,
+ * render size and samples hold, and the frame goes on.  Only what it
+ * marks is marked again; get_rt is still asked, keeping its use order.
+ * Not with a held clear to apply or fold or a depth/stencil buffer drawn
+ * into after an invalidate: begin_frame weighs those. */
+static bool
+begin_same(struct sgx_context *ctx, const struct pipe_surface *cbuf)
+{
+   struct sgx_resource *res = ctx->bf.res, *zs;
+   struct sgxws_rt *rt;
+
+   if (!res || cbuf->texture != &res->base ||
+       (sgx_drv_debug2 & SGX_DEBUG2_NO_BEGIN_SAME))
+      return false;
+   zs = ctx->framebuffer.zsbuf.texture
+           ? sgx_resource(ctx->framebuffer.zsbuf.texture)
+           : NULL;
+   if (res->bo.va != ctx->bf.bo_va || cbuf->level != ctx->bf.level ||
+       cbuf->first_layer + ctx->rt_layer != ctx->bf.layer ||
+       ctx->bf.layer > cbuf->last_layer || ctx->rt_plane != ctx->bf.plane ||
+       ctx->framebuffer.width != ctx->bf.fb_w ||
+       ctx->framebuffer.height != ctx->bf.fb_h ||
+       cbuf->nr_samples != ctx->bf.cbuf_samples || zs != ctx->bound_zs ||
+       res->lazy ||
+       (zs && (zs->zls_invalid || (zs->lazy_owner && zs->lazy_owner != res &&
+                                   zs->lazy_owner->lazy))) ||
+       sgx_recording(ctx) != res)
+      return false;
+   rt = get_rt(ctx, ctx->bf.rw, ctx->bf.rh, ctx->bf.va, ctx->bf.samples);
+   if (rt != ctx->recording_rt || !sgxws_goes_on(ctx->hw, rt, ctx->bf.va))
+      return false;
+   sgx_resource_target_mark(res);
+   if (zs) {
+      zs->targeted = true;
+      zs->content_fprint = SGX_FPRINT_TEX_GPU_WRITTEN;
+      zs->cube0_fprint = SGX_FPRINT_TEX_GPU_WRITTEN;
+   }
+   if (res->texture)
+      res->use_seq = sgxws_next_seq(ctx->hw);
+   return true;
+}
+
 /* start (or continue) the frame into color buffer 0; called with the lock
  * held.  zs_cleared: the caller clears all of the depth/stencil buffer, so a
  * render that starts here needn't load it. */
@@ -570,6 +614,9 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    uint32_t rw, rh;
    unsigned level = 0, layer = 0;
 
+   if (begin_same(ctx, cbuf))
+      return true;
+   ctx->bf.res = NULL;
    if (cbuf->texture) {
       res = sgx_resource(cbuf->texture);
       level = cbuf->level;
@@ -725,6 +772,13 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    }
    if (sgxws_begin(ctx->hw, rt, &t))
       return false;
+   if (target_res == res && cbuf->texture)
+      ctx->bf = (struct sgx_begin_key){
+         .res = res, .bo_va = res->bo.va, .va = t.va, .rw = rw, .rh = rh,
+         .level = level, .layer = layer, .plane = ctx->rt_plane,
+         .fb_w = ctx->framebuffer.width, .fb_h = ctx->framebuffer.height,
+         .cbuf_samples = cbuf->nr_samples, .samples = t.samples,
+      };
    ctx->recording = target_res;
    if (!keep)
       ctx->recording_zs = zs;
