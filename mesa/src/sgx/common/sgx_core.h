@@ -141,6 +141,9 @@ struct sgx_core {
    unsigned ht_lod_down;    /* eighths of a level each sample's LOD is
                                lowered by (T0 b21-26 below 32): the TPU's
                                level boundaries come that much early [HW] */
+   bool ht_depth_bytes;     /* a depth texture's F32 words are read as BGRA8
+                               bytes and the depth rebuilt in the program:
+                               T1 0x12 doesn't read F32 [HW] */
 
    /* ---- textures ---- */
    bool twiddle_square_morton; /* a twiddled level's tiles are in Morton order

@@ -76,6 +76,8 @@ static const struct sgx_core sgx_core_sgx535 = {
    .ht_doutu1_temps = true,
    /* the next level 1/8 early, biased or not (dEQP texture2d_bias) [HW] */
    .ht_lod_down = 1,
+   /* T1 0x12 reads 8-bit channels, not F32 (2026-12-30) [HW] */
+   .ht_depth_bytes = true,
    .twiddle_square_morton = true,
    .tex_old_layouts = true,
 

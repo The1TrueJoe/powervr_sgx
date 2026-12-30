@@ -1098,10 +1098,11 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (t->t1_format == SGX_TEXSTATE_FORMAT_A8 || t->t1_format == SGX_TEXSTATE_FORMAT_L8 ||
        t->t1_format == SGX_TEXSTATE_FORMAT_LA88)
       return false;
-   /* a depth texture's F32 words: 0x12 isn't F32 here (2026-12-30), so
-    * they are read as BGRA8 bytes and put back together in the program
+   /* a depth texture's F32 words, where 0x12 isn't F32 (ht_depth_bytes):
+    * read as BGRA8 bytes and put back together in the program
     * (sgx_program.c lower_ht_depth), NEAREST: bytes can't be mixed */
-   bool depth = sgx_tex_depth(view->texture->format);
+   bool depth = sgx_screen(ctx->base.screen)->core->ht_depth_bytes &&
+                sgx_tex_depth(view->texture->format);
 
    if (depth)
       t->t1_format = 0x0c;

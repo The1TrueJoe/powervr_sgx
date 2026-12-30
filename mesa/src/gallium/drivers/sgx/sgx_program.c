@@ -4325,10 +4325,9 @@ lower_shadow_in_shader(nir_shader *nir, const uint8_t *compare,
    NIR_PASS(_, nir, nir_lower_tex_shadow, PIPE_MAX_SAMPLERS, func, sw, false);
 }
 
-/* A host-tiled core's depth texel: its F32 word read as BGRA8 bytes (this
- * core's T1 0x12 isn't F32, ht_texture) and put back together, X byte 2,
- * Y byte 1, Z byte 0, W byte 3.  A depth in [0, 1] has no sign: the
- * exponent is byte 3's low seven bits over byte 2's top one.  Then GL's
+/* A depth texel where T1 0x12 isn't F32 (ht_depth_bytes): its F32 word
+ * read as BGRA8 bytes (ht_texture) and put back together, X byte 2, Y byte
+ * 1, Z byte 0, W byte 3.  A depth in [0, 1] has no sign: the exponent is byte 3's low seven bits over byte 2's top one.  Then GL's
  * depth texel (d, d, d, 1), with the view's swizzle where no compare takes
  * it (lower_shadow_in_shader swizzles the compare's result).  After
  * lower_shadow_in_shader, so its compares read the depth. */
@@ -8045,7 +8044,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    /* (a vertex program's samples too, sgx_vtf: its units' variant from
     * sgx_vs_for) */
    /* (a host-tiled variant's depth units: BGRA8 bytes, lower_ht_depth) */
-   const uint32_t ht_depth = screen->core->host_tiled && !vertex ? depth : 0;
+   const uint32_t ht_depth = screen->core->ht_depth_bytes && !vertex ? depth : 0;
 
    opts.tex_bgra = ~not_bgra & ~((depth | shadow) & ~ht_depth);
    opts.tex_f32 = (depth | shadow) & ~ht_depth;
@@ -10880,7 +10879,8 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
       if (v && v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture))
          m |= 1u << unit;
       /* a depth texture's texels are put back together (lower_ht_depth) */
-      if (v && sgx_tex_depth(v->format))
+      if (v && sgx_screen(ctx->base.screen)->core->ht_depth_bytes &&
+          sgx_tex_depth(v->format))
          depth |= 1u << unit;
       /* a shadow unit's compare function, and a shadow or depth unit's
        * depth mode (the view's swizzle), are compiled in
