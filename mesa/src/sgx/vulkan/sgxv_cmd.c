@@ -512,8 +512,12 @@ sgxv_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
       }
       cmd->sets[s].set = set;
       memset(cmd->sets[s].dyn, 0, sizeof(cmd->sets[s].dyn));
-      for (uint32_t k = 0; set && k < set->layout->n_dyn; k++)
-         cmd->sets[s].dyn[k] = d < dynamicOffsetCount ? dynamicOffsets[d++] : 0;
+      for (uint32_t k = 0; set && k < set->layout->n_dyn; k++) {
+         const uint32_t off = d < dynamicOffsetCount ? dynamicOffsets[d++] : 0;
+
+         if (k < ARRAY_SIZE(cmd->sets[s].dyn))
+            cmd->sets[s].dyn[k] = off;
+      }
    }
 }
 
