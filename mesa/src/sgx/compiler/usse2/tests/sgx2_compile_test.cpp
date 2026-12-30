@@ -14,6 +14,7 @@
  * run on the hardware, with the quote beside it.
  */
 
+#include <algorithm>
 #include <sstream>
 #include <map>
 #include <regex>
@@ -36,6 +37,15 @@ extern "C" {
 }
 
 namespace {
+
+/* swizzles for nir_swizzle (C++ takes no address of a compound literal) */
+const unsigned SWZ_WZYX[] = {3, 2, 1, 0};
+const unsigned SWZ_YX[] = {1, 0};
+const unsigned SWZ_YXZW[] = {1, 0, 2, 3};
+const unsigned SWZ_YZWX[] = {1, 2, 3, 0};
+const unsigned SWZ_ZWXY[] = {2, 3, 0, 1};
+const unsigned SWZ_ZXW[] = {2, 0, 3};
+const unsigned SWZ_ZXWY[] = {2, 0, 3, 1};
 
 /* sizes for a disassembled word's text and an assembler error */
 constexpr size_t TEXT_SIZE = 192;
@@ -173,8 +183,9 @@ class sgx2_compile_test : public ::testing::Test {
          vary_edit(&vary);
       compiled = true;
       const bool ok = sgx_compile(b.shader, &opts, &vary, &out) == 0;
-      if (ok && !(opts.debug & SGX_DBG_NO_MOVI_GAP))
+      if (ok && !(opts.debug & SGX_DBG_NO_MOVI_GAP)) {
          EXPECT_EQ(line_ends().unheld, 0u) << text();
+      }
       /* every pixel program keeps the internal values over words that are not descheduled after
        * (s2_ireg_nosched; SGX_COMPILER_DEBUG2=noiregnosched left as it was) */
       if (ok && b.shader->info.stage == MESA_SHADER_FRAGMENT &&
@@ -2269,9 +2280,12 @@ TEST_F(sgx2_compile_test, swizzled_source_copy_is_reused)
    nir_variable *x = varying("x", 2, VARYING_SLOT_VAR0);
    nir_variable *y = varying("y", 2, VARYING_SLOT_VAR1);
    nir_variable *z = varying("z", 2, VARYING_SLOT_VAR2);
-   nir_def *s = nir_swizzle(&b, nir_load_var(&b, x), (unsigned[]){1, 0}, 2);
+   nir_def *s = nir_swizzle(&b, nir_load_var(&b, x), SWZ_YX, 2);
    nir_def *vy = nir_load_var(&b, y), *vz = nir_load_var(&b, z);
-   nir_def *m = nir_fmul(&b, nir_ffma(&b, s, vy, vz), nir_ffma(&b, s, vz, vy));
+   /* (each operand built first, in this order, whatever the C++ compiler's argument order) */
+   nir_def *m0 = nir_ffma(&b, s, vy, vz);
+   nir_def *m1 = nir_ffma(&b, s, vz, vy);
+   nir_def *m = nir_fmul(&b, m0, m1);
    color(nir_vec4(&b, nir_channel(&b, m, 0), nir_channel(&b, m, 1), nir_imm_float(&b, 0.0f),
                    nir_imm_float(&b, 1.0f)));
    ASSERT_TRUE(compile()) << out.log;
@@ -2298,7 +2312,7 @@ TEST_F(sgx2_compile_test, swizzled_ffma_of_three_lanes_masks_its_last_pair)
    nir_variable *x = varying("x", 4, VARYING_SLOT_VAR0);
    nir_variable *y = varying("y", 4, VARYING_SLOT_VAR1);
    nir_variable *z = varying("z", 4, VARYING_SLOT_VAR2);
-   nir_def *s = nir_swizzle(&b, nir_load_var(&b, x), (unsigned[]){2, 0, 3}, 3);
+   nir_def *s = nir_swizzle(&b, nir_load_var(&b, x), SWZ_ZXW, 3);
    nir_def *vy = nir_trim_vector(&b, nir_load_var(&b, y), 3);
    nir_def *vz = nir_trim_vector(&b, nir_load_var(&b, z), 3);
    nir_def *m = nir_ffma(&b, s, vy, vz);
@@ -2335,7 +2349,7 @@ TEST_F(sgx2_compile_test, swizzled_ffma_of_three_lanes_reads_through_the_select)
    nir_variable *x = varying("x", 4, VARYING_SLOT_VAR0);
    nir_variable *y = varying("y", 4, VARYING_SLOT_VAR1);
    nir_variable *z = varying("z", 4, VARYING_SLOT_VAR2);
-   nir_def *s = nir_swizzle(&b, nir_load_var(&b, x), (unsigned[]){2, 0, 3}, 3);
+   nir_def *s = nir_swizzle(&b, nir_load_var(&b, x), SWZ_ZXW, 3);
    nir_def *vy = nir_trim_vector(&b, nir_load_var(&b, y), 3);
    nir_def *vz = nir_trim_vector(&b, nir_load_var(&b, z), 3);
    nir_def *m = nir_ffma(&b, s, vy, vz);
@@ -2423,9 +2437,11 @@ TEST_F(sgx2_compile_test, swizzled_ffma_is_a_staged_multiply_add)
    nir_variable *x = varying("x", 4, VARYING_SLOT_VAR0);
    nir_variable *y = varying("y", 4, VARYING_SLOT_VAR1);
    nir_variable *z = varying("z", 4, VARYING_SLOT_VAR2);
-   nir_def *s = nir_swizzle(&b, nir_load_var(&b, x), (unsigned[]){2, 0, 3, 1}, 4);
+   nir_def *s = nir_swizzle(&b, nir_load_var(&b, x), SWZ_ZXWY, 4);
    nir_def *vy = nir_load_var(&b, y), *vz = nir_load_var(&b, z);
-   color(nir_fmul(&b, nir_ffma(&b, s, vy, vz), nir_ffma(&b, s, vz, vy)));
+   nir_def *m0 = nir_ffma(&b, s, vy, vz);
+   nir_def *m1 = nir_ffma(&b, s, vz, vy);
+   color(nir_fmul(&b, m0, m1));
    ASSERT_TRUE(compile()) << out.log;
    EXPECT_EQ(text(), program(
       "movi i0, pa2.xzyw, pa0\n"
@@ -2472,9 +2488,9 @@ TEST_F(sgx2_compile_test, iregs_chain_is_four_lane_words)
    nir_variable *x = varying("x", 4, VARYING_SLOT_VAR0);
    nir_def *v = nir_load_var(&b, x);
    nir_def *t = nir_fmul(&b, v, nir_imm_vec4(&b, 0.5f, 0.5f, 0.5f, 0.5f));
-   t = nir_ffma(&b, nir_swizzle(&b, t, (unsigned[]){2, 3, 0, 1}, 4),
+   t = nir_ffma(&b, nir_swizzle(&b, t, SWZ_ZWXY, 4),
                 nir_imm_vec4(&b, 0.25f, 0.25f, 0.25f, 0.25f), t);
-   t = nir_fadd(&b, nir_swizzle(&b, t, (unsigned[]){1, 2, 3, 0}, 4), v);
+   t = nir_fadd(&b, nir_swizzle(&b, t, SWZ_YZWX, 4), v);
    color(nir_fmul(&b, t, t));
    ASSERT_TRUE(compile()) << out.log;
    /* the multiply-add reads t.zwxy by B's code 17; t.yzwx (no code) goes in the add's srcb,
@@ -2501,9 +2517,10 @@ TEST_F(sgx2_compile_test, swizzled_source_is_read_through_lane_selects)
    nir_variable *x = varying("x", 4, VARYING_SLOT_VAR0);
    nir_variable *y = varying("y", 4, VARYING_SLOT_VAR1);
    nir_variable *z = varying("z", 4, VARYING_SLOT_VAR2);
-   nir_def *s = nir_swizzle(&b, nir_load_var(&b, x), (unsigned[]){2, 0, 3, 1}, 4);
-   color(nir_fmul(&b, nir_fadd(&b, s, nir_load_var(&b, y)),
-                   nir_fadd(&b, s, nir_load_var(&b, z))));
+   nir_def *s = nir_swizzle(&b, nir_load_var(&b, x), SWZ_ZXWY, 4);
+   nir_def *sy = nir_fadd(&b, s, nir_load_var(&b, y));
+   nir_def *sz = nir_fadd(&b, s, nir_load_var(&b, z));
+   color(nir_fmul(&b, sy, sz));
    ASSERT_TRUE(compile()) << out.log;
    EXPECT_EQ(text(), program(
       "fadd r0, pa4, pa0.x [l15_17=2]\n"
@@ -3078,8 +3095,6 @@ TEST_F(sgx2_compile_test, nested_loops)
                              "pck pa0, r2.zyxw, r4\n"
                              "or o0, pa0, #0 [skipinv end_guess]\n"));
 }
-
-/*
 
 /*
  * res = res.yzwx with a counted exit, as dEQP's loops write it: the rotate
@@ -4452,8 +4467,9 @@ expect_two_phases(const struct sgx_shader &out, const std::string &t, unsigned k
       test |= l[i].find("test.fsub.") == 0 && l[i].find(" p1, ") != std::string::npos;
    EXPECT_TRUE(test) << t;
    for (unsigned i = 0; i + 1 < l.size(); i++)
-      if (i != out.phase1 - 2)
+      if (i != out.phase1 - 2) {
          EXPECT_EQ(l[i].find("end"), std::string::npos) << i << ": " << t;
+      }
    /* phase 1 writes the color to o0 */
    bool color = false;
    for (unsigned i = out.phase1; i + 1 < l.size(); i++)
@@ -5421,8 +5437,9 @@ TEST_F(sgx2_compile_test, texture_srgb_decode_unit_one_only)
 
    s1->data.binding = 1;
    s1->data.explicit_binding = true;
-   color(nir_fadd(&b, tex_of(b, s0, nir_load_var(&b, uv)),
-                   tex_of(b, s1, nir_load_var(&b, uw))));
+   nir_def *t0 = tex_of(b, s0, nir_load_var(&b, uv));
+   nir_def *t1 = tex_of(b, s1, nir_load_var(&b, uw));
+   color(nir_fadd(&b, t0, t1));
    nir_lower_tex_options to = {.lower_srgb = 1u << 1};
    ASSERT_TRUE(nir_lower_tex(b.shader, &to));
    ASSERT_TRUE(compile()) << out.log;
@@ -7520,8 +7537,9 @@ TEST_F(sgx2_spill_test, without_spilling_it_does_not_fit)
 {
    extra_opts.pixel_window_regs = PIXEL_WINDOW_REGS;
    unsigned need = need_without_spill(40 / SPILL_REGS_PER_VALUE);
-   if (need)
+   if (need) {
       EXPECT_GT(need + std::max(out.n_pa, PIXEL_PA_MIN_REGS), PIXEL_WINDOW_REGS);
+   }
 }
 
 /* at the default window (96) 40 and 60 temporaries of pressure fit unspilled, past 28 */
@@ -8756,10 +8774,11 @@ class sgx2_iregs_order_test : public sgx2_compile_test {
                ASSERT_EQ(src->file, SGX2_ISA_FILE_R) << s;
                const unsigned p = src->num / PAIR_REGS;
                EXPECT_EQ(from_i[p], internal) << s;
-               if (from_i[p])
+               if (from_i[p]) {
                   EXPECT_EQ(srcb_component(&pair[p], in.sel[byte] % PAIR_REGS),
                             COLOR_BYTE_COMP[byte])
                      << "byte " << byte << "\n" << s;
+               }
             }
          } else if (in.dst.file == SGX2_ISA_FILE_R) {
             const unsigned p = in.dst.num / PAIR_REGS;
@@ -8997,8 +9016,8 @@ TEST_F(sgx2_iregs_order_test, the_word_before_an_internal_write_is_held)
    driver_options();
    nir_def *v = nir_load_var(&b, varying("v", COLOR_COMPS, VARYING_SLOT_VAR0));
    nir_def *i = nir_f2i32(&b, nir_fmul_imm(&b, v, MULTI_ARG_SCALE));
-   nir_def *two = nir_iadd(&b, nir_swizzle(&b, i, (unsigned[]){1, 0, 2, 3}, COLOR_COMPS),
-                           nir_swizzle(&b, i, (unsigned[]){3, 2, 1, 0}, COLOR_COMPS));
+   nir_def *two = nir_iadd(&b, nir_swizzle(&b, i, SWZ_YXZW, COLOR_COMPS),
+                           nir_swizzle(&b, i, SWZ_WZYX, COLOR_COMPS));
    nir_def *sums[2];
    for (unsigned k = 0; k < ARRAY_SIZE(sums); k++) {
       nir_def *x = k ? i : two;
@@ -9056,7 +9075,7 @@ TEST_F(sgx2_compile_test, dynamic_loop_vector_write)
    nir_def *c = nir_load_var(&b, coords);
    nir_def *ins = nir_vector_insert(&b, nir_load_var(&b, tmp), nir_channel(&b, c, 0), n);
    nir_store_var(&b, tmp, ins, 0xf);
-   nir_store_var(&b, coords, nir_fmul(&b, nir_swizzle(&b, c, (unsigned[]){1, 2, 3, 0}, 4),
+   nir_store_var(&b, coords, nir_fmul(&b, nir_swizzle(&b, c, SWZ_YZWX, 4),
                                       nir_imm_float(&b, 0.5f)), 0xf);
    nir_store_var(&b, i, nir_iadd_imm(&b, n, 1), 1);
    nir_pop_loop(&b, NULL);
