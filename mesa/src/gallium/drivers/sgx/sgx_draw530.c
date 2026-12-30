@@ -1168,6 +1168,13 @@ ht_use_texture(struct sgx_context *ctx, unsigned unit)
       sgxws_use_bo(ctx->hw, &tex->bo, false);
 }
 
+/* a program's set's varying (sgx_pipe_shader.ht_slot) */
+static unsigned
+ht_slot_loc(uint8_t slot)
+{
+   return slot & SGX_HT_SLOT_BUILTIN ? slot & ~SGX_HT_SLOT_BUILTIN : VARYING_SLOT_VAR0 + slot;
+}
+
 /* a varying's output in the draw module's numbering (nir_to_tgsi's: VARn is
  * GENERIC n), or -1 */
 static int
@@ -1445,7 +1452,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC ||
                                 fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD
                              ? -1
-                             : find_output(draw, VARYING_SLOT_VAR0 + fs->ht_slot[s]);
+                             : find_output(draw, ht_slot_loc(fs->ht_slot[s]));
       if (st->textured)
          ht_use_texture(ctx, fs->tex_unit);
       for (unsigned k = 0; st->prog && k < st->prog_hw.n_tex; k++)
@@ -1473,7 +1480,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          if (kind == SGX_SHADER_FS_VARYING && st->col >= 0 && st->flat < 0 &&
              fs->ht_compiled && fs->ht_prog.n_sets == 2 && !fs->ht_prog.n_tex &&
              !fs->ht_n_sa && fs->ht_slot[0] != 0xff &&
-             VARYING_SLOT_VAR0 + fs->ht_slot[0] == fs->varying_loc)
+             ht_slot_loc(fs->ht_slot[0]) == fs->varying_loc)
             st->wide = &fs->ht_prog;
       }
       if (st->vb) {

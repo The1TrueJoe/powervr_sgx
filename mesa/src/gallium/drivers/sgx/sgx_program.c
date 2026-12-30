@@ -2777,7 +2777,14 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       const struct sgx_varying *v = &vary->v[i];
       unsigned slot;
 
-      if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
+      unsigned b;
+
+      /* a built-in one (gl_Color, gl_TexCoord[]): the draw finds it by its
+       * own location in the vertex shader's outputs */
+      if (!v->split && sscanf(v->name, SGX_LEGACY_NAME "%u", &b) == 1 &&
+          b < SGX_LEGACY_CLIP) {
+         slot = SGX_HT_SLOT_BUILTIN | legacy_slots[b];
+      } else if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
          why = "a built-in varying";
          break;
       }
