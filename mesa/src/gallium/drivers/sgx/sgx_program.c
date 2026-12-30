@@ -2322,16 +2322,20 @@ usse2_split_narrow_flat_float(const nir_variable *var)
           glsl_get_vector_elements(t) < SGX_FLAT_VEC4_COMPS;
 }
 
+/* flat_floats: a highp flat float splits too (sgx_split_flat_float); not
+ * on a host-tiled core, whose draw gives each corner the provoking vertex's
+ * value and runs no split set (ht_finish_fs) */
 static bool
-split_integer(const nir_shader *nir, const nir_variable *var, bool narrow, bool usse2)
+split_integer(const nir_shader *nir, const nir_variable *var, bool narrow, bool usse2,
+              bool flat_floats)
 {
    const bool ints = !usse2 || (sgx_drv_debug & SGX_DEBUG_NATIVE_INTS) ||
                      (nir->info.glsl_es && nir->info.glsl_version >= SGX_GLSL_ES3_VERSION);
 
    return (narrow ? sgx_split_integer_varying_narrowing(var)
                   : sgx_split_integer_varying(var)) ||
-          (ints && (sgx_split_flat_float(var) ||
-                    (usse2 && usse2_split_narrow_flat_float(var))));
+          (ints && flat_floats && (sgx_split_flat_float(var) ||
+                                   (usse2 && usse2_split_narrow_flat_float(var))));
 }
 
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
@@ -2468,7 +2472,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      if (!split_integer(nir, vars[i], narrow, pack_shared))
+      if (!split_integer(nir, vars[i], narrow, pack_shared, legacy_flat))
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -2517,7 +2521,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
        * are converted to a single F32 dword by the compiler (emit_i2f /
        * emit_f2i) and keep their declared precision */
-      bool split = split_integer(nir, var, narrow, pack_shared);
+      bool split = split_integer(nir, var, narrow, pack_shared, legacy_flat);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */
@@ -3017,6 +3021,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    memset(p, 0, sizeof(*p));
    memset(slot_of_set, 0xff, sizeof(slot_of_set));
    memset(so->ht_slot, 0xff, sizeof(so->ht_slot));
+   so->ht_flat = 0;
    if (out->stage != MESA_SHADER_FRAGMENT)
       why = "a vertex program";
    else if (out->writes_depth || out->n_code1)
@@ -3031,8 +3036,18 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       const struct sgx_varying *v = &vary->v[i];
       unsigned slot;
 
-      if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
+      unsigned b;
+
+      /* a built-in one (gl_Color, gl_TexCoord[]): the draw finds it by its
+       * own location in the vertex shader's outputs */
+      if (!v->split && sscanf(v->name, SGX_LEGACY_NAME "%u", &b) == 1 &&
+          b < SGX_LEGACY_CLIP) {
+         slot = SGX_HT_SLOT_BUILTIN | legacy_slots[b];
+      } else if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
          why = "a built-in varying";
+         if (sgx_drv_debug & SGX_DEBUG_NIR)
+            fprintf(stderr, "sgx: host-tiled program: varying %s%s not run\n", v->name,
+                    v->split ? " (split)" : "");
          break;
       }
       for (unsigned r = 0; r < v->rows && v->set + r < SGX_MAX_SETS; r++)
@@ -3062,7 +3077,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          slot_of_set[0] = SGX_HT_SLOT_PNTC;
       if (fragcoord && set < ARRAY_SIZE(set_used))
          slot_of_set[set] = SGX_HT_SLOT_FRAGCOORD;
-      if (it->f16 || it->flat || it->pa != pa ||
+      if (it->f16 || (it->flat && it->sample) || it->pa != pa ||
           (it->sample ? it->proj || it->regs != 1 : it->regs != it->comps)) {
          why = it->sample ? "a projected texture sample" : "an iteration not plain F32";
          break;
@@ -3072,6 +3087,10 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          why = "more varyings than five sets";
          break;
       }
+      /* flat (a flat-shaded gl_Color): iterated as the others, each corner
+       * given the provoking vertex's values (sgx_draw530.c) */
+      if (it->flat)
+         so->ht_flat |= 1u << set;
       if (it->sample) {
          /* a sample of the set's x and y (the TSP's set 2k): the raw texel
           * into one pa register.  DOUTI b0-3 the sample's set, b8 set, b12-15
@@ -7367,6 +7386,7 @@ struct seamless_data {
    uint32_t npot_cube;
    uint32_t base;    /* views from a later BASE_LEVEL (tex_key.seam_base) */
    uint32_t lod_ctl; /* lower_lod_ctl's units: their LOD has the base added */
+   bool exp2_short;  /* exp2 of some negative integers is short (USSE2) */
    /* only the shadow samples, as four compared taps (an SGX544 program's, before its depth is
     * unpacked: lower_z24_samples) */
    bool shadow;
@@ -7376,15 +7396,20 @@ struct seamless_data {
 #define LEVEL_EXP2_ROOM (1.0f + 0x1p-20f)
 
 /* level l's size, max(floor(size0 * 2^-l), 1), for an integer level l as a
- * float.  The program's exp2 of some negative integers is a hair short of the
- * power of two (on the SGX544 2^-3, 2^-5, 2^-6 and 2^-7, not 2^-1, 2^-2 or
- * 2^-4: job-es3e), which made the size one texel less; LEVEL_EXP2_ROOM puts it
- * back above.  The fraction of size0 * 2^-l is a multiple of 2^-l, and with
- * size0 at most 4096 texels the room adds at most 2^-8 of that */
+ * float.  A program's exp2 of some negative integers can be a hair short of
+ * the power of two (on the SGX544 2^-3, 2^-5, 2^-6 and 2^-7, not 2^-1, 2^-2
+ * or 2^-4: job-es3e), which makes the size one texel less; LEVEL_EXP2_ROOM
+ * puts it back above, on a USSE2 core only (exp2_short: a USSE1 program keeps
+ * the plain product, 3.7% faster in trilinear textureLod).  The fraction of
+ * size0 * 2^-l is a multiple of 2^-l, and with size0 at most 4096 texels the
+ * room adds at most 2^-8 of that */
 static nir_def *
-level_size(nir_builder *b, nir_def *size0, nir_def *l)
+level_size(nir_builder *b, nir_def *size0, nir_def *l, bool exp2_short)
 {
-   nir_def *k = nir_fmul_imm(b, nir_fexp2(b, nir_fneg(b, l)), LEVEL_EXP2_ROOM);
+   nir_def *k = nir_fexp2(b, nir_fneg(b, l));
+
+   if (exp2_short)
+      k = nir_fmul_imm(b, k, LEVEL_EXP2_ROOM);
 
    return nir_fmax(b, nir_ffloor(b, nir_fmul(b, size0, k)), nir_imm_float(b, 1.0f));
 }
@@ -7394,7 +7419,8 @@ level_size(nir_builder *b, nir_def *size0, nir_def *l)
 static nir_def *
 seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
            nir_def *fn, nir_def *fu, nir_def *fv, nir_def *st, nir_def *size0,
-           nir_def *lod, nir_def *on, bool linear, nir_def *nearest)
+           nir_def *lod, nir_def *on, bool linear, nir_def *nearest,
+           bool exp2_short)
 {
    /* (the taps read the chain from level 0: the base level on) */
    nir_def *tl = on ? nir_fadd(b, lod, on) : lod;
@@ -7410,7 +7436,7 @@ seam_level(nir_builder *b, nir_tex_instr *tex, int ci, nir_def *dir,
       return &tap->def;
    }
    /* the level's size: the base level's halved lod times, at least 1 */
-   nir_def *sz = level_size(b, size0, lod);
+   nir_def *sz = level_size(b, size0, lod, exp2_short);
    struct taps_at at = {.sz = nir_vec2(b, sz, sz), .coord = dir, .fn = fn,
                         .fu = fu, .fv = fv, .lod = tl, .corners = true,
                         .nearest = nearest};
@@ -7595,7 +7621,8 @@ lower_seamless_cube(nir_builder *b, nir_tex_instr *tex, void *data)
     * level-0 taps selected */
    nir_def *near0 = !mag && min ? nir_inot(b, minify) : NULL;
 #define LEVEL(l, lin, nr)                                                      \
-   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, on, lin, nr)
+   seam_level(b, tex, ci, dir, fn, fu, fv, st, size0, l, on, lin, nr,          \
+              d->exp2_short)
    if (!mip) {
       r = LEVEL(zero, min, near0);
    } else if (mip == 1) {
@@ -7881,15 +7908,15 @@ lower_seamless_cube544(nir_builder *b, nir_tex_instr *tex, const struct seam544_
    } else if (mip == 1) {
       nir_def *l = nir_fmin(b, nir_ffloor(b, nir_fadd_imm(b, lc, 0.5)), last);
 
-      r = seam544_level(b, tex, ci, &o, level_size(b, size0, l), LEVEL_LOD(l), lin, no_mip, st);
+      r = seam544_level(b, tex, ci, &o, level_size(b, size0, l, true), LEVEL_LOD(l), lin, no_mip, st);
    } else {
       nir_def *l0 = nir_ffloor(b, lc);
       nir_def *l1 = nir_fmin(b, nir_fadd_imm(b, l0, 1.0), last);
       nir_def *w = nir_f2fN(b, nir_replicate(b, nir_fsub(b, lc, l0), tex->def.num_components),
                             tex->def.bit_size);
 
-      r = nir_flrp(b, seam544_level(b, tex, ci, &o, level_size(b, size0, l0), LEVEL_LOD(l0), lin, no_mip, st),
-                   seam544_level(b, tex, ci, &o, level_size(b, size0, l1), LEVEL_LOD(l1), lin, no_mip, st), w);
+      r = nir_flrp(b, seam544_level(b, tex, ci, &o, level_size(b, size0, l0, true), LEVEL_LOD(l0), lin, no_mip, st),
+                   seam544_level(b, tex, ci, &o, level_size(b, size0, l1, true), LEVEL_LOD(l1), lin, no_mip, st), w);
    }
 #undef LEVEL_LOD
    if (nif) {
@@ -8635,7 +8662,8 @@ compile_shader_out_mode(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    uint32_t shadow_seam_sizes = 0; /* the units whose sizes were folded there (size_units544) */
    if (shadow_seam && !(lod_ctl & shadow_seam) && has_cube_shadow(nir)) {
       struct seamless_data ssd = {shadow_seam & ~so->npot, ctx->usse2_spec.seam_filt,
-                                  so->npot_cube, so->seam_base, lod_ctl, true};
+                                  so->npot_cube, so->seam_base, lod_ctl, .exp2_short = true,
+                                  .shadow = true};
 
       if (!vertex)
          nir_divergence_analysis(nir);
@@ -8881,7 +8909,8 @@ compile_shader_out_mode(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       /* (an NPOT unit's levels are npot_levels') */
       struct seamless_data sd = {seam_units & ~so->npot,
                                  opts.usse2 ? ctx->usse2_spec.seam_filt : so->seam_filt,
-                                 so->npot_cube, so->seam_base, lod_ctl};
+                                 so->npot_cube, so->seam_base, lod_ctl,
+                                 screen->core->usse == SGX_USSE2};
 
       if (!vertex)
          nir_divergence_analysis(nir);
@@ -9095,10 +9124,11 @@ compile_shader_out_mode(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (vertex && !screen->core->host_tiled)
       sgx_nir_sanitize_nan_varyings(nir);
    /* (names the variables the way the list does) */
+   /* (no color set on a host-tiled core: its draw makes a set flat) */
    assign_varyings(nir, &vary, false, !screen->core->host_tiled,
                    screen->core->host_tiled || nir->info.separate_shader,
                    screen->core->usse == SGX_USSE2,
-                   screen->core->usse != SGX_USSE2,
+                   screen->core->usse != SGX_USSE2 && !screen->core->host_tiled,
                    screen->core->usse == SGX_USSE2 && sgx_vary_mem(screen->core));
    vary.n_sum = n_sum;
    memcpy(vary.sum, sums, n_sum * sizeof(sums[0]));

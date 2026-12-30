@@ -590,8 +590,11 @@ npot_wrap_read(nir_builder *b, nir_tex_instr *tex, nir_def *coord, nir_def *lod)
    if (tex->is_array) {
       nir_def *orig = tex->src[nir_tex_instr_src_index(tex, nir_tex_src_coord)].src.ssa;
 
-      coord = nir_vec3(b, nir_channel(b, coord, 0), nir_channel(b, coord, 1),
-                       nir_channel(b, orig, NPOT_WRAP_LAYER_CHANNEL));
+      nir_def *s_coord = nir_channel(b, coord, 0);
+      nir_def *t_coord = nir_channel(b, coord, 1);
+      nir_def *layer = nir_channel(b, orig, NPOT_WRAP_LAYER_CHANNEL);
+
+      coord = nir_vec3(b, s_coord, t_coord, layer);
    }
    nir_builder_instr_insert(b, &t->instr);
    nir_src_rewrite(&t->src[ci].src, coord);
@@ -856,7 +859,8 @@ lower_npot_wrap(nir_builder *b, nir_tex_instr *tex, const struct npot_wrap_data 
    const unsigned u = tex->texture_index;
 
    if (u >= d->n || (!d->units[u].axes && !d->units[u].lod_fix) || tex->sampler_dim != GLSL_SAMPLER_DIM_2D ||
-       (tex->is_array && tex->coord_components != NPOT_WRAP_ARRAY_COORDS) || tex->is_shadow || nir_alu_type_get_base_type(tex->dest_type) != nir_type_float ||
+       (tex->is_array && tex->coord_components != NPOT_WRAP_ARRAY_COORDS) || tex->is_shadow ||
+       nir_alu_type_get_base_type(tex->dest_type) != nir_type_float ||
        (tex->op != nir_texop_tex && tex->op != nir_texop_txb && tex->op != nir_texop_txl &&
         tex->op != nir_texop_txd) ||
        nir_tex_instr_src_index(tex, nir_tex_src_coord) < 0 ||
@@ -1155,10 +1159,11 @@ lower_dep_wrap_instr(nir_builder *b, nir_instr *instr, void *data)
    b->cursor = nir_before_instr(instr);
    nir_def *c = tex->src[ci].src.ssa;
    nir_def *s = nir_channel(b, c, 0), *t = nir_channel(b, c, 1);
+   /* (s first, then t: not left to the C compiler's argument order) */
+   nir_def *ws = hw_s ? s : dep_wrap_axis(b, s, wrap_s, width);
+   nir_def *wt = hw_t ? t : dep_wrap_axis(b, t, wrap_t, height);
 
-   nir_src_rewrite(&tex->src[ci].src,
-                   nir_vec2(b, hw_s ? s : dep_wrap_axis(b, s, wrap_s, width),
-                            hw_t ? t : dep_wrap_axis(b, t, wrap_t, height)));
+   nir_src_rewrite(&tex->src[ci].src, nir_vec2(b, ws, wt));
    return true;
 }
 

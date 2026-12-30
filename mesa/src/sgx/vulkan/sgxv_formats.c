@@ -432,6 +432,6 @@ sgxv_GetPhysicalDeviceSparseImageFormatProperties2(
    const VkPhysicalDeviceSparseImageFormatInfo2 *info, uint32_t *count,
    VkSparseImageFormatProperties2 *props)
 {
-   /* no sparse memory (docs/VULKAN.md) */
+   /* no sparse memory (docs/porting/vulkan-sgx544.md) */
    *count = 0;
 }
