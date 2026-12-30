@@ -278,7 +278,13 @@ static void pvrsgx_cap_work(struct work_struct *work)
 {
 	struct pvrsgx_device *sdev = container_of(to_delayed_work(work), struct pvrsgx_device,
 						  cap_work);
-	struct devfreq *df = sdev->devfreq;
+	struct devfreq *df;
+
+	scoped_guard(mutex, &sdev->pm_lock) {
+		df = sdev->devfreq;
+		if (!df)
+			return;
+	}
 
 	guard(mutex)(&df->lock);
 	if (sdev->cap_retries)
@@ -423,12 +429,18 @@ int pvrsgx_devfreq_init(struct pvrsgx_device *sdev)
 /* Before remove and shutdown, while the GPU can still be stopped and started. */
 void pvrsgx_devfreq_fini(struct pvrsgx_device *sdev)
 {
-	if (!sdev->devfreq)
-		return;
+	struct devfreq *df;
 
-	disable_delayed_work_sync(&sdev->cap_work);
-	devfreq_remove_device(sdev->devfreq);
-	sdev->devfreq = NULL;
+	/* Stop target from queuing retries before waiting for a running one. */
+	scoped_guard(mutex, &sdev->pm_lock) {
+		df = sdev->devfreq;
+		if (!df)
+			return;
+		sdev->devfreq = NULL;
+	}
+
+	cancel_delayed_work_sync(&sdev->cap_work);
+	devfreq_remove_device(df);
 }
 #endif
 
