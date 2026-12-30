@@ -154,6 +154,15 @@ refuse(struct sgxv_cmd_buffer *cmd, const char *what)
    vk_command_buffer_set_error(&cmd->vk, VK_ERROR_FEATURE_NOT_PRESENT);
 }
 
+/* a refusal after the BEGIN was added leaves it half built; it replays as the harmless flush
+ * of an END (as a refused draw does) */
+static void
+refuse_begin(struct sgxv_cmd_buffer *cmd, struct sgxv_cmd *c, const char *what)
+{
+   c->type = SGXV_CMD_END_RENDERING;
+   refuse(cmd, what);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 sgxv_BeginCommandBuffer(VkCommandBuffer commandBuffer,
                         const VkCommandBufferBeginInfo *info)
@@ -379,11 +388,11 @@ sgxv_CmdBeginRendering(VkCommandBuffer commandBuffer,
          container_of(view->vk.image, struct sgxv_image, vk);
 
       if (a->resolveMode != VK_RESOLVE_MODE_NONE) {
-         refuse(cmd, "a resolve");
+         refuse_begin(cmd, c, "a resolve");
          return;
       }
       if (img->layout != SGXV_IMAGE_LAYOUT_ROWS) {
-         refuse(cmd, "rendering to an image that is not a color attachment");
+         refuse_begin(cmd, c, "rendering to an image that is not a color attachment");
          return;
       }
       c->begin.color = img;
@@ -399,7 +408,7 @@ sgxv_CmdBeginRendering(VkCommandBuffer commandBuffer,
          part_clear = true;
       }
    } else {
-      refuse(cmd, "rendering with no color attachment");
+      refuse_begin(cmd, c, "rendering with no color attachment");
       return;
    }
    cmd->has_depth = false;
@@ -414,7 +423,7 @@ sgxv_CmdBeginRendering(VkCommandBuffer commandBuffer,
           img->vk.extent.width != cmd->fb_w ||
           img->vk.extent.height != cmd->fb_h ||
           da->resolveMode != VK_RESOLVE_MODE_NONE) {
-         refuse(cmd, "a depth attachment of another size than the color one");
+         refuse_begin(cmd, c, "a depth attachment of another size than the color one");
          return;
       }
       c->begin.depth = img;
@@ -424,7 +433,7 @@ sgxv_CmdBeginRendering(VkCommandBuffer commandBuffer,
       c->begin.clear_depth = da->clearValue.depthStencil.depth;
       if (c->begin.depth_clear &&
           !area_is_whole(&info->renderArea, cmd->fb_w, cmd->fb_h)) {
-         refuse(cmd, "a depth clear of part of the attachment");
+         refuse_begin(cmd, c, "a depth clear of part of the attachment");
          return;
       }
       cmd->has_depth = true;

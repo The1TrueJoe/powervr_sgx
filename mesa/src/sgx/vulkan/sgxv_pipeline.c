@@ -58,6 +58,9 @@
 /* the temporary arrays an indirect access of becomes a choice of the direct ones (an input
  * matrix's columns); longer ones are the compiler's (a constant table, GSK's corners) */
 #define SGXV_INDIRECT_TREE_LEN_MAX 4u
+/* the variants a stage keeps; a recorded command holds its program's address, so none can
+ * be evicted, and a stage past this refuses the draw instead of compiling a new one */
+#define SGXV_VARIANTS_MAX 256u
 /* the components of an attribute slot */
 #define SGXV_SLOT_DWORDS 4u
 /* gl_Position's components, and the factor of z in GL's clip depth (2z - w) */
@@ -833,7 +836,7 @@ sgxv_pipeline_variant(struct sgxv_device *dev, struct sgxv_pipeline *p,
          break;
       }
    }
-   if (!v) {
+   if (!v && util_dynarray_num_elements(&st->variants, struct sgxv_variant *) < SGXV_VARIANTS_MAX) {
       v = calloc(1, sizeof(*v));
       struct sgxv_variant **slot =
          v ? util_dynarray_grow(&st->variants, struct sgxv_variant *, 1) : NULL;

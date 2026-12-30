@@ -244,8 +244,11 @@ frame_dump_init(void)
 {
    static bool done;
 
-   if (done)
+   simple_mtx_lock(&frame_dump.lock);
+   if (done) {
+      simple_mtx_unlock(&frame_dump.lock);
       return;
+   }
    done = true;
    frame_dump.prefix = getenv("SGXV_FRAME_DUMP");
    frame_dump.every = (uint32_t)debug_get_num_option("SGXV_FRAME_DUMP_EVERY",
@@ -266,6 +269,7 @@ frame_dump_init(void)
    if (rect && sscanf(rect, "%u,%u,%u,%u", &frame_dump.rect[0], &frame_dump.rect[1],
                       &frame_dump.rect[2], &frame_dump.rect[3]) != SGXV_FRAME_DUMP_RECT_FIELDS)
       memset(frame_dump.rect, 0, sizeof(frame_dump.rect));
+   simple_mtx_unlock(&frame_dump.lock);
 }
 
 static void
@@ -316,8 +320,8 @@ frame_save(const struct sgxv_image *img, uint32_t n)
 }
 
 /* a swapchain's image index as the driver's image, or NULL */
-static const struct sgxv_image *
-chain_image(struct vk_device *dev, VkSwapchainKHR chain, uint32_t index)
+const struct sgxv_image *
+sgxv_chain_image(struct vk_device *dev, VkSwapchainKHR chain, uint32_t index)
 {
    VkDevice h = vk_device_to_handle(dev);
    const struct sgxv_image *img = NULL;
@@ -391,7 +395,7 @@ sgxv_AcquireNextImage2KHR(VkDevice _device, const VkAcquireNextImageInfoKHR *inf
        (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) && *index < SGXV_FRAME_DUMP_IMAGES_MAX) {
       simple_mtx_lock(&frame_dump.lock);
       if (frame_dump.pending[*index].set && frame_dump.pending[*index].chain == info->swapchain) {
-         const struct sgxv_image *img = chain_image(&dev->vk, info->swapchain, *index);
+         const struct sgxv_image *img = sgxv_chain_image(&dev->vk, info->swapchain, *index);
 
          if (img)
             frame_save(img, frame_dump.pending[*index].n);

@@ -209,6 +209,18 @@ sgxv_BindImageMemory2(VkDevice _device, uint32_t count,
 {
    for (uint32_t i = 0; i < count; i++) {
       VK_FROM_HANDLE(sgxv_image, img, infos[i].image);
+      const VkBindImageMemorySwapchainInfoKHR *sc =
+         vk_find_struct_const(infos[i].pNext, BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR);
+
+      if (sc && sc->swapchain != VK_NULL_HANDLE) {
+         /* an image bound to a swapchain's: its memory is the swapchain image's */
+         const struct sgxv_image *chain_img =
+            sgxv_chain_image(&sgxv_device_from_handle(_device)->vk, sc->swapchain, sc->imageIndex);
+
+         img->mem = chain_img ? chain_img->mem : NULL;
+         img->offset = chain_img ? chain_img->offset : 0;
+         continue;
+      }
       VK_FROM_HANDLE(sgxv_device_memory, mem, infos[i].memory);
 
       img->mem = mem;

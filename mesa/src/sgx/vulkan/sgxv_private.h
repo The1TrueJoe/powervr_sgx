@@ -316,6 +316,10 @@ struct sgxv_image_view {
 VK_DEFINE_NONDISP_HANDLE_CASTS(sgxv_image_view, vk.base, VkImageView,
                                VK_OBJECT_TYPE_IMAGE_VIEW)
 
+/* a swapchain's image index as the driver's image, or NULL (sgxv_wsi.c) */
+const struct sgxv_image *sgxv_chain_image(struct vk_device *dev, VkSwapchainKHR chain,
+                                          uint32_t index);
+
 static inline uint32_t
 sgxv_image_va(const struct sgxv_image *img)
 {
