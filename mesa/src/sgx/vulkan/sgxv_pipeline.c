@@ -360,6 +360,11 @@ lower_push_constant(nir_builder *b, nir_intrinsic_instr *in, void *data)
    }
    const unsigned at = nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]);
 
+   if (at / SGXV_DWORD_BYTES + in->def.num_components > SGXV_PUSH_DWORDS_MAX) {
+      d->why = "a push constant past the push constant block";
+      return false;
+   }
+
    b->cursor = nir_before_instr(&in->instr);
    nir_def_replace(&in->def, nir_load_uniform(b, in->def.num_components, 32,
                                               nir_imm_int(b, 0),
@@ -383,6 +388,10 @@ scan_ubo(nir_builder *b, nir_intrinsic_instr *in, void *data)
       return false;
    if (!nir_src_is_const(in->src[0])) {
       d->why = "a uniform buffer array read at a computed index";
+      return false;
+   }
+   if (nir_src_as_uint(in->src[0]) >= SGXV_UBOS_MAX) {
+      d->why = "a uniform buffer past the driver's";
       return false;
    }
    d->ubos |= BITFIELD_BIT(nir_src_as_uint(in->src[0]));
@@ -1058,7 +1067,7 @@ create_pipeline(struct sgxv_device *dev, const VkGraphicsPipelineCreateInfo *ci,
       else if (ci->pStages[i].stage == VK_SHADER_STAGE_FRAGMENT_BIT)
          fsi = &ci->pStages[i];
       else
-         /* no geometry or tessellation (docs/VULKAN.md, blocker 2) */
+         /* no geometry or tessellation (docs/porting/vulkan-sgx544.md, blocker 2) */
          return vk_errorf(dev, VK_ERROR_FEATURE_NOT_PRESENT,
                           "sgxv: a stage other than vertex and fragment");
    }
@@ -1208,7 +1217,7 @@ sgxv_CreateComputePipelines(VkDevice _device, VkPipelineCache cache,
 {
    VK_FROM_HANDLE(sgxv_device, dev, _device);
 
-   /* no compute unit (docs/VULKAN.md, blocker 1) */
+   /* no compute unit (docs/porting/vulkan-sgx544.md, blocker 1) */
    for (uint32_t i = 0; i < count; i++)
       pPipelines[i] = VK_NULL_HANDLE;
    return vk_errorf(dev, VK_ERROR_FEATURE_NOT_PRESENT,

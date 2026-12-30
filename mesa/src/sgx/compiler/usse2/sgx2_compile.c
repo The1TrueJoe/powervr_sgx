@@ -5285,7 +5285,11 @@ s2_imad(struct s2_ctx *s, struct s2_ref d, struct s2_ref x, struct s2_ref y, str
       SWAP(k_x, k_y);
    }
    if (k_y && *k_y <= S2_INT_LOW16) {
-      s2_ima32(s, d, x, s2_limm_reg(s, *k_y), add ? c : s2_limm_reg(s, S2_INT_ZERO), false);
+      /* (the factor's limm, then the zero's: not left to the C compiler's argument order) */
+      const struct s2_ref ky = s2_limm_reg(s, *k_y);
+      const struct s2_ref c0 = add ? c : s2_limm_reg(s, S2_INT_ZERO);
+
+      s2_ima32(s, d, x, ky, c0, false);
       return;
    }
    struct s2_ref lo = s2_vref(s2_new_vreg(s, 1), 0);

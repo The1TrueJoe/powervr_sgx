@@ -107,12 +107,13 @@
 #define SGX_DEBUG2_NO_RING_CAP       (1ull << 22)
 #define SGX_DEBUG2_NO_BEGIN_SAME     (1ull << 23)
 #define SGX_DEBUG2_NO_ES3            (1ull << 24)
-#define SGX_DEBUG2_NO_INDEP_BLEND    (1ull << 25)
-#define SGX_DEBUG2_NO_CLEAR_TOGETHER (1ull << 26)
-#define SGX_DEBUG2_NO_ADV_BLEND      (1ull << 27)
-#define SGX_DEBUG2_NO_DEPTH_MIP      (1ull << 28)
-#define SGX_DEBUG2_DEPTH_MIP_BASE    (1ull << 29)
-#define SGX_DEBUG2_NO_GL31           (1ull << 30)
+#define SGX_DEBUG2_NO_SEC_REUSE      (1ull << 25)
+#define SGX_DEBUG2_NO_INDEP_BLEND    (1ull << 26)
+#define SGX_DEBUG2_NO_CLEAR_TOGETHER (1ull << 27)
+#define SGX_DEBUG2_NO_ADV_BLEND      (1ull << 28)
+#define SGX_DEBUG2_NO_DEPTH_MIP      (1ull << 29)
+#define SGX_DEBUG2_DEPTH_MIP_BASE    (1ull << 30)
+#define SGX_DEBUG2_NO_GL31           (1ull << 31)
 
 extern uint64_t sgx_drv_debug;
 extern uint64_t sgx_drv_debug2;

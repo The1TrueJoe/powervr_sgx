@@ -134,6 +134,10 @@ sgxv_CreateDescriptorSetLayout(VkDevice _device,
          return vk_errorf(dev, VK_ERROR_FEATURE_NOT_PRESENT,
                           "sgxv: descriptor type %d is not run yet",
                           b->descriptorType);
+      if (b->binding >= SGXV_BINDING_NUMBER_MAX)
+         return vk_errorf(dev, VK_ERROR_FEATURE_NOT_PRESENT,
+                          "sgxv: binding %u is past the driver's %u",
+                          b->binding, SGXV_BINDING_NUMBER_MAX);
       n_bindings = MAX2(n_bindings, b->binding + 1);
       if (b->pImmutableSamplers)
          n_immutable += b->descriptorCount;
