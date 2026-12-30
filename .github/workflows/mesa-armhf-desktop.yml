@@ -1,0 +1,123 @@
+# Desktop OpenGL on the OMAP3630 board (SGX530): Mesa with the sgx driver for Debian 13
+# (trixie) armhf, desktop GL + GLX + EGL through glvnd as the "sgx" vendor in /opt/sgx
+# (mesa/build.sh debian, cross-built here), and a light trixie armhf root for Xorg with
+# glamor and for piglit (mesa/tests/desktop/packages-armhf.txt). No LLVM: the draw module
+# interprets the vertex shaders. The board runs the root in a chroot from its SD card.
+name: mesa-armhf-desktop
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/mesa-armhf-desktop.yml
+      - mesa/tests/desktop/packages-armhf.txt
+
+permissions:
+  contents: read
+
+jobs:
+  mesa:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 120
+    steps:
+      - name: Build dependencies (amd64 tools, armhf libraries)
+        run: |
+          set -eux
+          a=armhf
+          dpkg --add-architecture $a
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git perl patch xz-utils file python3 python3-mako python3-yaml python3-packaging \
+            meson ninja-build bison flex glslang-tools dpkg-dev crossbuild-essential-$a pkgconf:$a \
+            libdrm-dev:$a libglvnd-dev:$a libx11-dev:$a libxext-dev:$a libxfixes-dev:$a libxdamage-dev:$a \
+            libxrandr-dev:$a libxxf86vm-dev:$a libxshmfence-dev:$a libx11-xcb-dev:$a libxcb1-dev:$a \
+            libxcb-dri2-0-dev:$a libxcb-dri3-dev:$a libxcb-present-dev:$a libxcb-sync-dev:$a libxcb-glx0-dev:$a \
+            libxcb-randr0-dev:$a libxcb-xfixes0-dev:$a libxcb-shm0-dev:$a libxcb-keysyms1-dev:$a \
+            libwayland-dev:$a libwayland-egl-backend-dev:$a wayland-protocols libexpat1-dev:$a zlib1g-dev:$a \
+            libzstd-dev:$a libudev-dev:$a libelf-dev:$a libstdc++6:$a libgcc-s1:$a
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Mesa release tarball
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            build/mesa/mesa-*.tar.xz
+            build/mesa/mesa-*-gitlab.tar.gz
+          key: mesa-tarball-${{ hashFiles('mesa/VERSION') }}
+
+      - name: Cross file
+        run: |
+          set -eux
+          meson env2mfile --cross --debarch armhf -o cross-armhf.txt
+          sed -i -e '/\[properties\]/a\' -e 'needs_exe_wrapper = false' cross-armhf.txt
+          cat cross-armhf.txt
+
+      - name: Build (armhf)
+        run: |
+          set -eux
+          SGX_MESA_BUILD=$PWD/build/mesa SGX_MESA_LIBDIR=lib SGX_NINJA_ARGS="-k 0" \
+          SGX_MESA_MESON_ARGS="--cross-file=$PWD/cross-armhf.txt -Dc_link_args=-Wl,--no-warn-rwx-segments,-rpath,/opt/sgx/lib -Dcpp_link_args=-Wl,--no-warn-rwx-segments,-rpath,/opt/sgx/lib" \
+            sh mesa/build.sh debian 2>&1 | tee build-armhf.log
+          file -L build/mesa/debian/install/opt/sgx/lib/libgallium-*.so | grep 'ELF 32-bit.*ARM'
+
+      - name: Pack
+        run: |
+          set -eux
+          tar -C build/mesa/debian/install -czf mesa-sgx-armhf-opt.tar.gz opt
+          ls -l mesa-sgx-armhf-opt.tar.gz
+          find build/mesa/debian/install/opt/sgx/lib -maxdepth 1 | sort | head -40
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mesa-armhf-desktop-build-log
+          path: build-armhf.log
+          retention-days: 14
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mesa-sgx-armhf-opt
+          path: mesa-sgx-armhf-opt.tar.gz
+          retention-days: 14
+
+  root:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Host tools
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends mmdebstrap zstd qemu-user-static binfmt-support
+          d=$(curl -sfL https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/ |
+              grep -o 'debian-archive-keyring_[0-9.]*_all\.deb' | sort -V | tail -1)
+          curl -sfLO "https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/$d"
+          dpkg-deb -x "$d" keyring
+          sudo install -D -m 0644 keyring/usr/share/keyrings/debian-archive-keyring.pgp /usr/local/share/keyrings/debian-archive-keyring.gpg
+
+      - name: The root
+        run: |
+          set -eux
+          pkgs=$(grep -v '^#' mesa/tests/desktop/packages-armhf.txt | grep . | paste -sd, -)
+          sudo mmdebstrap --variant=apt --architectures=armhf \
+            --keyring=/usr/local/share/keyrings/debian-archive-keyring.gpg \
+            --include="$pkgs" \
+            --dpkgopt='path-exclude=/usr/share/doc/*' --dpkgopt='path-exclude=/usr/share/man/*' \
+            --dpkgopt='path-exclude=/usr/share/info/*' --dpkgopt='path-exclude=/usr/share/locale/*' \
+            --customize-hook='chroot "$1" useradd -m -u 1000 -s /bin/bash -G video,input,render,audio desk' \
+            --customize-hook='rm -rf "$1"/var/cache/apt/* "$1"/var/lib/apt/lists/*' \
+            trixie root.tar http://deb.debian.org/debian
+          sudo chown "$(id -u)" root.tar
+          ls -l root.tar
+          zstd -T0 -12 --rm root.tar -o desktop-root-trixie-armhf.tar.zst
+          ls -l desktop-root-trixie-armhf.tar.zst
+          sha256sum desktop-root-trixie-armhf.tar.zst | tee desktop-root-trixie-armhf.tar.zst.sha256
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-root-trixie-armhf
+          path: desktop-root-trixie-armhf.tar.zst*
+          compression-level: 0
+          retention-days: 14
