@@ -3297,7 +3297,8 @@ target_wait(struct sgxws_ctx *c)
 
    if (!c->dev->kif->rt_one_in_flight || c->ta_kicks || c->dev->nosubmit)
       return;
-   if (sgxws_seq_after(s->seq, c->done_seq) && slot_by(c, s->seq_slot, s->seq) &&
+   if (sgxws_seq_after(s->seq, c->done_seq) &&
+       slot_by(c, s->seq_slot, s->seq) &&
        !sgxws_seq_after(s->seq, c->slot_kick[s->seq_slot].seq) &&
        slot_wait(c, s->seq_slot, 2000))
       mesa_loge("sgx: the target's last render did not finish");
