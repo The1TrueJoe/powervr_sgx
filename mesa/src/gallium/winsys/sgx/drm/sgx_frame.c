@@ -1894,6 +1894,13 @@ sgxws_target_bo(const struct sgxws_ctx *c)
    return c->rt ? c->target.bo : NULL;
 }
 
+/* the frame being recorded is rt's, into va: sgxws_begin would go on with it */
+bool
+sgxws_goes_on(const struct sgxws_ctx *c, const struct sgxws_rt *rt, uint32_t va)
+{
+   return c->rt == rt && c->target.va == va;
+}
+
 int
 sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
             const struct sgxws_target *t)

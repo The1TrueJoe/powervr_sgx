@@ -782,6 +782,9 @@ uint32_t sgxws_f16(float x);
  * Recording into another target first flushes the current frame. */
 int sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
                 const struct sgxws_target *t);
+/* The frame being recorded is rt's, into va (sgxws_begin would go on) */
+bool sgxws_goes_on(const struct sgxws_ctx *c, const struct sgxws_rt *rt,
+                   uint32_t va);
 bool sgxws_recording(struct sgxws_ctx *c);
 /* The frame being recorded needn't store its depth and stencil (on): their
  * contents are undefined (invalidate_resource).  Off again when something is
