@@ -48,9 +48,9 @@ The rest that isn't run yet is refused where it is recorded, with the reason in 
 | 5 | WSI: VK_KHR_display and Wayland through Mesa's common WSI; Khronos vkcube | **done**: vkcube draws its textured, depth-tested cube under Weston (headless) on the emulator, and on the tablet's panel and under Weston | `swapchain`; vkcube (tools/vk/build-vkcube.sh) |
 | 6 | What GTK 4's Vulkan renderer needs (below) | **partly**: blending, instancing, integers, partial clears; 12 of GSK's 17 programs | `blend`, `instance`, `instint`, `clears`, `pipelines` |
 
-Milestones 1 to 6 were checked on the PC first. On the PC, every case runs over the fake GPU
-with the emulator behind it (`libfakegpu-emu.so`, `make -C tools/sgxemu fakegpu`), and the
-case checks every pixel:
+`sgx_vk544`'s cases run right on the SGX544 (13 of 13, 2026-12-27), and so do CTS cases
+(below). On the PC, every case runs over the fake GPU with the emulator behind it
+(`libfakegpu-emu.so`, `make -C tools/sgxemu fakegpu`), and the case checks every pixel:
 
 ```sh
 SGXEMU_QUIET=1 LD_PRELOAD=libfakegpu-emu.so SGXV_ICD=BUILD/src/sgx/vulkan/libvulkan_sgx.so \
@@ -144,6 +144,34 @@ one fetch may carry several attributes, up to the DMA's 16 dwords. Both are in t
 own frame code (`sgx_frame544*.c`), and the gallium driver's SGX544 draws never ask for either,
 so its programs and draws are unchanged.
 
+## Several color attachments
+
+The SGX544's pixel task has one output a pixel, o0, and every PBE emit of the end-of-tile task
+stores it; o1 is no second output (settled on the A31, sgx544-a31.md "Several color targets on
+the A31"). So `maxColorAttachments` is 4 (Vulkan's floor) and a render of several attachments
+is replayed as a render for each (`sgxv_cmd.c` "Several color attachments"):
+
+- Each draw is recorded with a fragment program for each attachment (`sgxv_key.att`): the
+  program's output k moved to o0, packed for attachment k's format, with k's blend and write
+  mask (`independentBlend` is on). An attachment the program writes no output for, or whose
+  write mask is empty, draws attachment 0's program with no color, for the depth it tests and
+  writes.
+- The draws' TA work is done again for each attachment: no way is known to run the 3D phase
+  twice over one TA output. The cost is a whole render a target (perf-ledger, vkmrt).
+- Depth and stencil: each render tests and writes them from the same start, so all see the same
+  visibility. The last render (the first attachment's) loads and stores the attachment as its
+  ops say. The ones before it keep theirs in copies (`sgxv_queue.mrt_zls`, copied by the CPU
+  once the renders before are done) when the depth is loaded or multisampled, and nowhere
+  otherwise: nothing is stored twice.
+- Side effects: the renders before the last count no occlusion query and run no CPU command. A
+  draw of several attachments whose program writes memory is refused (no such program is made
+  while `fragmentStoresAndAtomics` is off).
+- A render with no draws whose attachments are all cleared to one color is one render: the
+  end-of-tile task stores the clear to each with a PBE emit of its own (`sgx544_eot_task_targets`,
+  an even count padded with an empty emit). Five emits a tile is what has run, so four targets.
+  `SGXV_DEBUG=nomrtclear` makes it a render each.
+- Attachments of a render must have one size and sample count.
+
 ## How the GL pieces map onto Vulkan
 
 | Vulkan | What runs it | New in the Vulkan driver |
@@ -153,6 +181,7 @@ so its programs and draws are unchanged.
 | `vkCmdDraw`, `vkCmdDrawIndexed` | `sgxws_draw`, a DMA for each run of attributes | the draw's state from the pipeline and the dynamic state; an instanced draw as index batches (below) |
 | `vkCmdClearAttachments` | `sgxws_draw` of the clear pipeline (`sgxv_meta.c`) | the rectangle as the draw's clip |
 | the end of a render pass | `sgxws_flush`, waited | |
+| several color attachments | a render for each, its commands replayed again | the fragment program's variant for each attachment (its output to o0), the ZLS copies of the renders before the last; a clear of all to one color one render with a PBE emit each (`sgxws_target.also_va`) |
 | copies, fills | the CPU, at their place in the list | |
 | `vkQueueSubmit` | the replay of each command buffer under the device lock | the CPU waits and signals |
 
@@ -227,7 +256,8 @@ reported that the driver doesn't run:
 
 - API 1.0, `VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU`, device name "PowerVR SGX544".
 - Framebuffer, viewport and `maxImageDimension2D`: the smaller of the kernel's and the core's
-  render-target size (2048 on the SGX544). One color attachment, one sample.
+  render-target size (2048 on the SGX544, below Vulkan's 4096). 3D images to 128, 256 array
+  layers. Four color attachments (below). 1 and 4 samples where the kernel's module takes 4x renders.
 - Vertex attributes: `min(vs_inputs, vertex DMAs / 2)`, which is 4 on the SGX544. This is
   below Vulkan's 16. The real limit is checked when a pipeline is made. An attribute the
   program doesn't read is not fetched. Attributes next to each other in a binding and in the
@@ -236,20 +266,37 @@ reported that the driver doesn't run:
   attributes fit the core's 8 streams. A pipeline that needs more streams is refused when it
   is made.
 - Fragment inputs: `fs_inputs` x 4 components.
-- Descriptors: 4 sets, 12 uniform buffers, 8 combined image samplers, 128 bytes of push
-  constants. No storage buffers or images, compute, clip distances, 3D or cube images,
-  texel buffers or timestamps.
-- Every feature is false, `robustBufferAccess` included: the driver is not conformant.
+- Descriptors: 4 sets; a stage's 12 uniform buffers, 4 storage buffers and 4 storage images or
+  storage texel buffers (Vulkan's least); 128 bytes of push constants. Compute, with 16 KiB of
+  shared memory and 128 invocations a workgroup. No clip distances or timestamps.
+- `robustBufferAccess`, which Vulkan requires. With it on, each buffer access of a program is clamped
+  into its descriptor's range, and a draw whose indices reach past a vertex buffer has its vertices
+  gathered by the CPU, 0 for those outside. With it off, nothing is checked, and an access past a buffer can fault.
+  `mesa/tests/sgx_vkrobust.c` tests it. The CTS's `robustness.buffer_access` can't: its compute
+  cases pass with the clamps taken out too.
+- Not `fragmentStoresAndAtomics` or `vertexPipelineStoresAndAtomics` (there is no known atomic
+  instruction). The driver is not conformant.
 - One heap with one memory type: device-local, host-visible and coherent.
-- Formats: `B8G8R8A8` and `R8G8B8A8` (UNORM and SRGB) as color attachments with blending,
-  sampled images and transfer sources and destinations. `D16_UNORM`, `X8_D24_UNORM_PACK32`
-  and `D32_SFLOAT` as depth attachments. `R32` to `R32G32B32A32` in `SFLOAT`, `UINT` and
-  `SINT` as vertex buffers. No `BLIT_SRC`/`BLIT_DST`, so GTK never calls `vkCmdBlitImage`
-  and makes no mipmaps.
-- Device extensions: `VK_KHR_swapchain`, `VK_KHR_incremental_present`,
+- Depth bias (`sgxv_cmd.c` depth_bias): the slope factor as the ISP's whole factor; the constant
+  for a D16/D24 attachment added to the viewport's depth offset (exactly c x 2^-n, after
+  clipping); for D32_SFLOAT the ISP's whole units of a render-level unit the kernel takes with
+  `DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS` (2^(unit_log2 + 23) float32 steps, so -23 is Vulkan's
+  r and large constants take a larger unit; a draw with another unit ends the render). An
+  older kernel: whole units of its own 8-step unit, as before.
+- `storageBuffer8BitAccess`, `uniformAndStorageBuffer8BitAccess`, `storagePushConstant8` and the
+  16-bit four with `storageInputOutput16` (below, "8- and 16-bit values").
+- Device extensions: `VK_KHR_8bit_storage`, `VK_KHR_16bit_storage` and
+  `VK_KHR_storage_buffer_storage_class`, `VK_KHR_swapchain`, `VK_KHR_incremental_present`,
   `VK_EXT_swapchain_maintenance1`, the external memory, fence and semaphore fd extensions,
   `VK_EXT_external_memory_dma_buf`, `VK_KHR_dedicated_allocation`, `VK_KHR_bind_memory2` and
-  `VK_KHR_get_memory_requirements2`. The instance has `VK_KHR_display` and
+  `VK_KHR_get_memory_requirements2`. Since round 2 of the gaps also `VK_KHR_copy_commands2`,
+  `VK_KHR_map_memory2` and `VK_KHR_format_feature_flags2` (the driver's own "2" entry points),
+  `VK_KHR_push_descriptor` and `VK_KHR_descriptor_update_template` (a pushed set is a set the
+  command buffer keeps, made at each push: draws read sets when they are recorded),
+  `VK_KHR_shader_terminate_invocation` (the compiler's discard) and `VK_EXT_extended_dynamic_state`
+  (draws already take their state from the runtime's dynamic state). Not
+  `VK_KHR_separate_depth_stencil_layouts`: the driver uses no layouts, but it needs
+  `VK_KHR_create_renderpass2`, which needs `VK_KHR_multiview`. The instance has `VK_KHR_display` and
   `VK_KHR_wayland_surface`.
 
 Compile options are the gallium driver's USSE2 defaults (`usse2_compile_options`), with
@@ -392,12 +439,102 @@ iterating what doesn't vary across a primitive:
 Asking about more pixel sets on the SGX544 (hardware question 4) is still worth doing, but
 the memory path is needed either way.
 
-## Not yet run (refused with a "not yet" message)
+## Compute, and memory writes from pixels
 
-Stencil, more than one color attachment, a depth clear of part of an attachment, instanced
-indexed draws, 32-bit indices, strips and fans, dynamic vertex strides, secondary command
-buffers, compute, storage buffers and images, blits, resolves, queries. Each is refused
-where it is recorded, and the log gives the reason.
+The compute interface of the core (the EDM's or the VDM's tasks) is not used: a dispatch is a render
+(`sgxv_compute.c`). Its program is a pixel program, and a pixel is
+
+- an invocation, for a program with no barrier and no shared variable. A workgroup size of
+  (lx, ly, lz) is a rectangle of lx by ly * lz pixels;
+- a workgroup, for one that has either: the pixel runs the invocations in turn, a loop for the code up to
+  each barrier. Shared variables, and what an invocation keeps over a barrier, are in the pixel's part
+  of a scratch buffer of 4 MiB. A barrier inside a branch or a loop is refused;
+- for one with atomics on buffers or images, the same pixels as without them: there is no known atomic
+  instruction, so each atomic takes the GPU's lock (`lock` and `release`, usse2-isa.md), which a task's
+  four instances hold together, and reads, changes and writes the word for each of the four in turn
+  (`sgxv_locked_atomic`). An image's atomic is the one of its texel's word. With
+  `SGX_COMPILER_DEBUG2=serialatomics` the program runs as the only pixel of the render instead, the
+  workgroups one after another, 4096 invocations a render (the CTS image atomic sample took 33 s that
+  way on the A31, 18 s locked).
+
+An invocation's numbers come from iterated varyings, not from the program, so a dispatch's size makes no new
+variant. They carry a margin of a quarter. The tablet lost a column of a 2 x 1 x 1 dispatch when an
+iterated 1 came out a little lower and became 0. Whether the iterator or the add cuts it is not known.
+
+Storage buffers and images are `ld` and `st` at the address the descriptor has. A storage image of a
+8- or 16-bit format keeps 32-bit texels.
+Stores reach memory after the next job's kick, so a render that stores is followed by an empty one before
+the CPU or a sampler reads.
+
+A fragment program that writes memory draws with the translucent pass type, or a later opaque triangle
+would take its pixels, and with a color mask even with no color attachment, or its pixels don't run.
+
+### 8- and 16-bit values (VK_KHR_8bit_storage, VK_KHR_16bit_storage)
+
+The registers and the compiler's values are 32 bits, so `sgxv_narrow.c` keeps every narrow value in 32
+bits after `nir_lower_explicit_io`. A load from a buffer, a uniform block or the push constants is a dword
+load at the value's address rounded down to four bytes, shifted down by the bytes it is into the dword.
+A store is one store per value of its 8 or 16 bits only, the byte and halfword `st` (ISA.md
+the `ld`/`st` h4-5 size, `[moe] #0` at the value's address), so two invocations that store the two
+halves of one dword don't race. Arithmetic on narrow values is done on 32 bits (`nir_lower_bit_size`),
+and the conversions read the low bits: an unsigned one masks them, a signed one extends the sign, and a
+half float becomes a float through `sgxv_half_to_f32` and back through `sgxv_f32_to_half` (or its
+round-toward-zero twin for `FPRoundingMode RTZ`). The store keeps its value as the `u2u8` or `u2u16` of
+the 32 bits, which the compiler reads as the 32-bit register (`s2_emit_store_global`).
+
+16-bit inputs and outputs (`storageInputOutput16`) are 32-bit ones while they are still variables
+(`sgxv_widen_io`): a half float is a float in the varying, which interpolates the same, and an integer
+keeps its sign for a signed attachment's pack. A half float -0 interpolated across a triangle comes out
++0, so `input_output_float_32_to_16`'s cases that convert a tiny negative number in the vertex program
+fail.
+
+Not done: `shaderInt16`, `shaderFloat16`, `shaderInt8` (arithmetic of those types in the program, which
+the same lowering could take), and narrow shared memory (`workgroupMemoryExplicitLayout`). The graphics
+cases of the CTS groups need `fragmentStoresAndAtomics` and `vertexPipelineStoresAndAtomics`, which stay
+off.
+
+### Branches of a group
+
+The core decides a predicated branch once for a 2 x 2 of pixels, and once for the four vertices of a task
+([../ISA.md](../ISA.md), "A divergent branch"). `sgxv_flow.c` makes every `if` whose condition can differ in a
+group into selects. A load or a store on the side an instance doesn't take uses the address of a sink buffer.
+If a compute program still has a loop that its invocations leave at different trips, each invocation
+gets a 2 x 2 of pixels of its own (`sgxv_compute.quad`), and only the first of the four stores. That is four times the
+pixels, for those programs only. A graphics program with such a loop is left to the compiler
+(`quad_loops`), which runs a bounded loop with one plain exit. A loop with a `return` or a `switch` that
+depends on a vertex is still wrong (`dEQP-VK.glsl.return.return_in_static_loop_dynamic_vertex`,
+`glsl.switch.switch_in_for_loop_dynamic_vertex`).
+
+## 4x multisampling
+
+A tile holds four samples a pixel and the PBE averages them as it stores. So a 4x color image's memory is one
+texel a pixel, already resolved, and a resolve attachment is where that store goes. When the multisampled
+image is stored too, the resolve is a copy. A 4x depth image keeps its four samples. This is what it leaves out:
+
+- a sample of a stored image can't be read alone: `texelFetch` gives the average for every sample
+  (`multisample.sampled_image` fails);
+- part of a pixel's coverage (`gl_SampleMask`, the pipeline's mask, alpha to coverage) can't be written, as no such word is known.
+  It is a lattice over 2 x 2 pixels, as the GL driver has it: right on average over an area, not in
+  each pixel (`sample_mask.write` and `alpha_to_coverage.alpha_translucent` fail);
+- a program run for each sample is refused.
+
+The emulator doesn't model the 4x resolve, so only a device run checks any of this.
+
+## Refused, with a message in the log
+
+More than one color attachment; a program that writes its depth; more than 8 sets of varyings that packing doesn't fit;
+pipelines whose vertex attributes need more than 8 DMAs; 6 or more cube samplers in a program;
+attachments of different sample counts, or a depth attachment larger than the color one; a draw that discards and blends into a packed format; a barrier inside
+control flow. A command buffer with one of these ends with `VK_ERROR_FEATURE_NOT_PRESENT`, and a pipeline
+fails to be made.
+
+## The CTS on the emulator
+
+Each draw with new values (a uniform buffer's address, push constants) makes a program of its own, and the vertex heap has
+room for about 1,600 of 1 KiB. A command buffer that needs more is refused
+(`memory.pipeline_barrier.transfer_dst_uniform_buffer.1048576`). `SGXEMU_QUIET=1` with
+`libfakegpu-emu.so` runs `deqp-vk`. An emulator without the group's branches or the task's own code base
+gives wrong results both ways.
 
 ## Hardware questions that block the next steps
 
@@ -420,3 +557,12 @@ where it is recorded, and the log gives the reason.
    through VK_KHR_display. The common WSI lists no display unless its fd is the DRM master,
    so nothing else may hold the display node; `SGXV_DISPLAY` (for example `eDP-1`) picks the
    connector.
+9. A fragment program's own depth: the word that hands it to the ISP (`gl_FragDepth`).
+10. A part of a pixel's samples from the program, and a program run for each sample.
+11. The atomic operations, if there are any (the lock stands in). ~~The size values of `ld` and `st` for bytes
+    and halves.~~ Known: ISA.md, the `ld`/`st` h4-5 size and its Address notes.
+12. ~~How a second color output reaches the tile.~~ It doesn't: every PBE emit stores o0
+    (sgx544-a31.md "Several color targets on the A31"). A render of several attachments is a
+    render for each (below); what would save the TA's work again is a way to run the 3D phase
+    twice over one TA output, which is not known.
+13. Does the float add round to the nearest, or cut? It matters for every float that stands for an integer.
