@@ -641,11 +641,11 @@ static void pvrsgx_of_shutdown(struct platform_device *pdev)
 {
 	struct pvrsgx_device *sdev = platform_get_drvdata(pdev);
 
-	if (sdev)
-		pvrsgx_devfreq_fini(sdev);
+	if (!sdev)
+		return;
+	pvrsgx_devfreq_fini(sdev);
 	pvrsgx_shutdown_common(sdev);
-	if (sdev)
-		pvrsgx_of_power_off(sdev);
+	pvrsgx_of_power_off(sdev);
 }
 
 /* The GPU node sits in a ti-sysc module, which clocks and powers it. */

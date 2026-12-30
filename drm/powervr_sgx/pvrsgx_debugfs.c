@@ -186,8 +186,8 @@ static int inval_probe_show(struct seq_file *m, void *unused)
 }
 
 /*
- * Bring-up: wake the GPU and hold it awake, serialized with
- * resets and the other bring-up files, or say why not.
+ * Bring-up: wake the GPU and hold it awake, serialized with resets and the
+ * other bring-up files, or say why not.
  */
 int pvrsgx_debugfs_hw_get(struct pvrsgx_device *sdev, int *idx)
 {

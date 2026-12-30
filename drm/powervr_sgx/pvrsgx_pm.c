@@ -262,11 +262,13 @@ const struct dev_pm_ops pvrsgx_pm_ops = {
 };
 
 #if IS_ENABLED(CONFIG_PM_DEVFREQ)
-static bool pvrsgx_above_cap(struct pvrsgx_device *sdev)
+/* The clock is above both the rate asked for and the live limit. */
+static bool pvrsgx_above_cap(struct pvrsgx_device *sdev, unsigned long freq)
 {
 	s32 cap = dev_pm_qos_read_value(sdev->base.dev, DEV_PM_QOS_MAX_FREQUENCY);
 
-	return cap < DIV_ROUND_UP(sdev->clock_rate_hz, HZ_PER_KHZ);
+	return sdev->clock_rate_hz > freq &&
+	       cap < DIV_ROUND_UP(sdev->clock_rate_hz, HZ_PER_KHZ);
 }
 
 /*
@@ -297,8 +299,7 @@ static void pvrsgx_retry_cap(struct pvrsgx_device *sdev, unsigned long freq, int
 	static const unsigned int delays_ms[] = { 100, 200, 400 };
 	unsigned int retry = sdev->cap_retries;
 
-	if (!err || !sdev->devfreq || sdev->lost || sdev->clock_rate_hz <= freq ||
-	    !pvrsgx_above_cap(sdev)) {
+	if (!err || !sdev->devfreq || sdev->lost || !pvrsgx_above_cap(sdev, freq)) {
 		sdev->cap_retries = 0;
 		return;
 	}
@@ -328,7 +329,7 @@ static int pvrsgx_set_rate(struct pvrsgx_device *sdev, unsigned long freq)
 	pvrsgx_clock_read(sdev);
 
 	/* Retry a failed cap once while the GPU is still idle. */
-	if (err && sdev->clock_rate_hz > freq && pvrsgx_above_cap(sdev)) {
+	if (err && pvrsgx_above_cap(sdev, freq)) {
 		err = dev_pm_opp_set_rate(dev, freq);
 		pvrsgx_clock_read(sdev);
 	}

@@ -1438,11 +1438,12 @@ int pvrsgx_fw_pause(struct pvrsgx_device *sdev, u32 *host_enable)
 void pvrsgx_fw_unpause(struct pvrsgx_device *sdev, u32 host_enable)
 {
 	u32 *hc = fw_words(sdev, PVRSGX_FW_HOSTCTL);
+	u32 period = uk_timer_clock(sdev);
 
-	WRITE_ONCE(hc[HOSTCTL_UK_TIMER_CLOCK], uk_timer_clock(sdev));
+	WRITE_ONCE(hc[HOSTCTL_UK_TIMER_CLOCK], period);
 	sgx_wr(sdev, SGX_CR_CLKGATECTL, clkgatectl_start(sdev));
 	sgx_wr(sdev, SGX_CR_EVENT_TIMER, SGX_CR_EVENT_TIMER_RUN_FLAG |
-	       FIELD_PREP(SGX_CR_EVENT_TIMER_PERIOD_MASK, uk_timer_clock(sdev)));
+	       FIELD_PREP(SGX_CR_EVENT_TIMER_PERIOD_MASK, period));
 
 	/* The level interrupt can fire as soon as its source is enabled. */
 	WRITE_ONCE(sdev->powered, true);

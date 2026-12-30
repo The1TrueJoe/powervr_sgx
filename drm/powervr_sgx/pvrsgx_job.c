@@ -1512,7 +1512,7 @@ static enum drm_gpu_sched_stat pvrsgx_timedout_job(struct drm_sched_job *sched_j
 	int idx;
 
 	mutex_lock(&sdev->reset_lock);
-	/* Finished but not yet freed, or held by system sleep: not a hang. */
+	/* Finished but not yet freed, or drained (@quiesced): not a hang. */
 	if (sdev->quiesced || (bad->hw_fence && dma_fence_is_signaled(bad->hw_fence))) {
 		mutex_unlock(&sdev->reset_lock);
 		return DRM_GPU_SCHED_STAT_NO_HANG;
@@ -1925,7 +1925,7 @@ int pvrsgx_job_quiesce(struct pvrsgx_device *sdev)
 		if (left <= 0)
 			break;
 	}
-	drm_err(&sdev->base, "GPU still busy: not suspending\n");
+	drm_err(&sdev->base, "GPU still busy: drain timed out\n");
 	pvrsgx_job_unquiesce(sdev);
 	return -EBUSY;
 }
