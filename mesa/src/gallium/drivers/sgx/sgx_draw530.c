@@ -1115,10 +1115,18 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    }
    if (depth)
       t->linear = t->min_linear = t->mip_linear = false;
+   /* its words are rows of align(w, 32) (sgx_tex_words), not twiddled,
+    * unless they are a twiddled chain (sgx_tex_word_chain) */
+   if (depth && !sgx_tex_word_chain(view->texture)) {
+      if (ALIGN_POT(w, 32) != ALIGN_POT(w, sgx_tex_row_align(view->texture->screen)))
+         return false;
+      t->mips = t->mip_linear = false;
+   }
    if (atlas)
       t->wrap_s = t->wrap_t = ht_wrap(PIPE_TEX_WRAP_CLAMP_TO_EDGE);
    if (res->texture) {
-      t->twiddled = cube || sgx_tex_twiddled(view->texture, w, h);
+      t->twiddled = cube || (depth ? sgx_tex_word_chain(view->texture)
+                                   : sgx_tex_twiddled(view->texture, w, h));
       t->va = res->bo.va + sgx_tex_offset(view->texture, base, 0);
       /* a cube with levels sampled without mipmaps: its faces are a chain
        * apart, a single level's sampler steps from one face to the next as
