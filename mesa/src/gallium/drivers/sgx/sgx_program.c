@@ -9656,7 +9656,9 @@ sgx_create_shader_state(struct pipe_context *pctx,
          fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n",
                  so->ht_why);
       /* The views and mip filters decide the program for depth and
-       * cube reads at draw time (sgx_fs_for_ht). */
+       * cube reads at draw time (sgx_fs_for_ht), and the samplers a
+       * shadow read's compare. */
+      so->ht_shadow = shadow_units(ht_fs);
       if (!BITSET_IS_EMPTY(ht_fs->info.textures_used)) {
          so->dep_lod_units = dep_lod_units(ht_fs, false);
          so->ht_nir = ht_fs;
@@ -10858,7 +10860,10 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
 {
    const struct sgx_core *core = sgx_screen(ctx->base.screen)->core;
    struct sgx_pipe_shader **slot;
+   uint8_t cmp[PIPE_MAX_SAMPLERS] = {0};
+   uint16_t swz[PIPE_MAX_SAMPLERS] = {0};
    uint32_t m = 0, depth = 0, dep_mip = 0;
+   bool keyed = false;
    unsigned unit;
 
    if (!fs->ht_nir)
@@ -10871,6 +10876,19 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
          continue;
       if (sgx_tex_depth(v->texture->format))
          depth |= 1u << unit;
+      /* a shadow read's compare function, and a depth view's swizzle (its
+       * depth mode), are compiled in (lower_shadow_in_shader); fs has
+       * LEQUAL and none */
+      if (s && (fs->ht_shadow >> unit & 1) &&
+          s->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE &&
+          s->compare_func != PIPE_FUNC_LEQUAL)
+         cmp[unit] = s->compare_func + 1;
+      if (((fs->ht_shadow | depth) >> unit & 1) &&
+          (v->swizzle_r != PIPE_SWIZZLE_X || v->swizzle_g != PIPE_SWIZZLE_Y ||
+           v->swizzle_b != PIPE_SWIZZLE_Z || v->swizzle_a != PIPE_SWIZZLE_W))
+         swz[unit] = 0x8000 | v->swizzle_r | v->swizzle_g << 3 | v->swizzle_b << 6 |
+                     v->swizzle_a << 9;
+      keyed |= cmp[unit] || swz[unit];
       if (v->target != PIPE_TEXTURE_CUBE)
          continue;
       /* A mipmapped cube's LOD comes from the program: the sampler's own is
@@ -10886,12 +10904,13 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
                v->u.tex.last_level > v->u.tex.first_level)
          dep_mip |= 1u << unit;
    }
-   if (!m && !depth && !dep_mip)
+   if (!m && !depth && !dep_mip && !keyed)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       struct sgx_pipe_shader *v = fs->variants_srgb[i];
 
-      if (v && v->npot_cube == m && v->depth == depth && v->dep_mip == dep_mip)
+      if (v && v->npot_cube == m && v->depth == depth && v->dep_mip == dep_mip &&
+          !memcmp(v->compare, cmp, sizeof(cmp)) && !memcmp(v->swz, swz, sizeof(swz)))
          return v->failed ? NULL : v;
    }
    slot = &fs->variants_srgb[fs->next_variant_srgb++ % ARRAY_SIZE(fs->variants_srgb)];
@@ -10904,8 +10923,11 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
    v->npot_cube = m;
    v->depth = depth;
    v->dep_mip = dep_mip;
-   v->ht_compiled = compile_shader(ctx, v, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL, false, depth,
-                                   NULL, 0, 0, dep_mip, 0, false, false);
+   memcpy(v->compare, cmp, sizeof(cmp));
+   memcpy(v->swz, swz, sizeof(swz));
+   v->ht_compiled = compile_shader(ctx, v, fs->ht_nir, NULL, 0, 0, keyed ? swz : NULL, 0, NULL,
+                                   false, depth, keyed ? cmp : NULL, 0, 0, dep_mip, 0, false,
+                                   false);
    /* kept when it failed: the next draw doesn't compile it again */
    v->failed = !v->ht_compiled;
    return v->failed ? NULL : v;
