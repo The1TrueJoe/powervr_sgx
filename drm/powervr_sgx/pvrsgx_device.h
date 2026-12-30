@@ -16,6 +16,7 @@
 #include <linux/mutex.h>
 #include <linux/pm_qos.h>
 #include <linux/spinlock.h>
+#include <linux/wait.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 #include <linux/xarray.h>
@@ -550,6 +551,22 @@ struct pvrsgx_device {
 	 */
 	atomic_t irq_late;
 	/**
+	 * @ta_irq: The TA finish's host interrupt, for a TA pass's finish wait
+	 * that sleeps on it (pvrsgx_ta_irq_arm(), the ta_irq_wait parameter).
+	 */
+	struct {
+		/** @ta_irq.lock: Guards @armed and EVENT_HOST_ENABLE's TA_FINISHED bit. */
+		spinlock_t lock;
+		/** @ta_irq.wq: The waiter, woken by the interrupt. */
+		wait_queue_head_t wq;
+		/** @ta_irq.armed: TA_FINISHED is enabled to the host. */
+		bool armed;
+		/** @ta_irq.hit: The interrupt came, and cleared TA_FINISHED in bank 0. */
+		bool hit;
+		/** @ta_irq.count: TA finish interrupts taken (debugfs). */
+		atomic_t count;
+	} ta_irq;
+	/**
 	 * @timer: Bring-up: the host's event timer, run from debugfs on a
 	 * @hw_only core; the interrupt handler counts it and stops it.
 	 */
@@ -629,6 +646,8 @@ static inline struct pvrsgx_file *to_pvrsgx_file(struct drm_file *file)
 {
 	return file->driver_priv;
 }
+
+void pvrsgx_ta_irq_arm(struct pvrsgx_device *sdev, bool on);
 
 static inline u32 sgx_rd(struct pvrsgx_device *sdev, u32 reg)
 {
@@ -739,6 +758,7 @@ void pvrsgx_hw_unplug(struct pvrsgx_device *sdev);
 void pvrsgx_event_timer_run(struct pvrsgx_device *sdev, u32 period, u32 n);
 void pvrsgx_irq_sync(struct pvrsgx_device *sdev);
 void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery);
+void pvrsgx_mp_power_up(struct pvrsgx_device *sdev);
 void pvrsgx_bif_dir_list0(struct pvrsgx_device *sdev, u32 pd);
 void pvrsgx_probe_list3d(struct pvrsgx_device *sdev, u32 list, u32 pd, bool bank0);
 u32 pvrsgx_reset_bif_value(struct pvrsgx_device *sdev, u32 i);

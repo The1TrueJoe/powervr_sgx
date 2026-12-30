@@ -419,12 +419,29 @@ jobs:
           zig c++ -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -g0 -s -std=c++17 -fno-exceptions \
             -I build/llvm-armhf/include -o $K/llvm_jitcheck mesa/cross/llvm_jitcheck.cpp \
             build/llvm-armhf/lib/libLLVM.a -L $I -ldrm
+          # The kit sits in a 478 MB board's tmpfs (two tarballs and one unpacked
+          # kit), where dEQP's 2048x2048 textures have 50 MB to spare: strip the
+          # driver's symbols out of it, 17 MB unpacked.  They stay in the symbols
+          # artifact, for a backtrace.
+          mkdir -p symbols
+          apt-get install -y --no-install-recommends binutils-arm-linux-gnueabihf
+          for f in $K/lib/libgallium-*.so; do
+            cp $f symbols/
+            arm-linux-gnueabihf-strip --strip-unneeded -o $f.stripped $f
+            [ "$(nm -D --defined-only $f | wc -l)" = "$(nm -D --defined-only $f.stripped | wc -l)" ]
+            mv $f.stripped $f
+          done
           tar -C $K -czf mesa-sgx-armhf-musl.tar.gz .
           ls -l $K/lib/libgallium-*.so $K/llvm_jitcheck mesa-sgx-armhf-musl.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mesa-sgx-armhf-musl
           path: mesa-sgx-armhf-musl.tar.gz
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mesa-sgx-armhf-musl-symbols
+          path: symbols
           retention-days: 14
       # the JIT check on an emulated Cortex-A8, with Debian's musl as the libc
       - name: JIT check (qemu)

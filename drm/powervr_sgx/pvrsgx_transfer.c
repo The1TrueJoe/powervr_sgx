@@ -445,12 +445,14 @@ int pvrsgx_transfer_sgx544_from_render(const struct pvrsgx_cmd_render_all *r, u6
 }
 
 /*
- * SGX544 (default 0 until it has run on the tablet): 4x multisampled renders. 0 reports one sample
- * a pixel, and a 4x RT dataset is refused.
+ * SGX544: 4x multisampled renders, on by default since they run on the SGX544MP2 and the SGX544MP3
+ * (OpenGL ES 3.0 asks for GL_MAX_SAMPLES of at least 4). Only an RT dataset made with 4 samples
+ * renders at 4x; every other render is as before. 0 reports one sample a pixel, and a 4x RT dataset
+ * is refused.
  */
-static bool pvrsgx_sgx544_msaa;
+static bool pvrsgx_sgx544_msaa = true;
 module_param_named(sgx544_msaa, pvrsgx_sgx544_msaa, bool, 0444);
-MODULE_PARM_DESC(sgx544_msaa, "SGX544: 4x multisampled renders (default 0: one sample a pixel)");
+MODULE_PARM_DESC(sgx544_msaa, "SGX544: 4x multisampled renders (default 1; 0: one sample a pixel)");
 
 u32 pvrsgx_transfer_sgx544_max_samples(void)
 {

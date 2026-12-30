@@ -5,6 +5,8 @@
 
 #include <linux/clk.h>
 #include <linux/devfreq.h>
+#include <linux/module.h>
+#include <linux/platform_device.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
@@ -25,6 +27,27 @@
  * run_job until it leaves the active list.
  */
 #define AUTOSUSPEND_MS	500
+
+/*
+ * A device tree SGX544's idle time before it powers off: the microkernel stops,
+ * the glue gates the clocks and the power domain goes off; the next job powers
+ * it up again with a full start. Negative keeps it awake from probe to remove.
+ */
+#define IDLE_SUSPEND_MS_DEFAULT	100
+#define IDLE_SUSPEND_NEVER(ms)	((ms) < 0)
+static int idle_suspend_ms = IDLE_SUSPEND_MS_DEFAULT;
+module_param(idle_suspend_ms, int, 0444);
+MODULE_PARM_DESC(idle_suspend_ms, "SGX544 on device tree SoCs: idle milliseconds before the GPU powers off (microkernel stopped, clocks gated, domain off); negative keeps it on (default 100)");
+
+/*
+ * The SGX544 on a device tree SoC (a platform device). The other device tree
+ * cores, PCI and auxiliary ones keep AUTOSUSPEND_MS: the shorter delay has run
+ * on the SGX544 alone.
+ */
+static bool idle_suspend_applies(const struct pvrsgx_device *sdev)
+{
+	return dev_is_platform(sdev->base.dev) && sdev->family->core == PVRSGX_CORE_SGX544;
+}
 
 /*
  * Parts whose graphics island nothing can power back once it is gated
@@ -60,7 +83,9 @@ void pvrsgx_power_init(struct pvrsgx_device *sdev)
 	struct device *dev = sdev->base.dev;
 
 	mutex_init(&sdev->pm_lock);
-	pm_runtime_set_autosuspend_delay(dev, AUTOSUSPEND_MS);
+	pm_runtime_set_autosuspend_delay(dev, idle_suspend_applies(sdev) &&
+					 !IDLE_SUSPEND_NEVER(idle_suspend_ms) ?
+					 idle_suspend_ms : AUTOSUSPEND_MS);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_mark_last_busy(dev);
 	if (sdev->pdev) {
@@ -81,13 +106,19 @@ void pvrsgx_power_init(struct pvrsgx_device *sdev)
 		/*
 		 * A single-context core is still in bring-up: its power-off and
 		 * the state loss of a suspend are untested, so it stays awake. So
-		 * does an MP core running a microkernel (the SGX544, stage 5).
+		 * does a device tree SGX544 when idle_suspend_ms is negative.
 		 */
 		if (pvrsgx_core_single_context(sdev->family) ||
-		    (sdev->family->core == PVRSGX_CORE_SGX544 && !sdev->hw_only)) {
+		    (idle_suspend_applies(sdev) && IDLE_SUSPEND_NEVER(idle_suspend_ms))) {
 			pm_runtime_get_noresume(dev);
 			sdev->pm_pinned = true;
 		}
+		/*
+		 * Nothing has asked for an idle check yet: without this the GPU
+		 * stays up from the load until the first job ends.
+		 */
+		if (!sdev->pm_pinned)
+			pm_request_autosuspend(dev);
 	}
 }
 

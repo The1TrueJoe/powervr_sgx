@@ -917,6 +917,10 @@ void sgxws_ht_tile_window(struct sgxws_ctx *c, const unsigned win[4]);
 /* set (or reset) the ISP's visible bit over pixels [r[0], r[2]) x [r[1], r[3]),
  * in the tiles the window allows: later triangles draw only where it is set */
 int sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set);
+/* the frame has room for a triangle of this program or texture (either
+ * may be NULL): a frame holds 16 of each */
+bool sgxws_ht_fits(const struct sgxws_ctx *c, const struct sgxws_ht_prog *p,
+                   const struct sgxws_ht_tex *tex);
 /* a host-tiled triangle running a compiled program: each vertex's attr is
  * its 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
  * p->sa_base (the program's constants from SGXWS_HT_SA_BASE) */
@@ -933,6 +937,9 @@ void sgxws_ht_const_mem(struct sgxws_ctx *c, const struct sgxws_const_mem *m,
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */
 int sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms);
+/* drop the frame being recorded without submitting it (a replay that failed part way): its
+ * draws go, so the programs freed since the last kick are free once that kick is done */
+void sgxws_drop_frame(struct sgxws_ctx *c);
 /* wait for every submitted render.  On a core that isn't host-tiled the
  * waits go on past timeout_ms while jobs finish (frame_wait) */
 int sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms);
