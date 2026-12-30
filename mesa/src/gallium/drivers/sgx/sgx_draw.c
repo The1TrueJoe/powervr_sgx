@@ -1369,12 +1369,13 @@ build_state(struct sgx_context *ctx, struct sgxws_state *st)
    st->line_width = (rs ? rs->line_width : 1.0f) * sgx_ss(ctx);
    build_stencil(ctx, st);
    /* a later pass of a planar color buffer: the fragments the first pass
-    * kept, near enough (depth EQUAL; a stencil test that writes off, a
+    * kept, near enough (depth EQUAL where it wrote depth, else its own test
+    * again on the depth it left as it was; a stencil test that writes off, a
     * fragment that failed it there passes here when its depth is equal:
     * docs/GL3.md; one that only reads is the same test again), writing
     * neither */
    if (ctx->rt_later_pass) {
-      if (st->depth_func)
+      if (st->depth_func && st->depth_write)
          st->depth_func = SGXWS_NEVER + PIPE_FUNC_EQUAL;
       st->depth_write = false;
       if (st->stencil && stencil_writes(&ctx->dsa->base))
