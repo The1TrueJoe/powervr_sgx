@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright © 2026 Andrew Haines */
 
-/* KUnit tests of an MP part's reset, included from pvrsgx_device.c. */
+/* Register tests included from pvrsgx_device.c. */
 
 #include <drm/drm_kunit_helpers.h>
 #include <kunit/test.h>
@@ -126,8 +126,55 @@ static void mp_test_reset(struct kunit *test)
 	pvrsgx_kmem_pool_fini(sdev);
 }
 
+/* A second user of the line interrupts while the GPU clock is stopped. */
+static void clock_switch_test(struct kunit *test)
+{
+	struct pvrsgx_device *sdev = kunit_kzalloc(test, sizeof(*sdev), GFP_KERNEL);
+	u32 host_enable, *hc = kunit_kzalloc(test, SZ_4K, GFP_KERNEL);
+	u32 *regs = kunit_kzalloc(test, SZ_64K, GFP_KERNEL);
+
+	KUNIT_ASSERT_NOT_NULL(test, sdev);
+	KUNIT_ASSERT_NOT_NULL(test, regs);
+	KUNIT_ASSERT_NOT_NULL(test, hc);
+	sdev->regs = (void __iomem __force *)regs;
+	sdev->family = pvrsgx_core_family_get(531);
+	KUNIT_ASSERT_NOT_NULL(test, sdev->family);
+	sdev->cr = sdev->family->regs;
+	sdev->irq = -1;
+	sdev->fw.cpu[PVRSGX_FW_HOSTCTL] = hc;
+	sdev->powered = true;
+	sdev->fw_running = true;
+	sdev->clock_rate_hz = 260000000;
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, SGX_CR_EVENT_STATUS_SW_EVENT);
+
+	KUNIT_ASSERT_EQ(test, pvrsgx_fw_pause(sdev, &host_enable), 0);
+	KUNIT_EXPECT_FALSE(test, sdev->powered);
+	KUNIT_EXPECT_EQ(test, sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE), 0);
+	KUNIT_EXPECT_EQ(test, sgx_rd(sdev, SGX_CR_EVENT_TIMER), 0);
+	sgx_wr(sdev, SGX_CR_EVENT_STATUS, SGX_CR_EVENT_STATUS_SW_EVENT);
+	KUNIT_EXPECT_EQ(test, pvrsgx_irq(sdev->irq, sdev), IRQ_NONE);
+	KUNIT_EXPECT_EQ(test, sgx_rd(sdev, SGX_CR_EVENT_HOST_CLEAR), 0);
+
+	sdev->clock_rate_hz = 130000000;
+	pvrsgx_fw_unpause(sdev, host_enable);
+	KUNIT_EXPECT_TRUE(test, sdev->powered);
+	KUNIT_EXPECT_EQ(test, hc[HOSTCTL_UK_TIMER_CLOCK], 130000);
+	KUNIT_EXPECT_EQ(test, sgx_rd(sdev, SGX_CR_EVENT_TIMER),
+			SGX_CR_EVENT_TIMER_RUN_FLAG | 130000);
+	KUNIT_EXPECT_EQ(test, sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE), SGX_CR_EVENT_STATUS_SW_EVENT);
+
+	/* A gate timeout must undo the pause without a rate change. */
+	sgx_wr(sdev, sdev->cr->clkgatestatus, 1);
+	KUNIT_EXPECT_EQ(test, pvrsgx_fw_pause(sdev, &host_enable), -ETIMEDOUT);
+	KUNIT_EXPECT_TRUE(test, sdev->powered);
+	KUNIT_EXPECT_EQ(test, sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE), SGX_CR_EVENT_STATUS_SW_EVENT);
+	KUNIT_EXPECT_EQ(test, sgx_rd(sdev, SGX_CR_EVENT_TIMER),
+			SGX_CR_EVENT_TIMER_RUN_FLAG | 130000);
+}
+
 static struct kunit_case pvrsgx_mp_test_cases[] = {
 	KUNIT_CASE(mp_test_reset),
+	KUNIT_CASE(clock_switch_test),
 	{}
 };
 

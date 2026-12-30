@@ -6,8 +6,10 @@
 #include <linux/clk.h>
 #include <linux/devfreq.h>
 #include <linux/pm_opp.h>
+#include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
+#include <linux/units.h>
 
 #include "pvrsgx_ccb.h"
 #include "pvrsgx_device.h"
@@ -57,6 +59,7 @@ void pvrsgx_power_init(struct pvrsgx_device *sdev)
 {
 	struct device *dev = sdev->base.dev;
 
+	mutex_init(&sdev->pm_lock);
 	pm_runtime_set_autosuspend_delay(dev, AUTOSUSPEND_MS);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_mark_last_busy(dev);
@@ -189,6 +192,7 @@ static int pvrsgx_suspend(struct device *dev)
 		return -EBUSY;
 	}
 
+	guard(mutex)(&sdev->pm_lock);
 	/* A bring-up core runs no jobs. */
 	if (!sdev->hw_only) {
 		err = pvrsgx_job_quiesce(sdev);
@@ -204,8 +208,13 @@ static int pvrsgx_suspend(struct device *dev)
 static int pvrsgx_resume(struct device *dev)
 {
 	struct pvrsgx_device *sdev = dev_get_drvdata(dev);
-	int err = pm_runtime_force_resume(dev);
 	unsigned long flags;
+	int err;
+
+	guard(mutex)(&sdev->pm_lock);
+	err = pm_runtime_force_resume(dev);
+	if (err)
+		return err;
 
 	/* Powered up again: no render yet (DRM_POWERVR_SGX_STATE_RENDERED). */
 	spin_lock_irqsave(&sdev->fence_lock, flags);
@@ -222,6 +231,85 @@ const struct dev_pm_ops pvrsgx_pm_ops = {
 };
 
 #if IS_ENABLED(CONFIG_PM_DEVFREQ)
+static bool pvrsgx_above_cap(struct pvrsgx_device *sdev)
+{
+	s32 cap = dev_pm_qos_read_value(sdev->base.dev, DEV_PM_QOS_MAX_FREQUENCY);
+
+	return cap < DIV_ROUND_UP(sdev->clock_rate_hz, HZ_PER_KHZ);
+}
+
+/*
+ * Cooling remembers the requested state even on error. Re-evaluate the
+ * governor and the live limits instead of replaying a stale frequency.
+ * The devfreq lock serializes this with target and QoS notifications.
+ */
+static void pvrsgx_cap_work(struct work_struct *work)
+{
+	struct pvrsgx_device *sdev = container_of(to_delayed_work(work), struct pvrsgx_device,
+						  cap_work);
+	struct devfreq *df = sdev->devfreq;
+
+	guard(mutex)(&df->lock);
+	if (sdev->cap_retries)
+		update_devfreq(df);
+}
+
+/* Bound the number of scheduler drains if the clock keeps failing. */
+static void pvrsgx_retry_cap(struct pvrsgx_device *sdev, unsigned long freq, int err)
+{
+	static const unsigned int delays_ms[] = { 100, 200, 400 };
+	unsigned int retry = sdev->cap_retries;
+
+	if (!err || !sdev->devfreq || sdev->lost || sdev->clock_rate_hz <= freq ||
+	    !pvrsgx_above_cap(sdev)) {
+		sdev->cap_retries = 0;
+		return;
+	}
+
+	if (retry == ARRAY_SIZE(delays_ms)) {
+		drm_err_ratelimited(&sdev->base, "clock still above limit at %u Hz: %d\n",
+				    sdev->clock_rate_hz, err);
+		return;
+	}
+
+	sdev->cap_retries++;
+	mod_delayed_work(system_freezable_wq, &sdev->cap_work, msecs_to_jiffies(delays_ms[retry]));
+}
+
+static int pvrsgx_set_rate(struct pvrsgx_device *sdev, unsigned long freq)
+{
+	struct device *dev = sdev->base.dev;
+	u32 host_enable;
+	int err;
+
+	guard(mutex)(&sdev->reset_lock);
+	err = pvrsgx_fw_pause(sdev, &host_enable);
+	if (err)
+		return err;
+
+	err = dev_pm_opp_set_rate(dev, freq);
+	pvrsgx_clock_read(sdev);
+
+	/* Retry a failed cap once while the GPU is still idle. */
+	if (err && sdev->clock_rate_hz > freq && pvrsgx_above_cap(sdev)) {
+		err = dev_pm_opp_set_rate(dev, freq);
+		pvrsgx_clock_read(sdev);
+	}
+
+	if (!sdev->clock_rate_hz) {
+		/* The register port may still be isolated. */
+		WRITE_ONCE(sdev->fw_running, false);
+		WRITE_ONCE(sdev->lost, true);
+		drm_err(&sdev->base, "core clock lost during rate change\n");
+		return -EIO;
+	}
+
+	pvrsgx_fw_unpause(sdev, host_enable);
+	if (!err && sdev->clock_rate_hz != freq)
+		return -EIO;
+	return err;
+}
+
 /*
  * The core clock's rate, on a device tree SoC whose GPU node has an operating
  * point table. The clock driver may stop the clock to switch it, so the jobs
@@ -238,21 +326,23 @@ static int pvrsgx_devfreq_target(struct device *dev, unsigned long *freq, u32 fl
 	if (IS_ERR(opp))
 		return PTR_ERR(opp);
 	dev_pm_opp_put(opp);
-	if (clk_get_rate(sdev->soc.core_clk) == *freq)
+
+	guard(mutex)(&sdev->pm_lock);
+	if (sdev->quiesced)
+		return -EBUSY;
+	if (clk_get_rate(sdev->soc.core_clk) == *freq) {
+		sdev->cap_retries = 0;
 		return 0;
+	}
 
 	err = pvrsgx_power_get(sdev);
 	if (err)
 		return err;
 	err = pvrsgx_job_quiesce(sdev);
 	if (!err) {
-		mutex_lock(&sdev->reset_lock);
-		err = pvrsgx_fw_pause(sdev);
-		if (!err)
-			err = dev_pm_opp_set_rate(dev, *freq);
-		pvrsgx_fw_unpause(sdev);
-		mutex_unlock(&sdev->reset_lock);
+		err = pvrsgx_set_rate(sdev, *freq);
 		pvrsgx_job_unquiesce(sdev);
+		pvrsgx_retry_cap(sdev, *freq, err);
 	}
 	pvrsgx_power_put(sdev, 1);
 	return err;
@@ -290,9 +380,11 @@ int pvrsgx_devfreq_init(struct pvrsgx_device *sdev)
 	profile->target = pvrsgx_devfreq_target;
 	profile->get_cur_freq = pvrsgx_devfreq_get_cur_freq;
 	profile->is_cooling_device = device_property_present(dev, "#cooling-cells");
+	INIT_DELAYED_WORK(&sdev->cap_work, pvrsgx_cap_work);
 	df = devfreq_add_device(dev, profile, DEVFREQ_GOV_PERFORMANCE, NULL);
 	if (IS_ERR(df))
 		return PTR_ERR(df);
+	guard(mutex)(&sdev->pm_lock);
 	sdev->devfreq = df;
 	return 0;
 }
@@ -300,8 +392,11 @@ int pvrsgx_devfreq_init(struct pvrsgx_device *sdev)
 /* Before remove and shutdown, while the GPU can still be stopped and started. */
 void pvrsgx_devfreq_fini(struct pvrsgx_device *sdev)
 {
-	if (sdev->devfreq)
-		devfreq_remove_device(sdev->devfreq);
+	if (!sdev->devfreq)
+		return;
+
+	disable_delayed_work_sync(&sdev->cap_work);
+	devfreq_remove_device(sdev->devfreq);
 	sdev->devfreq = NULL;
 }
 #endif

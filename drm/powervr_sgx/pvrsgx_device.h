@@ -229,6 +229,10 @@ struct pvrsgx_device {
 
 	/** @devfreq: Picks the core clock's rate (pvrsgx_devfreq_init()), or NULL. */
 	struct devfreq *devfreq;
+	/** @cap_work: Recheck a frequency limit after a failed downclock. */
+	struct delayed_work cap_work;
+	/** @cap_retries: Delayed retries queued for the current limit. */
+	unsigned int cap_retries;
 
 	/** @part: This board's part: its window's place and its power. */
 	const struct pvrsgx_part *part;
@@ -270,9 +274,9 @@ struct pvrsgx_device {
 	/** @uk_lockups: The microkernel's lockup count, as last reported. */
 	u32 uk_lockups;
 	/**
-	 * @powered: The SGX is clocked and its registers may be read. Off between
-	 * a stop and the next start: a read of an unclocked CE5300 block can hang
-	 * the bus, and the interrupt line is shared.
+	 * @powered: The shared IRQ handler can access SGX registers. Clear before
+	 * draining the handlers for a clock change or power-off. A read with
+	 * the clock stopped can hang the bus.
 	 */
 	bool powered;
 	/** @fw_started: The microkernel has run since load; later starts are restarts. */
@@ -294,7 +298,9 @@ struct pvrsgx_device {
 	 * starting it, with unbind, system sleep and the fault check.
 	 */
 	struct mutex reset_lock;
-	/** @quiesced: System sleep holds the GPU; a timeout then finds no hang. */
+	/** @pm_lock: One owner of the scheduler drain across sleep and devfreq. */
+	struct mutex pm_lock;
+	/** @quiesced: The GPU has drained; a timeout then finds no hang. */
 	bool quiesced;
 	/** @faulted: The BIF reported a page fault; the running job ends with -EFAULT. */
 	bool faulted;

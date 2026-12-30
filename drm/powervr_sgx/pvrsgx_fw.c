@@ -1382,9 +1382,9 @@ int pvrsgx_fw_restart(struct pvrsgx_device *sdev)
 /*
  * Around a change of the core clock's rate, with no job on the GPU and under
  * reset_lock: stop the microkernel's timer, its only other wake-up, and wait
- * until every unit has gated its clock. Unpause in either case.
+ * until every unit has gated its clock. Leave pending events latched.
  */
-int pvrsgx_fw_pause(struct pvrsgx_device *sdev)
+int pvrsgx_fw_pause(struct pvrsgx_device *sdev, u32 *host_enable)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
 	u32 status;
@@ -1392,28 +1392,37 @@ int pvrsgx_fw_pause(struct pvrsgx_device *sdev)
 
 	if (!sdev->fw_running || sdev->lost)
 		return -EIO;
+
 	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
+	*host_enable = sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
+	/* A shared interrupt can call us again even after synchronize_irq(). */
+	WRITE_ONCE(sdev->powered, false);
+	pvrsgx_irq_sync(sdev);
+
 	/* The DPM's clock too, which a start leaves on. */
 	sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO));
 	err = read_poll_timeout(sgx_rd, status, !status, PVRSGX_POWEROFF_CLOCKS_WAIT_US,
 				PVRSGX_POWEROFF_CLOCKS_WAIT_US * PVRSGX_POWEROFF_CLOCKS_POLLS,
 				false, sdev, cr->clkgatestatus);
-	pvrsgx_irq_sync(sdev);
+	if (err)
+		pvrsgx_fw_unpause(sdev, *host_enable);
 	return err;
 }
 
 /* The timer again, at the period the rate now gives. */
-void pvrsgx_fw_unpause(struct pvrsgx_device *sdev)
+void pvrsgx_fw_unpause(struct pvrsgx_device *sdev, u32 host_enable)
 {
 	u32 *hc = fw_words(sdev, PVRSGX_FW_HOSTCTL);
 
-	if (!sdev->fw_running || sdev->lost)
-		return;
-	pvrsgx_clock_read(sdev);
 	WRITE_ONCE(hc[HOSTCTL_UK_TIMER_CLOCK], uk_timer_clock(sdev));
 	sgx_wr(sdev, SGX_CR_CLKGATECTL, clkgatectl_start(sdev));
 	sgx_wr(sdev, SGX_CR_EVENT_TIMER, SGX_CR_EVENT_TIMER_RUN_FLAG |
 	       FIELD_PREP(SGX_CR_EVENT_TIMER_PERIOD_MASK, uk_timer_clock(sdev)));
+
+	/* The level interrupt can fire as soon as its source is enabled. */
+	WRITE_ONCE(sdev->powered, true);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, host_enable);
 }
 
 /* Ask the microkernel to power off, then hold the cores in reset. */

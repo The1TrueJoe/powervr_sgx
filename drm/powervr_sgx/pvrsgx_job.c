@@ -1871,8 +1871,8 @@ void pvrsgx_job_unplug(struct pvrsgx_device *sdev)
 }
 
 /*
- * System sleep: no new job reaches the GPU, and the jobs on it finish, or the
- * timeout's reset ends them, within a job timeout. -EBUSY aborts the suspend.
+ * System sleep and devfreq share this drain. Stop new submissions and
+ * wait up to a job timeout for completion or recovery.
  */
 int pvrsgx_job_quiesce(struct pvrsgx_device *sdev)
 {
@@ -1904,7 +1904,7 @@ int pvrsgx_job_quiesce(struct pvrsgx_device *sdev)
 			break;
 	}
 	drm_err(&sdev->base, "GPU still busy: not suspending\n");
-	drm_sched_wqueue_start(&sdev->sched);
+	pvrsgx_job_unquiesce(sdev);
 	return -EBUSY;
 }
 
