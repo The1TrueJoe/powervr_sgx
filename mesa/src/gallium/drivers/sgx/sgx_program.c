@@ -2900,6 +2900,8 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       so->dep_sa[k] = SGXWS_HT_SA_BASE + so->ht_n_sa + 4 * k;
    for (unsigned j = 0; j < info->n_deps; j++) {
       so->dep_sampler[info->deps[j].state] = info->deps[j].sampler;
+      /* (smp's LOD mode, b40-41) */
+      so->dep_explicit_lod[info->deps[j].state] = (info->deps[j].smp >> 40 & 3) == 2;
       sa[j] = so->dep_sa[info->deps[j].state];
    }
    so->n_deps = info->n_states;
@@ -5856,7 +5858,6 @@ struct dep_lod_data {
    uint32_t units;  /* dep_mip */
    uint32_t planar; /* units read a plane at a time: dependent anyway */
    bool no_pds;     /* every sample dependent (no_pds_samples) */
-   uint32_t nearest; /* pick the nearer level before an explicit LOD sample */
 };
 
 /* the units a fragment shader's implicit-LOD dependent samples read */
@@ -6065,15 +6066,11 @@ lower_dep_lod(nir_builder *b, nir_tex_instr *tex, void *data)
       nir_tex_instr_remove_src(tex, bi);
    }
    if (cube || vol) {
-      nir_def *lod = cube ? cube_lod(b, tex, coord, dx, dy, bi >= 0)
-                          : grad_lod(b, tex, dx, dy);
-
-      /* On SGX531 an explicit cube LOD of 0.6 or 0.8 selects level 0.
-       * Give a nearest mip filter the integer level, ties to the lower. */
-      if (d->nearest & u)
-         lod = nir_fceil(b, nir_fadd_imm(b, lod, -0.5f));
       tex->op = nir_texop_txl;
-      nir_tex_instr_add_src(tex, nir_tex_src_lod, lod);
+      nir_tex_instr_add_src(
+         tex, nir_tex_src_lod,
+         cube ? cube_lod(b, tex, coord, dx, dy, bi >= 0)
+              : grad_lod(b, tex, dx, dy));
       return true;
    }
    tex->op = nir_texop_txd;
@@ -8222,7 +8219,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       struct dep_lod_data d = {
          dep_mip,
          so->r32x4 | so->r32x2 | so->f16x2 | (so->srgb16 & ~so->n16_pds),
-         so->no_pds_samples, so->ht_mip_nearest};
+         so->no_pds_samples};
 
       nir_divergence_analysis(nir);
       NIR_PASS(_, nir, nir_shader_tex_pass, lower_dep_lod,
@@ -10806,14 +10803,16 @@ sgx_fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 struct sgx_pipe_shader *
 sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
 {
+   const struct sgx_core *core = sgx_screen(ctx->base.screen)->core;
    struct sgx_pipe_shader **slot;
-   uint32_t m = 0, depth = 0, dep_mip = 0, nearest = 0;
+   uint32_t m = 0, depth = 0, dep_mip = 0;
    unsigned unit;
 
    if (!fs->ht_nir)
       return fs;
    BITSET_FOREACH_SET (unit, fs->ht_nir->info.textures_used, SGX_K_TEXSIZE_UNITS) {
       const struct pipe_sampler_view *v = ctx->views[unit];
+      const struct pipe_sampler_state *s = ctx->samplers[unit];
 
       if (!v || !v->texture)
          continue;
@@ -10821,49 +10820,42 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
          depth |= 1u << unit;
       if (v->target != PIPE_TEXTURE_CUBE)
          continue;
-      if (sgx_tex_npot_cube(v->texture)) {
+      /* A mipmapped cube's LOD comes from the program: the sampler's own is
+       * about 0.06 high. Not with a nearest mip filter and differing min and
+       * mag filters, whose turn an explicit LOD would move or whose level it
+       * would cut (sgx_draw530.c). */
+      if (sgx_tex_npot_cube(v->texture))
          m |= 1u << unit;
-         continue;
-      }
-      /* A dependent cube sample's implicit LOD is coarse. Compute it
-       * from the direction before adding the bias (lower_dep_lod). */
-      const struct pipe_sampler_state *s = ctx->samplers[unit];
-      if ((fs->dep_lod_units >> unit & 1) && s &&
-          s->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
-          v->u.tex.last_level > v->u.tex.first_level) {
+      else if (core->ht_lod_bias && (fs->dep_lod_units >> unit & 1) && s &&
+               s->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+               (s->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR ||
+                s->min_img_filter == s->mag_img_filter) &&
+               v->u.tex.last_level > v->u.tex.first_level)
          dep_mip |= 1u << unit;
-         if (s->min_mip_filter == PIPE_TEX_MIPFILTER_NEAREST)
-            nearest |= 1u << unit;
-      }
    }
    if (!m && !depth && !dep_mip)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
-      if (fs->variants_srgb[i] && !fs->variants_srgb[i]->failed &&
-          fs->variants_srgb[i]->npot_cube == m &&
-          fs->variants_srgb[i]->depth == depth &&
-          fs->variants_srgb[i]->dep_mip == dep_mip &&
-          fs->variants_srgb[i]->ht_mip_nearest == nearest)
-         return fs->variants_srgb[i];
+      struct sgx_pipe_shader *v = fs->variants_srgb[i];
+
+      if (v && v->npot_cube == m && v->depth == depth && v->dep_mip == dep_mip)
+         return v->failed ? NULL : v;
    }
    slot = &fs->variants_srgb[fs->next_variant_srgb++ % ARRAY_SIZE(fs->variants_srgb)];
    destroy_variant(ctx, *slot);
-   if (!(*slot = CALLOC_STRUCT(sgx_pipe_shader)))
+   struct sgx_pipe_shader *v = *slot = CALLOC_STRUCT(sgx_pipe_shader);
+   if (!v)
       return NULL;
-   (*slot)->discard_pa = -1;
-   (*slot)->depth_pa = -1;
-   (*slot)->npot_cube = m;
-   (*slot)->depth = depth;
-   (*slot)->dep_mip = dep_mip;
-   (*slot)->ht_mip_nearest = nearest;
-   (*slot)->ht_compiled =
-      compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL, false,
-                     depth, NULL, 0, 0, dep_mip, 0, false, false);
-   if (!(*slot)->ht_compiled) {
-      destroy_variant(ctx, *slot);
-      *slot = NULL;
-   }
-   return *slot;
+   v->discard_pa = -1;
+   v->depth_pa = -1;
+   v->npot_cube = m;
+   v->depth = depth;
+   v->dep_mip = dep_mip;
+   v->ht_compiled = compile_shader(ctx, v, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL, false, depth,
+                                   NULL, 0, 0, dep_mip, 0, false, false);
+   /* kept when it failed: the next draw doesn't compile it again */
+   v->failed = !v->ht_compiled;
+   return v->failed ? NULL : v;
 }
 
 /* the compiled fragment shader's program with its color blended (b), or

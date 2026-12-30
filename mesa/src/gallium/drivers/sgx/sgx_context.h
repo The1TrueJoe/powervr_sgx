@@ -577,6 +577,8 @@ struct sgx_pipe_shader {
    uint8_t dep_plane[SGX_MAX_DEP_STATES];
    /* a texelFetch (sgx_sample_info.fetch): sampled NEAREST, clamped */
    bool dep_fetch[SGX_MAX_DEP_STATES];
+   /* a host-tiled core's: sampled at an explicit LOD (sgx_core.ht_lod_bias) */
+   bool dep_explicit_lod[SGX_MAX_DEP_STATES];
    /* blended (key), or not, and for a 4x target (ms4: a discard's plane
     * after the sample positions, sgxws_fs_feedback) */
    struct {
@@ -808,7 +810,6 @@ struct sgx_pipe_shader {
     * mipmapped view and sampler: this variant's samples there take their
     * LOD from the coordinate's derivatives (lower_dep_lod) */
    uint32_t dep_lod_units, dep_mip;
-   uint32_t ht_mip_nearest; /* nearest subset on the host tiler */
    /* the units whose sampler has a LOD bias, MIN_LOD or MAX_LOD: this
     * variant's samples there take an explicit LOD (lower_lod_ctl) */
    uint32_t lod_ctl;
@@ -1403,7 +1404,7 @@ void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      unsigned num_draws);
 void sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so);
 void sgx_draw530_fini(struct sgx_context *ctx);
-/* the SGX530's vertex texture fetch, on the CPU: with LLVM's draw module */
+/* a host-tiled core's vertex texture fetch, on the CPU in the draw module */
 bool sgx_draw530_vtf(void);
 void sgx_program_init(struct sgx_context *ctx);
 void sgx_dep_knobs_read(struct sgx_draw_knobs *k);

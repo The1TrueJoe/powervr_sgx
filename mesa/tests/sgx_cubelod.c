@@ -13,8 +13,8 @@
  *  1. textureCube(s, d * one): the coordinate computed in the program
  *  2. textureCube(s, vec3(-1, ..., ...)): a face's direction built from a
  *     vec2 in the program, mediump (dEQP's texture.specification cube shader)
- *  3. a bias varying from -0.225 to 0.225.  log2(64 * 0.9 / width)
- *     is 1.848 or 0.848, so both ends still round to the same level.
+ *  3. textureCube(s, d, bias), the bias bringing the LOD to a fraction: the
+ *     nearest level
  * Every pixel is compared; GLES2, SGX_DEBUG unset.
  *
  *   sgx_cubelod
@@ -144,9 +144,6 @@ main(void)
        "void main(){ vec2 v = d.xy * 0.5 + 0.5;"
        " gl_FragColor = textureCube(s, vec3(-1.0, -(v.y * 2.0 - 1.0),"
        " v.x * 2.0 - 1.0)); }\n"},
-      {"3 varying bias",
-       "precision mediump float; uniform samplerCube s; varying vec3 d;\n"
-       "void main(){ gl_FragColor = textureCube(s, d, d.x * 0.25); }\n"},
    };
    static const int vws[] = {16, 32};
    static unsigned char a[W * W * 4], b[W * W * 4];
@@ -176,6 +173,26 @@ main(void)
                 cs[k].name, vw, vw, bad, vw * vw, ondiag, bad ? "FAIL" : "OK");
          fails += bad != 0;
       }
+   }
+   GLuint p = prog("precision mediump float; uniform samplerCube s; uniform float bias;"
+                   " varying vec3 d;\n"
+                   "void main(){ gl_FragColor = textureCube(s, d, bias); }\n");
+   static const float lods[] = {0.4, 0.6, 0.8, 1.4, 1.6, 1.9, 2.4, 2.6};
+
+   for (unsigned k = 0; k < sizeof(lods) / sizeof(lods[0]); k++) {
+      const int level = lods[k] + 0.5f;
+      int bad = 0;
+
+      glUseProgram(p);
+      /* (without a bias the LOD at 16x16 is log2(64 * 0.9 / 16)) */
+      glUniform1f(glGetUniformLocation(p, "bias"), lods[k] - 1.848f);
+      draw(p, 16, b);
+      for (int y = 0; y < 16; y++)
+         for (int xx = 0; xx < 16; xx++)
+            bad += memcmp(b + 4 * (y * W + xx), col[level], 3) != 0;
+      printf("3 bias to LOD %.1f: %4d of 256 pixels not level %d: %s\n", lods[k], bad, level,
+             bad ? "FAIL" : "OK");
+      fails += bad != 0;
    }
    GLenum e = glGetError();
    printf("GL error 0x%x\n", e);

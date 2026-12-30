@@ -140,6 +140,9 @@ struct sgx_core {
    bool ht_one_tile_ends;   /* the last-tile bit (in1 b2) isn't set on a
                                frame's only tile, so a one-tile frame's tile
                                word ends the render itself [HW] */
+   uint8_t ht_lod_bias;     /* T0's LOD bias field (b21-26) for no bias on an
+                               explicit-LOD smp, which cuts the LOD to a level
+                               [HW]; 0: as an implicit LOD's, 32 */
    bool ht_exact_temps;     /* grant the compiled count, without padding */
    bool ht_doutu1_temps;    /* a pixel task's temporaries are granted by
                                its DOUTU words, the count's b0-4 in word 1

@@ -34,6 +34,7 @@
 #include "util/u_prim.h"
 
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_csb.h"
 #include "sgx_program.h"
 #include "sgx_resource.h"
@@ -836,9 +837,7 @@ ht_vs_samples(struct tgsi_sampler *sampler, unsigned unit, unsigned state,
    if (!res->data && (first || last || view->target == PIPE_TEXTURE_CUBE))
       return;
    bool mip = smp->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
-   float split = smp->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
-                 smp->min_img_filter == PIPE_TEX_FILTER_NEAREST &&
-                 smp->min_mip_filter != PIPE_TEX_MIPFILTER_NONE ? 0.5f : 0;
+   float split = sgx_es2_mag_unit(smp) ? 0.5f : 0;
    for (unsigned i = 0; i < 4; i++) {
       float u = s[i], v = t[i];
       unsigned face = 0;
@@ -1061,7 +1060,7 @@ sgx_draw530_fini(struct sgx_context *ctx)
 }
 
 /* The draw module runs host-tiled vertex programs on the CPU. Gallivm
- * has its own sampler. The interpreter calls the TGSI sampler below. */
+ * has its own sampler. The interpreter calls ht_vs_samples. */
 bool
 sgx_draw530_vtf(void)
 {
@@ -1436,12 +1435,19 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          memcpy(st->sa, block + SGXWS_HT_SA_BASE, st->n_sa * 4);
       /* its dependent samples' texture states, the units' now */
       for (unsigned k = 0; k < fs->n_deps; k++) {
+         const struct sgx_core *core = screen->core;
          struct sgxws_ht_tex t;
 
          if (!ht_texture(ctx, fs->dep_sampler[k], &t)) {
             ht_cant_sample(ctx);
             return;
          }
+         /* An explicit LOD is cut to a level: half a level more rounds it to
+          * the nearest. That moves the turn from mag to min as well, so not
+          * when those filters differ. */
+         if (fs->dep_explicit_lod[k] && core->ht_lod_bias)
+            t.lod_bias = core->ht_lod_bias +
+                         (t.mips && !t.mip_linear && t.linear == t.min_linear ? 4 : 0);
          sgxws_ht_tex_words(&t, st->sa + fs->dep_sa[k] - SGXWS_HT_SA_BASE);
       }
       break;

@@ -1029,7 +1029,7 @@ object_sets(uint32_t *o, const uint32_t pds[3], unsigned n, const float *sets,
  * - T0 (tex.xml WORD0): mipmaps or not, the wrap of S and T, the filters;
  *   b21-26 the LOD bias in eighths of a level, 32 for none (the SGX545's
  *   0x3f; 0 read level 0 to LOD 4 and mixed up the min and mag filters,
- *   2026-12-07);
+ *   2026-12-07), an explicit LOD's the core's (sgx_core.ht_lod_bias);
  * - T1: twiddled, the log2 sizes, type 2 for a cube map (its faces one
  *   after the other from T2); or linear (type 3), the size less 1 at 12
  *   bits a field, rows of the width rounded up to the core's step
@@ -1038,9 +1038,9 @@ object_sets(uint32_t *o, const uint32_t pds[3], unsigned n, const float *sets,
 void
 sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3])
 {
-   t[0] = 32u << 21 | 0x001a0000 | (x->mips ? 0 : 0x40000) | (uint32_t)x->wrap_s << 6 |
-          (uint32_t)x->wrap_t << 3 | (x->mip_linear ? 0x200 : 0) | (x->min_linear ? 0x400 : 0) |
-          (x->linear ? 0x1000 : 0);
+   t[0] = (x->lod_bias ? x->lod_bias : 32u) << 21 | 0x001a0000 | (x->mips ? 0 : 0x40000) |
+          (uint32_t)x->wrap_s << 6 | (uint32_t)x->wrap_t << 3 | (x->mip_linear ? 0x200 : 0) |
+          (x->min_linear ? 0x400 : 0) | (x->linear ? 0x1000 : 0);
    t[1] = x->twiddled ? (x->cube ? 2u << 29 : 0) | (uint32_t)(x->t1_format & 0x1f) << 24 |
                            util_logbase2(x->w) << 16 | util_logbase2(x->h)
                       : 3u << 29 | (uint32_t)(x->t1_format & 0x1f) << 24 | (x->w - 1) << 12 |
