@@ -59,6 +59,14 @@ buffer_data(const struct pipe_vertex_buffer *vb)
    return vb->buffer.resource ? sgx_resource(vb->buffer.resource)->data : NULL;
 }
 
+/* the attribute whose values the vertex program's attribute k has: itself, or for a copy that the flat
+ * outputs read (sgx_program.c copy_flat_inputs), the one it is a copy of */
+static unsigned
+attr_source(const struct sgx_pipe_shader *vs, unsigned k)
+{
+   return k < ARRAY_SIZE(vs->flat_copy) && vs->flat_copy[k] ? vs->flat_copy[k] - 1u : k;
+}
+
 /* whether attribute k is one the driver added: gl_VertexID, the vertex's index with the base vertex,
  * or gl_InstanceID, which has the base instance left out; its value in *id */
 static bool
@@ -104,6 +112,15 @@ fetch(const struct sgx_context *ctx, unsigned k, unsigned el, unsigned v, float 
    util_format_unpack_rgba(ve->src_format, out, base, 1);
 }
 
+/* the bound vertex program's attribute k of vertex v */
+static void
+fetch_attr(const struct sgx_context *ctx, unsigned k, unsigned v, float out[VEC4_DWORDS])
+{
+   const unsigned from = attr_source(ctx->vs, k);
+
+   fetch(ctx, from, from, v, out);
+}
+
 /* the default vfetch: attribute k from vertex base on, as a DMA from where its buffer's bytes
  * are (its buffer and the bytes from vertex base to vertex last: *res, *off, *bytes); false
  * for what the CPU gathers (a client array, a format the vertex program doesn't read as is,
@@ -115,14 +132,15 @@ vfetch_attr(const struct sgx_context *ctx, unsigned k, unsigned base, unsigned l
    const struct pipe_vertex_element *ve;
    const struct pipe_vertex_buffer *vb;
    const struct util_format_description *desc;
+   const unsigned from = attr_source(ctx->vs, k);
    uint64_t start, end;
    unsigned id;
 
-   if (id_attr(ctx, k, base, &id))
+   if (id_attr(ctx, from, base, &id))
       return false;
-   if (!ctx->velems || k >= ctx->velems->num_elements)
+   if (!ctx->velems || from >= ctx->velems->num_elements)
       return false;
-   ve = &ctx->velems->elements[k];
+   ve = &ctx->velems->elements[from];
    if (ve->vertex_buffer_index >= ctx->num_vertex_buffers || ve->instance_divisor)
       return false;
    vb = &ctx->vertex_buffers[ve->vertex_buffer_index];
@@ -212,22 +230,46 @@ index_bounds(struct sgx_context *ctx, const struct pipe_draw_info *info,
    *hi_out = hi;
 }
 
-/* A linear 2D level-0 surface the SGX544 can sample where it lies, and its row pitch in
- * texels: a render target in the texture heap (sgx_resource_target writes rows, pitch
- * align(w, 8)), or a shared/imported buffer outside it (rows stride / 4 texels apart,
- * sgx_resource_from_handle).  0 for anything else. */
+/* A linear 2D surface the SGX544 can sample where it lies, and its row pitch in texels: a render
+ * target in the texture heap (sgx_resource_target writes rows, pitch align(w, 8)), or a
+ * shared/imported buffer outside it (rows stride / 4 texels apart, sgx_resource_from_handle).
+ * level: the one level the view reads (SGX544_VIEW_LEVELS for more than one); a mipmapped
+ * target's level is rows too, at sgx_tex_offset (sgx544_level_rows), with SGX_RT_LEVEL_INPLACE.
+ * 0 for anything else. */
 static unsigned
-linear_rt_pitch(const struct pipe_resource *p, const struct sgx_resource *res)
+linear_rt_pitch(const struct sgx_draw_knobs *k, const struct pipe_resource *p,
+                const struct sgx_resource *res, unsigned level)
 {
    if (!sgx544_tex_is_2d(p->target) || p->array_size != 1 || p->nr_samples > 1 ||
-       p->last_level != 0 || res->plane_format || (!res->texture && !res->bo.va) || !p->width0 || !p->height0)
+       level > p->last_level || (p->last_level && (!k->rt_level_inplace || !sgx544_level_rows(p))) ||
+       res->plane_format || (!res->texture && !res->bo.va) || !p->width0 || !p->height0)
       return 0;
-   if (res->texture)
-      return (p->bind & PIPE_BIND_RENDER_TARGET) &&
-                     !sgx_tex_twiddled(p, p->width0, p->height0)
-                ? sgx_tex_row_pitch(p, p->width0, p->height0)
+   if (res->texture) {
+      const unsigned w = u_minify(p->width0, level), h = u_minify(p->height0, level);
+
+      return (p->bind & PIPE_BIND_RENDER_TARGET) && !sgx_tex_twiddled(p, w, h)
+                ? sgx_tex_target_pitch(p, w, h)
                 : 0;
-   return res->pitch;
+   }
+   return level ? 0 : res->pitch;
+}
+
+/* the one level a view reads, or SGX544_VIEW_LEVELS */
+static unsigned
+view_level(const struct pipe_sampler_view *view)
+{
+   return view->u.tex.first_level == view->u.tex.last_level ? view->u.tex.first_level
+                                                            : SGX544_VIEW_LEVELS;
+}
+
+bool
+sgx544_level_rows(const struct pipe_resource *p)
+{
+   /* (a flat chain's or a word chain's levels are rows of another pitch or format: not these) */
+   return sgx544_tex_is_2d(p->target) && p->array_size == 1 && p->nr_samples <= 1 &&
+          (p->bind & PIPE_BIND_RENDER_TARGET) && sgx_tex544_shadowed(p) &&
+          !sgx_tex_flat_chain(p) && !sgx_tex_word_chain(p) && !sgx_tex_word32(p->format) &&
+          sgx_tex_bpp(p->format) == SGX544_LEVEL_ROWS_BYTES;
 }
 
 /* SGX_RT_NO_INPLACE, SGX_RT_INPLACE_ANY (linear_inplace_refusal) and SGX_RT_SAMPLE_LAYOUT
@@ -238,6 +280,9 @@ sgx544_rt_knobs_read(struct sgx_draw_knobs *k)
    k->rt_no_inplace = debug_get_bool_option("SGX_RT_NO_INPLACE", false);
    k->rt_inplace_any = debug_get_bool_option("SGX_RT_INPLACE_ANY", false);
    k->rt_sample_layout = debug_get_num_option("SGX_RT_SAMPLE_LAYOUT", SGX544_LAYOUT_OVERRIDE_OFF);
+   k->rt_level_inplace = debug_get_bool_option("SGX_RT_LEVEL_INPLACE", true);
+   k->rt_gpu_shadow = debug_get_bool_option("SGX_RT_GPU_SHADOW", true);
+   k->rt_copy_gpu = debug_get_bool_option("SGX_RT_COPY_GPU", true);
    k->no_level_reads = !debug_get_bool_option("SGX_LEVEL_READS", false);
    k->npot_wrap = debug_get_num_option("SGX_NPOT_WRAP", SGX_NPOT_WRAP_FORM_DEFAULT);
    k->npot_lod = debug_get_num_option("SGX_NPOT_LOD", SGX_NPOT_LOD_WRAP);
@@ -260,6 +305,11 @@ linear_inplace_refusal(const struct sgx_draw_knobs *k, const struct pipe_sampler
 
    if (k->rt_no_inplace)
       return "SGX_RT_NO_INPLACE";
+   /* (one the GPU did render into is filtered as its bytes and decoded after, which ES 3.0 3.8.16
+    * allows: a decoded copy would be made on the CPU after every render of it) */
+   if (sgx544_tex_copy_half(p, view->format) && !sgx_resource(view->texture)->targeted &&
+       (ss->min_img_filter == PIPE_TEX_FILTER_LINEAR || ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR))
+      return "an sRGB texture never rendered into: its decoded copy filters linear values";
    if (!k->rt_inplace_any &&
        ((ss->min_img_filter != PIPE_TEX_FILTER_NEAREST &&
          ss->min_img_filter != PIPE_TEX_FILTER_LINEAR) ||
@@ -268,15 +318,35 @@ linear_inplace_refusal(const struct sgx_draw_knobs *k, const struct pipe_sampler
         (ss->wrap_s != PIPE_TEX_WRAP_CLAMP_TO_EDGE && ss->wrap_s != PIPE_TEX_WRAP_CLAMP) ||
         (ss->wrap_t != PIPE_TEX_WRAP_CLAMP_TO_EDGE && ss->wrap_t != PIPE_TEX_WRAP_CLAMP)))
       return "filter or wrap the linear layout can't serve";
-   if (!sgx544_tex_is_2d(view->target) || view->u.tex.first_level || view->u.tex.last_level)
-      return "a view level above 0";
-   if (f->etc1 || f->unit_bytes != 4 || sgx_tex_bpp(p->format) != 4)
+   if (!sgx544_tex_is_2d(view->target) || view_level(view) == SGX544_VIEW_LEVELS)
+      return "a view of more than one level";
+   const unsigned w = u_minify(p->width0, view->u.tex.first_level),
+                  h = u_minify(p->height0, view->u.tex.first_level);
+
+   /* (rows of a 32-bit plane a channel are the texture's own words for a single 32-bit channel) */
+   if (f->etc1 || f->unit_bytes != 4 || sgx_tex_bpp(p->format) != 4 ||
+       (sgx544_rt_words(p->format) &&
+        (sgx544_rt_words(p->format) != 1 || util_format_get_blocksize(p->format) != 4)))
       return "a format the linear layout can't sample";
-   if (p->width0 > SGX544_T1_SIZE_MAX || p->height0 > SGX544_T1_SIZE_MAX)
+   if (w > SGX544_T1_SIZE_MAX || h > SGX544_T1_SIZE_MAX)
       return "a size past the texture word";
-   if (!sgx544_tex_linear_layout(p->width0, pitch, &layout))
+   if (!sgx544_tex_linear_layout(w, pitch, &layout))
       return "a pitch the strided layout can't encode";
    return NULL;
+}
+
+bool
+sgx544_view_half(const struct sgx_context *ctx, const struct pipe_sampler_view *view,
+                 const struct pipe_sampler_state *ss)
+{
+   const struct pipe_resource *p = view->texture;
+   struct sgx544_tex_fmt f;
+
+   if (!ss || !sgx544_tex_copy_half(p, view->format) || !sgx544_tex_res_format(p, &f))
+      return false;
+   const unsigned pitch = linear_rt_pitch(&ctx->knobs, p, sgx_resource(view->texture), view_level(view));
+
+   return !pitch || linear_inplace_refusal(&ctx->knobs, view, ss, &f, pitch);
 }
 
 /* the sampling paths a linear/shared resource takes, for the once-a-path log */
@@ -375,6 +445,15 @@ sgx544_stage_unit_words(struct sgx_context *ctx, mesa_shader_stage stage, unsign
    unsigned was_rendered = 0; /* the levels the GPU rendered, before the CPU copy caught up */
    unsigned pitch = 0;
    const char *refusal = NULL;
+   const struct sgx_pipe_shader *so = vs ? ctx->vs : ctx->fs;
+   struct pipe_sampler_state all_levels;
+
+   if (ss && so && so->nir && BITSET_TEST(so->nir->info.textures_used_by_txf, unit)) {
+      /* a texelFetch reads any level of the view, whatever the MAX_LOD (spec_lod_ctl clamps the others) */
+      all_levels = *ss;
+      all_levels.max_lod = PIPE_MAX_TEXTURE_LEVELS;
+      ss = &all_levels;
+   }
    uint8_t *read = unit < PIPE_MAX_SHADER_SAMPLER_VIEWS
                       ? &(vs ? ctx->vs_read544 : ctx->read544)[unit] : NULL;
 
@@ -383,7 +462,7 @@ sgx544_stage_unit_words(struct sgx_context *ctx, mesa_shader_stage stage, unsign
    } else {
       p = view->texture;
       res = sgx_resource(p);
-      pitch = linear_rt_pitch(p, res);
+      pitch = linear_rt_pitch(&ctx->knobs, p, res, view_level(view));
    }
    struct sgx_zls_image img;
 
@@ -422,9 +501,7 @@ sgx544_stage_unit_words(struct sgx_context *ctx, mesa_shader_stage stage, unsign
 
    if (!why && view->target == PIPE_TEXTURE_3D && sgx_tex544_slices(p, &slices)) {
       /* a 3D texture's slices, tiles of a 2D one (sgx_lower_slices) */
-      if (vs)
-         why = "a vertex program does not read a 3D texture";
-      else if (!res->texture || !sgx544_tex_res_format(p, &f))
+      if (!res->texture || !sgx544_tex_res_format(p, &f))
          why = "it has no device copy";
       else if (!sgx544_tex_slice_state(ss, view->u.tex.first_level, view->u.tex.last_level,
                                        &slices) ||
@@ -435,9 +512,9 @@ sgx544_stage_unit_words(struct sgx_context *ctx, mesa_shader_stage stage, unsign
       return !why;
    }
    if (!why && ((!sgx544_tex_is_2d(view->target) && view->target != PIPE_TEXTURE_CUBE &&
-                 view->target != PIPE_TEXTURE_2D_ARRAY) ||
+                 !sgx544_tex_is_array(view->target)) ||
                 sgx544_tex_is_2d(view->target) != sgx544_tex_is_2d(p->target) ||
-                (view->target == PIPE_TEXTURE_2D_ARRAY) != (p->target == PIPE_TEXTURE_2D_ARRAY) ||
+                sgx544_tex_is_array(view->target) != sgx544_tex_is_array(p->target) ||
                 (!sgx_tex544_layout(p) && !sgx_tex544_shadowed(p) && !pitch))) {
       if (!ctx->warned_prim)
          fprintf(stderr, "sgx: SGX544: texture unit %u: view target %s, texture target %s, format %s, bind %#x\n",
@@ -447,14 +524,13 @@ sgx544_stage_unit_words(struct sgx_context *ctx, mesa_shader_stage stage, unsign
       why = "it is not a 2D texture, 2D array or cube map of a format the SGX544 samples";
    } else if (!why && !sgx544_tex_res_format(p, &f)) {
       why = "its format has no texture word";
-   } else if (!why && view->target == PIPE_TEXTURE_CUBE && view->u.tex.first_level) {
-      /* the faces' stride is the chain's from level 0 (T2 is face 0's base) */
-      why = "a cube view that starts above level 0 has no texture word";
    } else if (!why && pitch &&
               (refusal = linear_inplace_refusal(&ctx->knobs, view, ss, &f, pitch)) == NULL &&
               (sgx_tex544_rows_need(sgx_screen(ctx->base.screen), res) ||
                !(refusal = "no memory for its rows"))) {
-      unsigned w = p->width0, layout;
+      /* (a one-level view of a mipmap: that level's rows, sgx_tex_offset's) */
+      const unsigned level = view->u.tex.first_level;
+      unsigned w = u_minify(p->width0, level), h = u_minify(p->height0, level), layout;
       int override = ctx->knobs.rt_sample_layout;
 
       static bool said;
@@ -470,7 +546,7 @@ sgx544_stage_unit_words(struct sgx_context *ctx, mesa_shader_stage stage, unsign
          layout = (unsigned)override;
       /* a render of it still being recorded is kicked first: the draw reads what it wrote */
       sgx_flush_resource_writes(ctx, res);
-      if (!sgx544_tex_words(view, ss, res->bo.va, tex)) {
+      if (!sgx544_tex_words(view, ss, res->bo.va + (uint32_t)sgx_tex_offset(p, level, 0), tex)) {
          why = "its size or wrap mode has no texture word";
       } else {
          sgx544_tex_set_layout(tex, layout, pitch);
@@ -485,11 +561,13 @@ sgx544_stage_unit_words(struct sgx_context *ctx, mesa_shader_stage stage, unsign
       }
    } else if (!why) {
       uint64_t t_copy = ctx->stats.on ? os_time_get_nano() : 0;
+      const bool half = sgx544_view_half(ctx, view, ss);
 
       /* a texture the GPU rendered into and the sampler does not read in place: the CPU copy catches
        * up first (as for a map), and what is sampled is made from it */
       was_rendered = res->texture ? res->rendered : 0;
-      if (was_rendered) {
+      /* (or the GPU made the sampled copy from the rows before the draw: sgx_tex544_gpu_shadow) */
+      if (was_rendered && !sgx_tex544_gpu_shadow_current(res, half)) {
          sgx_flush_resource_writes(ctx, res);
          if (sgxws_bo_wait(&res->bo, 2000))
             fprintf(stderr, "sgx: a render into a sampled texture did not finish\n");
@@ -498,16 +576,19 @@ sgx544_stage_unit_words(struct sgx_context *ctx, mesa_shader_stage stage, unsign
          res->rendered = 0;
          res->write_gen544++;
       }
-      if (view->target == PIPE_TEXTURE_CUBE && p->last_level &&
-          ss->min_mip_filter == PIPE_TEX_MIPFILTER_NONE) {
-         /* the sampler spaces the faces by level 0 alone */
-         va = sgx_tex544_cube0(ctx, res, &why);
+      const bool cube_mips = view->target == PIPE_TEXTURE_CUBE && sgx544_tex_reads_mips(view, ss);
+      unsigned first = view->u.tex.first_level;
+
+      if (view->target == PIPE_TEXTURE_CUBE && p->last_level && (first || !cube_mips)) {
+         /* the sampler spaces the faces by the first level alone, or by the chain from it */
+         va = sgx_tex544_cube0(ctx, res, first, cube_mips ? view->u.tex.last_level : first, half, &why);
+         first = 0; /* (the copy starts with it) */
          *read = SGX544_READ_CUBE0;
       } else if (res->texture && sgx_tex544_layout(p)) {
          va = res->bo.va;
          *read = SGX544_READ_BO;
       } else if (res->texture) {
-         va = sgx_tex544_shadow(ctx, res, &why);
+         va = sgx_tex544_shadow(ctx, res, half, &why);
          *read = SGX544_READ_COPY;
          if (pitch)
             log_sample544(res, ss, false, 0, pitch, refusal);
@@ -528,10 +609,10 @@ sgx544_stage_unit_words(struct sgx_context *ctx, mesa_shader_stage stage, unsign
                  util_format_short_name(p->format), p->width0, p->height0);
          if (!va)
             why = "it has no device copy";
-         else if (!sgx544_tex_words(view, ss,
-                                    va + sgx544_tex_level_offset(&f, p->width0, p->height0,
-                                                                 view->u.tex.first_level) +
-                                       (view->target == PIPE_TEXTURE_2D_ARRAY
+         else if (!sgx544_tex_copy_format(p, half, &f) ||
+                  !sgx544_tex_copy_words(view, ss, half,
+                                    va + sgx544_tex_level_offset(&f, p->width0, p->height0, first) +
+                                       (sgx544_tex_is_array(view->target)
                                            ? view->u.tex.first_layer * sgx_tex544_layer_stride(p)
                                            : 0),
                                     tex))
@@ -951,12 +1032,16 @@ draw_submit(struct sgx_context *ctx, const uint32_t *verts, unsigned n_verts,
       }
       struct sgx2_blend blend;
 
-      if ((sgx544_blend_options(ctx, &blend) && blend.enable) || fs->keeps_tile544)
+      if ((sgx544_blend_options(ctx, &blend) && blend.enable) || fs->keeps_tile544 ||
+          fs->fetches_tile544)
          st.pass_type = SGXWS_PASS_TYPE_VAL_TRANSLUCENT;
       /* a discarding program draws punch-through, as the stock driver's does (the compiler
        * refuses a discard with blending, whose pass type is not known here) */
       if (fs->discards544)
          st.pass_type = SGXWS_PASS_TYPE_VAL_PUNCH_THROUGH;
+      /* a program that writes depth (and may discard): depthf's pass type */
+      if (fs->writes_depth544)
+         st.pass_type = SGXWS_PASS_TYPE_VAL_DEPTH_FEEDBACK;
       /* a line or point whose discards keep the tile's color writes no depth: the gaps would too
        * (a triangle's program keeps it only where none is written: sgx_usse2_specialize_for) */
       if (fs->keeps_tile544)
@@ -970,6 +1055,8 @@ draw_submit(struct sgx_context *ctx, const uint32_t *verts, unsigned n_verts,
       } else {
          sgx_umem_drawn(ctx, vs);
          sgx_umem_drawn(ctx, fs);
+         if (vs->spill_slot)
+            sgx544_vary_mem_drawn(ctx);
          /* the kick that reads the buffers' copies: stamped after the draw, which may have
           * submitted the frame and started the next (zc_draw_resident) */
          if (vf) {
@@ -979,6 +1066,8 @@ draw_submit(struct sgx_context *ctx, const uint32_t *verts, unsigned n_verts,
                vf->ib->vbo_seq = sgxws_next_seq(ctx->hw);
             ctx->stats.zc_draws++;
          }
+         for (unsigned k = 0; k < ctx->n_draw_tbos; k++)
+            ctx->draw_tbos[k]->vbo_seq = sgxws_next_seq(ctx->hw);
          u_foreach_bit (u, units)
             mark_sampled(ctx, MESA_SHADER_FRAGMENT, u);
          u_foreach_bit (u, vs_units)
@@ -1081,7 +1170,7 @@ draw_split(struct sgx_context *ctx, const struct pipe_draw_info *info,
             goto out;
          for (unsigned v = 0; v < n_verts; v++)
             for (unsigned k = 0; k < attrs; k++)
-               fetch(ctx, k, k, dr->start + piece->list_first + v,
+               fetch_attr(ctx, k, dr->start + piece->list_first + v,
                      verts + (v * attrs + k) * VEC4_DWORDS);
          draw_submit(ctx, (const uint32_t *)verts, n_verts, NULL, 0, NULL,
                      tex, tex_fprint, sa_fprint);
@@ -1102,11 +1191,11 @@ draw_split(struct sgx_context *ctx, const struct pipe_draw_info *info,
       if (fv.compact) {
          for (unsigned v = 0; v < n_verts; v++)
             for (unsigned k = 0; k < attrs; k++)
-               fetch(ctx, k, k, unique[v], verts + (v * attrs + k) * VEC4_DWORDS);
+               fetch_attr(ctx, k, unique[v], verts + (v * attrs + k) * VEC4_DWORDS);
       } else {
          for (unsigned v = 0; v < n_verts; v++)
             for (unsigned k = 0; k < attrs; k++)
-               fetch(ctx, k, k, fv.first + v, verts + (v * attrs + k) * VEC4_DWORDS);
+               fetch_attr(ctx, k, fv.first + v, verts + (v * attrs + k) * VEC4_DWORDS);
       }
       draw_submit(ctx, (const uint32_t *)verts, n_verts, indices, piece->list_count,
                   NULL, tex, tex_fprint, sa_fprint);
@@ -1189,7 +1278,7 @@ draw_one(struct sgx_context *ctx, const struct pipe_draw_info *info,
          goto out;
       for (unsigned v = 0; v < n_verts; v++)
          for (unsigned k = 0; k < attrs; k++)
-            fetch(ctx, k, k, first + v, verts + (v * attrs + k) * VEC4_DWORDS);
+            fetch_attr(ctx, k, first + v, verts + (v * attrs + k) * VEC4_DWORDS);
    }
    if (info->index_size && !vf.ib) {
       indices = malloc(dr->count * sizeof(*indices));
@@ -1273,7 +1362,9 @@ out:
  * interpolated. Lines and triangles; false when the draw is not one for this path.
  *
  * A stippled line's vertices are made here too: each has an input of its own that says which end of
- * the line it is (sgx_pipe_shader.line_start_slot544).
+ * the line it is (sgx_pipe_shader.line_start_slot544). So are those of a program with varyings in
+ * memory (sgx_pipe_shader.spill_slot), points too: each has a record, whose address and corner of the
+ * primitive (0 the provoking vertex) is an input (sgx_vary_mem544.h).
  */
 static bool
 draw_flat(struct sgx_context *ctx, const struct pipe_draw_info *info,
@@ -1283,14 +1374,17 @@ draw_flat(struct sgx_context *ctx, const struct pipe_draw_info *info,
 {
    const struct sgx_pipe_shader *vs = ctx->vs;
    const uint32_t flat = ctx->fs->flat544 ? vs->flat_inputs : 0;
-   const unsigned per = ctx->prim544 == SGXWS_LINES ? SGX544_FLAT_LINE_VERTS
-                                                    : SGX544_FLAT_TRIANGLE_VERTS;
+   const unsigned per = ctx->prim544 == SGXWS_POINTS  ? 1
+                        : ctx->prim544 == SGXWS_LINES ? SGX544_FLAT_LINE_VERTS
+                                                      : SGX544_FLAT_TRIANGLE_VERTS;
+   const uint32_t record = vs->spill_slot ? vs->vary->mem_dwords * sizeof(uint32_t) : 0;
+   const uint32_t prim_bytes = align(per * record, SGX2_VARY_MEM_UNIT_BYTES);
    const bool first = ctx->rasterizer && ctx->rasterizer->base.flatshade_first;
    unsigned attrs = vs->prog.attr_dwords / VEC4_DWORDS, count = dr->count, n_list, chunk;
    const void *idx = NULL;
    float *verts = NULL;
 
-   if ((!flat && !vs->line_start_slot544) || ctx->prim544 == SGXWS_POINTS)
+   if (!record && ((!flat && !vs->line_start_slot544) || ctx->prim544 == SGXWS_POINTS))
       return false;
    if (!u_trim_pipe_prim(info->mode, &count))
       return true; /* no primitive */
@@ -1304,11 +1398,22 @@ draw_flat(struct sgx_context *ctx, const struct pipe_draw_info *info,
    }
    /* whole primitives a piece, within the hardware's vertex limit */
    chunk = SGXWS_MAX_INDICES / per * per;
+   if (record)
+      chunk = MIN2(chunk, SGX544_VARY_SEGMENT_BYTES / prim_bytes * per);
    verts = malloc((size_t)MIN2(n_list, chunk) * attrs * VEC4_DWORDS * sizeof(float));
    if (!verts)
       return true;
-   for (unsigned base = 0; base < n_list; base += chunk) {
-      const unsigned n = MIN2(chunk, n_list - base);
+   for (unsigned base = 0, n; base < n_list; base += n) {
+      uint32_t records = 0;
+
+      n = MIN2(chunk, n_list - base);
+      if (record) {
+         n = per * sgx544_vary_mem_room(ctx, n / per, prim_bytes, &records);
+         if (!n) {
+            SGX_DBG(DRAW, "SGX544: no memory for a draw's varyings\n");
+            break;
+         }
+      }
 
       for (unsigned i = 0; i < n; i++) {
          const unsigned li = base + i;
@@ -1321,9 +1426,16 @@ draw_flat(struct sgx_context *ctx, const struct pipe_draw_info *info,
                                               : dr->start + pseq;
 
          for (unsigned k = 0; k < attrs; k++)
-            fetch(ctx, k, k, flat >> k & 1 ? pv : v, verts + (i * attrs + k) * VEC4_DWORDS);
+            fetch_attr(ctx, k, flat >> k & 1 ? pv : v, verts + (i * attrs + k) * VEC4_DWORDS);
          if (vs->line_start_slot544)
             verts[(i * attrs + vs->line_start_slot544 - 1) * VEC4_DWORDS] = li % per == 0;
+         if (record) {
+            /* (the provoking vertex is the primitive's first or its last) */
+            const unsigned corner = first ? i % per : (i + 1) % per;
+
+            verts[(i * attrs + vs->spill_slot - 1) * VEC4_DWORDS] =
+               uif(records + i / per * prim_bytes + corner * record + corner);
+         }
       }
       draw_submit(ctx, (const uint32_t *)verts, n, NULL, 0, NULL, tex, tex_fprint, sa_fprint);
    }
@@ -1629,6 +1741,10 @@ draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
       ctx->warned_prim = true;
       return;
    }
+   /* the buffer textures' device copies the programs' words name (sgx_program_usse2.c
+    * tbo_slot_words), marked read by the kicks of this pass's draws (draw_submit) */
+   ctx->n_draw_tbos = 0;
+   ctx->tbo_failed = false;
    /* the list the draw becomes: triangles, lines (strips and loops expanded, draw_prim) or
     * points */
    enum mesa_prim reduced = u_reduced_prim(info->mode);
@@ -1699,6 +1815,11 @@ draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
    if (!made) {
       SGX_DBG(DRAW, "SGX544: a program could not be made for this draw's values: not "
                     "drawn\n");
+      ctx->fs = bound_fs;
+      return;
+   }
+   if (ctx->tbo_failed) {
+      SGX_DBG(DRAW, "SGX544: no device copy of a buffer texture: not drawn\n");
       ctx->fs = bound_fs;
       return;
    }
@@ -1781,6 +1902,8 @@ fs_writes_buffer(const struct sgx_pipe_shader *fs, unsigned t)
 static unsigned
 buffer_mask(const struct sgx_context *ctx, unsigned t)
 {
+   if (ctx->quad_rt544)
+      return ctx->quad_rt544 == t + 1 ? ctx->quad_mask544 : 0;
    return ctx->blend ? ctx->blend->base.rt[sgx_blend_rt(ctx->blend, t)].colormask : PIPE_MASK_RGBA;
 }
 
@@ -1810,15 +1933,20 @@ sgx_draw544_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       const unsigned planes = cb && cb->texture ? sgx544_rt_words(cb->format) : 0;
 
       /* (a draw that reaches no buffer still runs once, for depth, stencil and its capture) */
-      if (targets > 1 && (!cb || !cb->texture || !fs_writes_buffer(st_fs, t)) &&
+      if (targets > 1 && (!cb || !cb->texture || !fs_writes_buffer(st_fs, t) ||
+                          (ctx->quad_rt544 && ctx->quad_rt544 != t + 1)) &&
           (drawn || t + 1 < targets))
          continue;
       struct sgx_pipe_shader *fs = st_fs ? sgx_usse2_mrt_variant(ctx, st_fs, t) : NULL;
 
       if (st_fs && !fs)
          continue;
+      /* (a packed texel's word has two of the channels: sgx544_rt_packing) */
+      const unsigned per_word = planes > 1 && sgx544_rt_packing(cb->format) ? 2 : 1;
+
       for (unsigned c = 0; c < MAX2(planes, 1); c++) {
-         if (planes > 1 && !(buffer_mask(ctx, t) >> c & 1) && (drawn || c + 1 < planes))
+         if (planes > 1 && !(buffer_mask(ctx, t) >> (c * per_word) & BITFIELD_MASK(per_word)) &&
+             (drawn || c + 1 < planes))
             continue;
          ctx->rt_index = t;
          ctx->rt_plane = planes > 1 ? c : 0;
@@ -1874,6 +2002,21 @@ sgx544_clear_quad(struct sgx_context *ctx, unsigned buffers, const union pipe_co
                                       ctx->cond_cond, ctx->cond_mode);
    SGX_DBG(DRAW, "SGX544: clear %#x (depth %.3f, stencil %u) as a quad\n", buffers, depth,
            stencil & SGX544_STENCIL_MAX);
+   /* (the blitter's program writes every color buffer) */
+   if ((buffers & PIPE_CLEAR_COLOR0) && !ctx->quad_rt544) {
+      ctx->quad_rt544 = ctx->rt_index + 1;
+      ctx->quad_mask544 = PIPE_MASK_RGBA;
+   }
    util_blitter_clear(ctx->blitter, ctx->framebuffer.width, ctx->framebuffer.height, 1, buffers,
                       color, depth, stencil & SGX544_STENCIL_MAX, false);
+   ctx->quad_rt544 = 0;
+}
+
+void
+sgx544_clear_quad_masked(struct sgx_context *ctx, const union pipe_color_union *color, unsigned mask)
+{
+   ctx->quad_rt544 = ctx->rt_index + 1;
+   ctx->quad_mask544 = mask;
+   sgx544_clear_quad(ctx, PIPE_CLEAR_COLOR0, color, 0.0, 0);
+   ctx->quad_rt544 = 0;
 }

@@ -73,6 +73,25 @@
  * the two the hardware allocates by */
 #define SGX544_DOUTU_TEMPS_EXTRA_ENV "SGX_FS_DOUTU_TEMPS_EXTRA"
 #define SGX544_WINDOW_EXTRA_ENV      "SGX_FS_WINDOW_EXTRA"
+/* SGX_FS_TEMPS_EXTRA (read by the gallium driver, sgx_program_usse2.c): a probe that pads the
+ * compiler's count; set, the window is not stepped over 32 and 64 either (below) */
+#define SGX544_TEMPS_EXTRA_ENV       "SGX_FS_TEMPS_EXTRA"
+/*
+ * A pixel window that is a multiple of 32 registers runs about 1.65 times as long as its
+ * neighbors (32, 64 and 96: sgx544-timing.md "The window", C 2026-12-26), while 36 runs as
+ * fast as 8 and 68 as fast as 60. So a window of 32 or 64 is declared one four larger: 36 and
+ * 68, the same pctl row's bits (sgx544_pctl_window_rows: 29-36 and 57-68), only the window
+ * field one more. 96 is the field's top and stays. 48, the last full-speed window, is no
+ * multiple of 32, so no window crosses from full speed to the slow step this way. The
+ * compiler counts the same (sgx2_compile.c, s2_window_of).
+ * SGX_FS_WINDOW_BANK_PAD=0 (an A/B knob): the window as the program needs it, as before. The
+ * probes' SGX_FS_WINDOW_EXTRA and SGX_FS_TEMPS_EXTRA turn it off too, so their windows stay
+ * exact.
+ */
+#define SGX544_WINDOW_BANK_PAD_ENV        "SGX_FS_WINDOW_BANK_PAD"
+#define SGX544_WINDOW_BANK_REGS           32u
+#define SGX544_WINDOW_BANK_PAD_REGS       4u  /* one window unit */
+#define SGX544_WINDOW_BANK_PAD_MAX_REGS   64u /* the last multiple of 32 below the field's top */
 /* SGX_FS_PCTL_B25's settings */
 enum s544_pctl_b25_mode {
    S544_PCTL_B25_MODE_TABLE,  /* auto, unset or any other value */
@@ -131,6 +150,35 @@ enum s544_pctl_b25_mode {
  * as the stock driver's; 0, fa440700; nop [end] */
 #define SGX544_SEC_END_ENV   "SGX544_SEC_END"
 
+/*
+ * Probe tools for several color targets (sgx544-a31.md "Several color targets"), on the renders
+ * from the SGX544_PROBE_FROM'th (counting from 0) on; unset, no render is probed:
+ *   SGX544_PROBE_COUNT=<n>      that many renders probed (default 1)
+ *   SGX544_PROBE_PIXEL=<file>   a render that clears runs this pixel task (sgx544_probe_task)
+ *                               on every pixel in place of the clear's
+ *   SGX544_PROBE_EOT=<file>     the end-of-tile task; RT2 in it is the target of the render
+ *                               before this one
+ *   SGX544_PROBE_EOT_TEMPS=<n>  its temporaries (default SGX544_EOT_TEMPS)
+ *   SGX544_PROBE_PCTL_OR, SGX544_PROBE_PCTL_CLEAR=<hex>  bits set and cleared in the
+ *                               background's pixel control word
+ * Each probed render logs its target, RT2 and the tasks' words.
+ */
+#define SGX544_PROBE_FROM_ENV       "SGX544_PROBE_FROM"
+#define SGX544_PROBE_COUNT_ENV      "SGX544_PROBE_COUNT"
+#define SGX544_PROBE_COUNT_DEFAULT  1u
+#define SGX544_PROBE_PIXEL_ENV      "SGX544_PROBE_PIXEL"
+#define SGX544_PROBE_EOT_ENV        "SGX544_PROBE_EOT"
+#define SGX544_PROBE_EOT_TEMPS_ENV  "SGX544_PROBE_EOT_TEMPS"
+#define SGX544_PROBE_PCTL_OR_ENV    "SGX544_PROBE_PCTL_OR"
+#define SGX544_PROBE_PCTL_CLEAR_ENV "SGX544_PROBE_PCTL_CLEAR"
+/* SGX544_PROBE_DISCARD_PASS=<n>: every draw of a discarding program (its kill's two-phase form) in
+ * ISP pass type n, for a hand-written program in its place (SGX_FS_WORDS) that writes depth */
+#define SGX544_PROBE_DISCARD_PASS_ENV "SGX544_PROBE_DISCARD_PASS"
+/* a probe task's cache key: its own first word, then the names it was built with */
+#define CODE_KEY_PROBE_PIXEL        0x9e0b0001u
+#define CODE_KEY_PROBE_EOT          0x9e0b0002u
+#define CODE_KEY_PROBE_WORDS        (5u + SGX544_PROBE_PREV_TARGETS - 1u)
+
 /* The debug and probe knobs a draw or a frame reads (the *_ENV variables above), read once when
  * the context's SGX544 state is made (sgxws_544_init): a getenv walks the whole environment,
  * and a draw read a dozen of them */
@@ -140,6 +188,7 @@ struct s544_knobs {
    unsigned doutu_temps_extra;     /* SGX_FS_DOUTU_TEMPS_EXTRA (0: unset) */
    bool window_extra_set;          /* SGX_FS_WINDOW_EXTRA set, and its value */
    unsigned window_extra;
+   bool window_bank_pad;           /* windows of 32 and 64 declared 36 and 68 (SGX_FS_WINDOW_BANK_PAD) */
    bool vary_dump;                 /* SGX_VARY_DUMP set */
    bool no_load;                   /* SGX_NO_LOAD set */
    unsigned depth_only;            /* SGX_DEPTH_ONLY's value (SGX544_DEPTH_ONLY_*) */
@@ -151,6 +200,13 @@ struct s544_knobs {
    bool objtype_set, vdm_prim_set, outsel_psize_set;
    uint32_t objtype, vdm_prim, outsel_psize;
    const char *draw_block;         /* SGX544_DRAW_BLOCK's text, parsed by each line or point draw */
+   bool probe_set;                 /* SGX544_PROBE_FROM set, and the probe knobs */
+   unsigned probe_from, probe_count;
+   const char *probe_pixel, *probe_eot;
+   unsigned probe_eot_temps;
+   uint32_t probe_pctl_or, probe_pctl_clear;
+   bool probe_discard_pass_set;
+   uint32_t probe_discard_pass;
 };
 
 /* an env knob's hex value, and whether it is set */
@@ -181,6 +237,9 @@ s544_knobs_read(struct s544_knobs *k)
    e = getenv(SGX544_WINDOW_EXTRA_ENV);
    k->window_extra_set = e != NULL;
    k->window_extra = e ? (unsigned)atoi(e) : 0;
+   e = getenv(SGX544_WINDOW_BANK_PAD_ENV);
+   k->window_bank_pad = !(e && !strcmp(e, "0")) && !k->window_extra_set &&
+                        !getenv(SGX544_TEMPS_EXTRA_ENV);
    k->vary_dump = getenv(SGX544_VARY_DUMP_ENV) != NULL;
    k->no_load = getenv(SGX544_NO_LOAD_ENV) != NULL;
    e = getenv(SGX544_DEPTH_ONLY_ENV);
@@ -193,6 +252,38 @@ s544_knobs_read(struct s544_knobs *k)
    k->vdm_prim_set = s544_env_hex_read(SGX544_DRAW_VDM_PRIM_ENV, &k->vdm_prim);
    k->outsel_psize_set = s544_env_hex_read(SGX544_DRAW_OUTSEL_PSIZE_ENV, &k->outsel_psize);
    k->draw_block = getenv(SGX544_DRAW_BLOCK_ENV);
+   e = getenv(SGX544_PROBE_FROM_ENV);
+   k->probe_set = e != NULL;
+   k->probe_from = e ? (unsigned)atoi(e) : 0;
+   e = getenv(SGX544_PROBE_COUNT_ENV);
+   k->probe_count = e ? (unsigned)atoi(e) : SGX544_PROBE_COUNT_DEFAULT;
+   k->probe_pixel = getenv(SGX544_PROBE_PIXEL_ENV);
+   k->probe_eot = getenv(SGX544_PROBE_EOT_ENV);
+   e = getenv(SGX544_PROBE_EOT_TEMPS_ENV);
+   k->probe_eot_temps = e ? (unsigned)atoi(e) : 0;
+   s544_env_hex_read(SGX544_PROBE_PCTL_OR_ENV, &k->probe_pctl_or);
+   s544_env_hex_read(SGX544_PROBE_PCTL_CLEAR_ENV, &k->probe_pctl_clear);
+   k->probe_discard_pass_set = s544_env_hex_read(SGX544_PROBE_DISCARD_PASS_ENV,
+                                                 &k->probe_discard_pass);
+}
+
+/* the temporaries a pixel task's window is sized for: the program's, with SGX_FS_WINDOW_EXTRA
+ * more (never past the window the field reaches), or one four more where the window would be
+ * 32 or 64 (SGX544_WINDOW_BANK_PAD_ENV) */
+static unsigned
+s544_window_temps(const struct s544_knobs *k, unsigned fs_temps, unsigned pa_regs)
+{
+   const unsigned room = SGX544_PCTL_WINDOW_UNITS_MAX * SGX544_PCTL_WINDOW_REGS_PER_UNIT;
+   const unsigned used = fs_temps + MAX2(pa_regs, SGX544_PIXEL_TASK_PA_REGS);
+
+   if (k->window_extra_set)
+      return fs_temps + MIN2(k->window_extra, room > used ? room - used : 0);
+   const unsigned window = ALIGN_POT(used, SGX544_PCTL_WINDOW_REGS_PER_UNIT);
+
+   if (k->window_bank_pad && window % SGX544_WINDOW_BANK_REGS == 0 &&
+       window <= SGX544_WINDOW_BANK_PAD_MAX_REGS)
+      return fs_temps + (window - used) + SGX544_WINDOW_BANK_PAD_REGS;
+   return fs_temps;
 }
 
 /* SGX_FS_PCTL_B25 on the pixel control word of a task of n_iters DOUTIs */
@@ -222,6 +313,11 @@ s544_pctl_b25(const struct s544_knobs *k, uint32_t pctl, unsigned n_iters)
 #define CODE_KEY_EOT_NO_COLOR 0x5703u
 /* the end-of-tile task's: its target's address (no CODE_KEY_*), size and stride, and the samples */
 #define CODE_KEY_EOT_WORDS    5u
+/* the end-of-tile task of several targets (sgxws_target.also_va): this, the size, then each target's
+ * address and stride */
+#define CODE_KEY_EOT_TARGETS       0x5704u
+#define CODE_KEY_EOT_TARGETS_WORDS (3u + 2u * (1u + SGXWS_TARGETS_ALSO_MAX))
+static_assert(CODE_KEY_EOT_TARGETS_WORDS <= CODE_KEY_WORDS, "an end-of-tile task's key of several targets fits");
 /* the four dwords of a vertex stream's vec4 attribute */
 #define S544_ATTR_DWORDS 4u
 /* a list's vertices a primitive */
@@ -320,6 +416,9 @@ struct s544_last_pds {
 };
 
 struct sgxws_544 {
+   /* the renders built so far, and the last one's target (the probe's RT2) */
+   unsigned probe_renders;
+   uint32_t probe_prev_target[SGX544_PROBE_PREV_TARGETS];
    /* fixed code */
    uint32_t use_nop, use_eor, use_ta_terminate, use_ta_empty;
    uint32_t use_end;
@@ -378,10 +477,38 @@ struct sgxws_544 {
    struct sgxws_tskip *tskip;
 };
 
+/* whether n words are the same: a word at a time (a draw compares its words with the last draw's and the
+ * code cache's; the C library's memcmp may go a byte at a time) */
+static inline bool
+words_equal(const uint32_t *a, const uint32_t *b, unsigned n)
+{
+   for (unsigned i = 0; i < n; i++)
+      if (a[i] != b[i])
+         return false;
+   return true;
+}
+
 static uint32_t
 upload(struct sgxws_ctx *c, bool vertex, const uint32_t *w, unsigned words)
 {
    return words ? sgxws_usse_upload(c, vertex, w, words / 2, NULL, 0) : 0;
+}
+
+/* the cached code for key, or 0 (its words are made only when it isn't cached: cached_code) */
+static uint32_t
+cached_find(struct sgxws_ctx *c, bool vertex, const uint32_t *key, unsigned n_key)
+{
+   struct sgxws_544 *s = c->s544;
+
+   for (unsigned i = 0; i < CODE_CACHE; i++) {
+      struct code_entry *e = &s->cache[i];
+
+      if (e->va && e->vertex == vertex && e->n_key == n_key && words_equal(e->key, key, n_key)) {
+         e->age = ++s->age;
+         return e->va;
+      }
+   }
+   return 0;
 }
 
 /* the code for key, uploaded from w (words) when not cached */
@@ -394,8 +521,7 @@ cached_code(struct sgxws_ctx *c, bool vertex, const uint32_t *key, unsigned n_ke
 
    for (unsigned i = 0; i < CODE_CACHE; i++) {
       e = &s->cache[i];
-      if (e->va && e->vertex == vertex && e->n_key == n_key &&
-          !memcmp(e->key, key, n_key * sizeof(*key))) {
+      if (e->va && e->vertex == vertex && e->n_key == n_key && words_equal(e->key, key, n_key)) {
          e->age = ++s->age;
          return e->va;
       }
@@ -632,7 +758,6 @@ sgxws_upload_usse2(struct sgxws_ctx *c, bool vertex, const uint64_t *code, unsig
    } else {
       /* the program as compiled (fa440700 first, nop [end] last), then
        * nops after the end, as the clear's */
-      uint32_t clear[SGX544_CLEAR_PROGRAM_WORDS];
       const unsigned tail = 2 * SGX544_CLEAR_PROGRAM_TAIL_NOPS;
 
       for (unsigned i = 0; i < n; i++) {
@@ -640,10 +765,8 @@ sgxws_upload_usse2(struct sgxws_ctx *c, bool vertex, const uint64_t *code, unsig
          w[2 * i + 1] = (uint32_t)(code[i] >> 32);
       }
       /* the clear program's tail of nops */
-      if (sgx544_clear_program(0, clear)) {
-         memcpy(w + 2 * n, clear + SGX544_CLEAR_PROGRAM_WORDS - tail, tail * sizeof(*w));
+      if (sgx544_tail_nops(w + 2 * n) == tail)
          words = 2 * n + tail;
-      }
    }
    if (words) {
       s544_code_room(c, vertex, words * sizeof(*w));
@@ -728,11 +851,11 @@ s544_outsel(const struct s544_knobs *k, const struct s544_draw *r)
                     : 0);
 }
 
-/* The ISP A object type of a draw of the gallium-side primitive prim (SGXWS_*). A line is
- * one pixel wide whatever its width: no width field is known on the SGX544 (sgx544-a31.md
- * "Points and lines"), and the screen says so (sgx_core.c line_width_max) */
+/* The ISP A object type of a draw of the gallium-side primitive prim (SGXWS_*), and a line's
+ * width (ISP A b28-31, sgx544-a31.md "Points and lines": 1 to 16 pixels, sgx_core.c
+ * line_width_max) */
 static void
-s544_prim_isp(const struct s544_knobs *k, unsigned prim, struct sgx544_isp *isp)
+s544_prim_isp(const struct s544_knobs *k, unsigned prim, float line_width, struct sgx544_isp *isp)
 {
    unsigned type = prim == SGXWS_LINES    ? SGX544_ISPA_OBJTYPE_VAL_LINE
                    : prim == SGXWS_POINTS ? SGX544_ISPA_OBJTYPE_VAL_POINT
@@ -742,6 +865,16 @@ s544_prim_isp(const struct s544_knobs *k, unsigned prim, struct sgx544_isp *isp)
       type = s544_knob_hex(k->objtype_set, k->objtype, type);
    isp->ispa = (isp->ispa & ~SGX544_ISPA_OBJTYPE_MASK) |
                FIELD_PREP(SGX544_ISPA_OBJTYPE_MASK, type);
+   /* (it would move a point off the pixel the same point outside the query draws) */
+   if (prim == SGXWS_POINTS)
+      isp->ispa &= ~SGX544_ISPA_VIS_SET_FLAG;
+   /* a line's width, rounded to whole pixels (GL's non-antialiased wide line) */
+   if (prim == SGXWS_LINES) {
+      const unsigned w = CLAMP((unsigned)(line_width + 0.5f), 1u, SGX544_ISPA_SIZE_MAX);
+
+      isp->ispa = (isp->ispa & ~SGX544_ISPA_SIZE_MASK) |
+                  FIELD_PREP(SGX544_ISPA_SIZE_MASK, w - SGX544_ISPA_SIZE_BIAS);
+   }
 }
 
 /* ------------------------------------------------------------ fingerprints */
@@ -807,6 +940,8 @@ fprint_state(uint64_t h, const struct sgxws_state *st)
    h = sgx_fprint_u32(h, st->depth_bias);
    h = sgx_fprint_u32(h, (uint32_t)st->bias_units);
    h = sgx_fprint_f32(h, st->bias_factor);
+   h = sgx_fprint_u32(h, st->bias_unit);
+   h = sgx_fprint_u32(h, (uint32_t)st->bias_unit_log2);
    h = sgx_fprint_u32(h, st->vis);
    return h;
 }
@@ -827,12 +962,13 @@ fprint_frame_context(uint64_t h, const struct sgxws_ctx *c, const struct sgxws_5
    uint32_t eot[SGX544_EOT_TASK_WORDS], pe[SGX544_PE_WORDS];
    uint32_t sec[SGX544_BG_SECONDARY_WORDS_MAX], pri[SGX544_PRIMARY_ITERATED_WORDS];
    uint32_t bg[SGX544_BG_WORDS], obj[SGX544_OBJ_WORDS], stream[SGX544_STREAM_WORDS];
-   uint32_t rgn[SGX544_RGN_WORDS_MAX];
+   /* (the region array on the heap: 108 KiB at 3072 x 3072, past a musl thread's stack) */
+   uint32_t *rgn;
    uint32_t ta_term[SGX544_TA_WK_PDS_WORDS], ta_update[SGX544_TA_WK_PDS_WORDS];
    uint32_t ta_empty[SGX544_TA_DOUTU_PDS_WORDS];
    uint32_t tt[SGX544_TA_TERM_TASK_WORDS], te[SGX544_TA_EMPTY_TASK_WORDS];
    uint32_t tframe[SGX544_TA_TERM_FRAME_WORDS];
-   bool load = !s->color_cleared && t->tex544[SGX544_TEX_T2_INDEX] &&
+   bool load = !s->color_cleared && t->tex544[SGX544_TEX_T2_INDEX] && !t->split_load_only &&
                !s->knobs.no_load;
    const bool no_color = t->no_color && s->knobs.depth_only >= SGX544_DEPTH_ONLY_NO_STORE;
    uint32_t pctl = 0, bound, n;
@@ -847,6 +983,10 @@ fprint_frame_context(uint64_t h, const struct sgxws_ctx *c, const struct sgxws_5
    h = sgx_fprint_u32(h, t->samples);
    h = sgx_fprint_u32(h, t->zls_load);
    h = sgx_fprint_u32(h, t->zls_nostore);
+   for (unsigned k = 0; k < t->n_also && k < SGXWS_TARGETS_ALSO_MAX; k++) {
+      h = sgx_fprint_u32(h, t->also_va[k]);
+      h = sgx_fprint_u32(h, t->also_stride[k]);
+   }
    h = sgx_fprint_u32(h, s->color_cleared);
    h = sgx_fprint_u32(h, s->argb);
    h = sgx_fprint_u32(h, s->depth_write);
@@ -933,12 +1073,18 @@ fprint_frame_context(uint64_t h, const struct sgxws_ctx *c, const struct sgxws_5
    }
    sgx544_stream(0, 0, stream);
    h = sgx_fprint_words(h, stream, SGX544_STREAM_WORDS);
-   sgx544_region_array(&tl, 0, 0, rgn);
-   if (ta_pass)
-      for (unsigned i = 0; i < tl.entries; i++)
-         rgn[SGX544_RGN_ENTRY_WORDS * i] &=
-            ~(SGX544_RGN_W0_FIRST_FLAG | SGX544_RGN_W0_B28_FLAG | SGX544_RGN_W0_B31_FLAG);
-   h = sgx_fprint_words(h, rgn, tl.entries * SGX544_RGN_ENTRY_WORDS);
+   rgn = malloc(tl.entries * SGX544_RGN_ENTRY_WORDS * sizeof(*rgn));
+   if (rgn) {
+      sgx544_region_array(&tl, 0, 0, rgn);
+      if (ta_pass)
+         for (unsigned i = 0; i < tl.entries; i++)
+            rgn[SGX544_RGN_ENTRY_WORDS * i] &=
+               ~(SGX544_RGN_W0_FIRST_FLAG | SGX544_RGN_W0_B28_FLAG | SGX544_RGN_W0_B31_FLAG);
+      h = sgx_fprint_words(h, rgn, tl.entries * SGX544_RGN_ENTRY_WORDS);
+      free(rgn);
+   } else {
+      h = sgx_fprint_u32(h, 0);
+   }
 
    /* the TA's fixed programs (DOUTU code addresses masked) */
    bound = FIELD_PREP(SGX544_TA_BOUND_X_MASK, tl.tiles_x / tl.split - 1) |
@@ -966,6 +1112,16 @@ fprint_frame_context(uint64_t h, const struct sgxws_ctx *c, const struct sgxws_5
    h = sgx_fprint_u32(h, rt->w);
    h = sgx_fprint_u32(h, rt->h);
    return h;
+}
+
+/* two F32 samples beside one F32 varying the first sample's DOUTI iterates (pds_two_samples,
+ * sgx544_primary_sampled) */
+static bool
+s544_two_samples(const struct sgxws_prog *fs)
+{
+   return fs->n_iter544 == 1 && !fs->iter544[0].f16 && fs->n_sample544 == SGX544_PDS_SAMPLES_MAX &&
+          fs->sample544[0].regs == SGX544_SAMPLE_F32_REGS &&
+          fs->sample544[1].regs == SGX544_SAMPLE_F32_REGS;
 }
 
 static uint64_t
@@ -1123,7 +1279,7 @@ fprint_draw(struct sgxws_ctx *c, const struct sgxws_544 *s, const struct sgxws_d
    /* the draw's pixel programs: samples as the recorder builds them */
    if (fs->n_sample544) {
       bool mixed = fs->n_iter544 >= 1 && fs->n_iter544 <= SGX544_PRIMARY_DOUTIS_MAX &&
-                   fs->n_sample544 == 1;
+                   (fs->n_sample544 == 1 || s544_two_samples(fs));
 
       for (unsigned k = 0; k < fs->n_sample544 && k < SGX544_PDS_SAMPLES_MAX; k++) {
          const struct sgxws_sample544 *sp = &fs->sample544[k];
@@ -1133,6 +1289,7 @@ fprint_draw(struct sgxws_ctx *c, const struct sgxws_544 *s, const struct sgxws_d
             .proj = sp->proj,
             .cube = sp->cube,
             .f16 = sp->regs == SGX544_SAMPLE_F16_REGS,
+            .f32 = sp->regs == SGX544_SAMPLE_F32_REGS,
          };
          if (d->tex) {
             memcpy(samples[k].tex, d->tex[k], sizeof(samples[k].tex));
@@ -1191,14 +1348,7 @@ fprint_draw(struct sgxws_ctx *c, const struct sgxws_544 *s, const struct sgxws_d
    } else {
       h = sgx_fprint_u32(h, 0);
    }
-   unsigned win_temps = fs_temps;
-
-   if (s->knobs.window_extra_set) {
-      unsigned room = SGX544_PCTL_WINDOW_UNITS_MAX * SGX544_PCTL_WINDOW_REGS_PER_UNIT;
-      unsigned used = fs_temps + MAX2(pa_regs, SGX544_PIXEL_TASK_PA_REGS);
-
-      win_temps += MIN2(s->knobs.window_extra, room > used ? room - used : 0);
-   }
+   unsigned win_temps = s544_window_temps(&s->knobs, fs_temps, pa_regs);
    unsigned pctl_iters = n_samples && n_iters > 1 ? n_iters + 1
                          : n_samples ? (samples[0].iterate && !samples[0].iter_f16 ? 2 : 1)
                                      : n_iters;
@@ -1217,7 +1367,8 @@ fprint_draw(struct sgxws_ctx *c, const struct sgxws_544 *s, const struct sgxws_d
       r->n_sa ? sgx544_pixel_secondary_word(0, r->n_sa) : sgx544_pds_state_word(0);
    pds[SGX544_OBJ_PCTL_WORD] = pctl;
    pds[SGX544_OBJ_PRIMARY_WORD] =
-      n_samples ? sgx544_pds_sized_word(0, pri_data_words) : sgx544_pds_primary_word(0);
+      n_samples ? sgx544_pds_sized_word(0, pri_data_words)
+                : sgx544_pds_iterated_word(0, n_iters);
    sgx544_ta_block(pds, r->viewport, r->cull, block);
    block[SGX544_TA_BLOCK_ISPA_WORD] = r->isp.ispa;
    if (s544_sets_form(r)) {
@@ -1444,6 +1595,7 @@ s544_split(struct sgxws_ctx *c)
    cached_code_drop(c, true);
    memcpy(use, c->use, sizeof(use));
    t.zls_load = keeps_depth;
+   t.split_load_only = false;
    if ((e = sgxws_flush(c, 0)) || (e = sgxws_begin(c, rt, &t)))
       return e;
    memcpy(c->use, use, sizeof(use));
@@ -1491,7 +1643,7 @@ s544_place_pixel(struct sgxws_ctx *c, struct s544_last_pds *last, const uint32_t
 {
    uint32_t va;
 
-   if (last->n == n && !memcmp(last->w, w, n * sizeof(*w)))
+   if (last->n == n && words_equal(last->w, w, n))
       return last->va;
    va = place(c, SGXWS_FRAME_PDS_PIX, w, n, 0, ALIGN_PDS);
    if (va) {
@@ -1572,15 +1724,7 @@ s544_draw_bytes(struct sgxws_ctx *c, const struct s544_draw *r, unsigned count,
       }
    }
 
-   unsigned win_temps = r->fs_temps;
-
-   if (s->knobs.window_extra_set) {
-      unsigned room = SGX544_PCTL_WINDOW_UNITS_MAX * SGX544_PCTL_WINDOW_REGS_PER_UNIT;
-      unsigned used = r->fs_temps + MAX2(pa_regs, SGX544_PIXEL_TASK_PA_REGS);
-
-      /* never past the window the field reaches */
-      win_temps += MIN2(s->knobs.window_extra, room > used ? room - used : 0);
-   }
+   unsigned win_temps = s544_window_temps(&s->knobs, r->fs_temps, pa_regs);
    unsigned pctl_iters = r->n_samples && r->n_iters > 1 ? r->n_iters + 1
                          : r->n_samples ? (r->samples[0].iterate && !r->samples[0].iter_f16 ? 2 : 1)
                                         : r->n_iters;
@@ -1671,7 +1815,7 @@ s544_place_draw(struct sgxws_ctx *c, struct s544_draw *r, const struct s544_draw
    }
    pds[SGX544_OBJ_PCTL_WORD] = b->pctl;
    pds[SGX544_OBJ_PRIMARY_WORD] = r->n_samples ? sgx544_pds_sized_word(pri_va, b->pri_data)
-                                               : sgx544_pds_primary_word(pri_va);
+                                               : sgx544_pds_iterated_word(pri_va, r->n_iters);
    memcpy(r->tskip_pds, pds, sizeof(r->tskip_pds));
    sgx544_ta_block(pds, r->viewport, r->cull, block);
    block[SGX544_TA_BLOCK_ISPA_WORD] = r->isp.ispa;
@@ -1722,12 +1866,17 @@ s544_place_draw(struct sgxws_ctx *c, struct s544_draw *r, const struct s544_draw
 
       sgx544_ta_short_block(isp_block, short_block);
       r->block_words = SGX544_TA_SHORT_BLOCK_WORDS;
-      n = sgx544_ta_state_task(short_block, r->block_words, task);
-      r->use_state = cached_code(c, true, short_block, r->block_words, task, n);
+      /* (the task's words assembled only when the cache hasn't it) */
+      if (!(r->use_state = cached_find(c, true, short_block, r->block_words))) {
+         n = sgx544_ta_state_task(short_block, r->block_words, task);
+         r->use_state = cached_code(c, true, short_block, r->block_words, task, n);
+      }
    } else {
       r->block_words = isp_words;
-      n = sgx544_ta_state_task(isp_block, r->block_words, task);
-      r->use_state = cached_code(c, true, isp_block, r->block_words, task, n);
+      if (!(r->use_state = cached_find(c, true, isp_block, r->block_words))) {
+         n = sgx544_ta_state_task(isp_block, r->block_words, task);
+         r->use_state = cached_code(c, true, isp_block, r->block_words, task, n);
+      }
    }
    if (!r->use_state) {
       mesa_loge("sgx: SGX544: a draw's state task didn't assemble or load: NOT DRAWN");
@@ -1980,6 +2129,8 @@ sgxws_544_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
 {
    int e;
 
+   if ((e = sgxws_544_bias_unit(c, d->state)))
+      return e;
    if (!s544_vis_is(c, d->state) && (e = s544_visible(c, d->state)))
       return e;
    return s544_record(c, d, false);
@@ -2061,8 +2212,10 @@ s544_record(struct sgxws_ctx *c, const struct sgxws_draw *d, bool object)
          r->isp.ispa = (r->isp.ispa & ~SGX544_ISPA_PASS_TYPE_MASK) |
                    FIELD_PREP(SGX544_ISPA_PASS_TYPE_MASK, st->pass_type);
       /* a color mask of 0 (a stencil or depth only pass): no color write. A partial mask
-       * is not applied yet. */
-      if (!st->color_mask)
+       * is not applied yet. (Not a program that writes its depth: with b21 the hardware runs
+       * no pixel task for it, so its depthf never writes, sgx544-a31.md "No color write and
+       * a depth feedback program") */
+      if (!st->color_mask && !fs->depth544)
          r->isp.ispa |= SGX544_ISPA_NO_COLOR_FLAG;
       /* the stencil test (sgx_draw.c build_stencil: the words, the faces' order) */
       if (st->stencil) {
@@ -2086,11 +2239,15 @@ s544_record(struct sgxws_ctx *c, const struct sgxws_draw *d, bool object)
       sgx544_ta_viewport(scale, translate, r->viewport);
    }
    /* the object type (a line's or a point's) */
-   s544_prim_isp(&s->knobs, d->prim, &r->isp);
+   s544_prim_isp(&s->knobs, d->prim, d->state ? d->state->line_width : 1.0f, &r->isp);
    /* SGX544_DRAW_ISPA, SGX544_DRAW_ISPB: debug overrides of the draw's ISP A word (pass type,
     * depth compare and write) and its ISP B word (a probe tool) */
    if (s->knobs.ispa_set)
       r->isp.ispa = s->knobs.ispa;
+   /* SGX544_PROBE_DISCARD_PASS: a discarding program's draw in that pass type (the depthf probe) */
+   if (s->knobs.probe_discard_pass_set && fs->kill544)
+      r->isp.ispa = (r->isp.ispa & ~SGX544_ISPA_PASS_TYPE_MASK) |
+                    FIELD_PREP(SGX544_ISPA_PASS_TYPE_MASK, s->knobs.probe_discard_pass);
    if (s->knobs.ispb_set)
       r->isp.ispb = s->knobs.ispb;
    if (fs->n_iter544 > SGXWS_544_ITERS_MAX) {
@@ -2102,7 +2259,7 @@ s544_record(struct sgxws_ctx *c, const struct sgxws_draw *d, bool object)
        * last one's DOUTI also samples (round 47), the others are plain DOUTIs before it
        * (sgx544_primary_merged) */
       bool mixed = fs->n_iter544 >= 1 && fs->n_iter544 <= SGX544_PRIMARY_DOUTIS_MAX &&
-                   fs->n_sample544 == 1;
+                   (fs->n_sample544 == 1 || s544_two_samples(fs));
 
       if ((fs->n_iter544 && !mixed) || fs->n_sample544 > SGX544_PDS_SAMPLES_MAX || !d->tex) {
          mesa_loge("sgx: SGX544: a fragment program of %u samples and %u iterations: not drawn",
@@ -2115,6 +2272,7 @@ s544_record(struct sgxws_ctx *c, const struct sgxws_draw *d, bool object)
          r->samples[k].proj = fs->sample544[k].proj;
          r->samples[k].cube = fs->sample544[k].cube;
          r->samples[k].f16 = fs->sample544[k].regs == SGX544_SAMPLE_F16_REGS;
+         r->samples[k].f32 = fs->sample544[k].regs == SGX544_SAMPLE_F32_REGS;
          r->sample_regs += fs->sample544[k].regs ? fs->sample544[k].regs : 1;
          memcpy(r->samples[k].tex, d->tex[k], sizeof(r->samples[k].tex));
       }
@@ -2144,7 +2302,7 @@ s544_record(struct sgxws_ctx *c, const struct sgxws_draw *d, bool object)
       return 0;
    }
    for (unsigned k = 0; k < fs->n_xsa544; k++) {
-      r->sa[r->n_sa] = fs->xsa544[k];
+      r->sa[r->n_sa] = d->fs_xsa ? d->fs_xsa[k] : fs->xsa544[k];
       r->sa_reg[r->n_sa++] = fs->xsa544_reg[k];
    }
    if (fs->kill544) {
@@ -2317,6 +2475,65 @@ put(uint32_t *cpu, const uint32_t *w, unsigned words)
    memcpy(cpu, w, words * 4);
 }
 
+/* a probed render's tasks and knobs (SGX544_PROBE_*): 0, or -1 when a task didn't load */
+static int
+s544_probe(struct sgxws_ctx *c, struct sgx544_frame *f)
+{
+   struct sgxws_544 *s = c->s544;
+   const struct s544_knobs *k = &s->knobs;
+   static uint32_t w[SGX544_PROBE_TASK_WORDS_MAX];
+   struct sgx544_probe_names v = {
+      .rt = f->va.target,
+      .ext = FIELD_PREP(SGX544_EOT_R5_WIDTH_MASK, f->width - 1) |
+             FIELD_PREP(SGX544_EOT_R5_HEIGHT_MASK, f->height - 1),
+      .hpitch = FIELD_PREP(SGX544_EOT_R2_HALF_PITCH_MASK, c->target.stride / 2 - 1),
+   };
+   uint32_t key[CODE_KEY_PROBE_WORDS] = {0, v.rt, 0, v.ext, v.hpitch};
+   unsigned n;
+
+   /* (an end-of-tile task that names RT2 with no render before it would store to 0) */
+   memcpy(v.prev, s->probe_prev_target, sizeof(v.prev));
+   key[2] = v.prev[0];
+   for (unsigned i = 1; i < SGX544_PROBE_PREV_TARGETS; i++)
+      key[4 + i] = v.prev[i];
+   if (!v.prev[0]) {
+      mesa_loge("sgx: SGX544 probe: render %u has no render before it: not probed",
+                s->probe_renders);
+      return 0;
+   }
+   f->probe_pctl_or = k->probe_pctl_or;
+   f->probe_pctl_clear = k->probe_pctl_clear;
+   f->probe_eot_temps = k->probe_eot_temps;
+   mesa_logi("sgx: SGX544 probe: render %u %ux%u RT %08x RT2-5 %08x %08x %08x %08x EXT %08x "
+             "HPITCH %08x pctl |%08x &~%08x eot temps %u", s->probe_renders, f->width,
+             f->height, v.rt, v.prev[0], v.prev[1], v.prev[2], v.prev[3], v.ext, v.hpitch,
+             k->probe_pctl_or, k->probe_pctl_clear, k->probe_eot_temps);
+   for (unsigned t = 0; t < 2; t++) {
+      const char *path = t ? k->probe_eot : k->probe_pixel;
+
+      /* (a render that loads its target keeps the load's pixel task) */
+      if (!path || (!t && f->load))
+         continue;
+      n = sgx544_probe_task(path, &v, w, ARRAY_SIZE(w));
+      if (!n)
+         return -1;
+      for (unsigned i = 0; i < n; i += 2)
+         mesa_logi("sgx: SGX544 probe: %s %2u %08x %08x", t ? "eot" : "pixel", i / 2, w[i],
+                   w[i + 1]);
+      /* (the file may change between runs, not within one: its words are part of the key) */
+      key[0] = t ? CODE_KEY_PROBE_EOT : CODE_KEY_PROBE_PIXEL;
+      const uint32_t va = cached_code(c, false, key, CODE_KEY_PROBE_WORDS, w, n);
+
+      if (!va)
+         return -1;
+      if (t)
+         f->va.use_eot = va;
+      else
+         f->va.use_pixel = va;
+   }
+   return 0;
+}
+
 /* a frame's flush that went wrong: its draws are not rendered, said */
 static int
 s544_build_failed(struct sgxws_ctx *c, const char *what, int e)
@@ -2372,7 +2589,7 @@ sgxws_544_build(struct sgxws_ctx *c)
    f->clear_argb = s->argb;
    /* a render that keeps the target's color loads it as its background (SGX_NO_LOAD=1: the
     * clear to color 0 instead, as before the load) */
-   f->load = !s->color_cleared && c->target.tex544[SGX544_TEX_T2_INDEX] &&
+   f->load = !s->color_cleared && c->target.tex544[SGX544_TEX_T2_INDEX] && !c->target.split_load_only &&
              !s->knobs.no_load;
    /* a depth-only target whose color nothing reads: the end-of-tile task writes nothing */
    f->no_color = c->target.no_color && s->knobs.depth_only >= SGX544_DEPTH_ONLY_NO_STORE;
@@ -2429,9 +2646,39 @@ sgxws_544_build(struct sgxws_ctx *c)
    key[0] = f->no_color ? CODE_KEY_EOT_NO_COLOR : f->va.target;
    key[1] = f->width, key[2] = f->height, key[3] = c->target.stride;
    key[4] = f->samples;
-   n = f->no_color ? sgx544_store2_task(f->va.target, f->width, f->height, c->target.stride, w)
-                    : sgx544_eot_task(f->va.target, f->width, f->height, c->target.stride, f->samples, w);
-   f->va.use_eot = cached_code(c, false, key, CODE_KEY_EOT_WORDS, w, n);
+   if (c->target.n_also && !f->no_color && f->samples == 1) {
+      /* one color to several targets: a PBE emit each */
+      struct sgx544_eot_target to[1 + SGXWS_TARGETS_ALSO_MAX] = {{f->va.target, c->target.stride}};
+      uint32_t tw[SGX544_EOT_TARGETS_TASK_WORDS], tkey[CODE_KEY_EOT_TARGETS_WORDS] = {
+         CODE_KEY_EOT_TARGETS, f->width, f->height, f->va.target, c->target.stride};
+      const unsigned na = MIN2(c->target.n_also, SGXWS_TARGETS_ALSO_MAX);
+
+      for (unsigned k = 0; k < na; k++) {
+         to[1 + k] = (struct sgx544_eot_target){c->target.also_va[k], c->target.also_stride[k]};
+         tkey[5 + 2 * k] = c->target.also_va[k];
+         tkey[6 + 2 * k] = c->target.also_stride[k];
+      }
+      n = sgx544_eot_task_targets(to, 1 + na, f->width, f->height, tw);
+      f->va.use_eot = n ? cached_code(c, false, tkey, CODE_KEY_EOT_TARGETS_WORDS, tw, n) : 0;
+   } else {
+      n = f->no_color ? sgx544_store2_task(f->va.target, f->width, f->height, c->target.stride, w)
+                       : sgx544_eot_task(f->va.target, f->width, f->height, c->target.stride, f->samples, w);
+      f->va.use_eot = cached_code(c, false, key, CODE_KEY_EOT_WORDS, w, n);
+   }
+   if (s->knobs.probe_set)
+      mesa_logi("sgx: SGX544 probe: render %u target %08x %ux%u%s", s->probe_renders,
+                f->va.target, f->width, f->height,
+                s->probe_renders >= s->knobs.probe_from &&
+                      s->probe_renders < s->knobs.probe_from + s->knobs.probe_count
+                   ? " (probed)"
+                   : "");
+   if (s->knobs.probe_set && s->probe_renders >= s->knobs.probe_from &&
+       s->probe_renders < s->knobs.probe_from + s->knobs.probe_count && s544_probe(c, f) < 0)
+      return s544_build_failed(c, "the probe's tasks didn't load", -EINVAL);
+   memmove(s->probe_prev_target + 1, s->probe_prev_target,
+           sizeof(s->probe_prev_target) - sizeof(s->probe_prev_target[0]));
+   s->probe_prev_target[0] = f->va.target;
+   s->probe_renders++;
    if (s->pe_form >= SGX544_PE_FORM_VAL_STORE2) {
       key[0] = CODE_KEY_STORE2, key[1] = f->va.target, key[2] = f->width, key[3] = f->height;
       key[4] = c->target.stride;

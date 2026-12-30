@@ -365,12 +365,9 @@ sgxv_view_tex_words(const struct sgxv_image_view *view,
       return false;
    }
    /* a mip chain is implied by its level 0's size (sgx_tex544.h, T0): a view
-    * from a later level reads that level alone, where a texture of its own size
-    * has it */
-   if (base_level &&
-       (view->vk.level_count > 1 ||
-        !sgx544_tex_level_own(&f, img->vk.extent.width, img->vk.extent.height,
-                              base_level))) {
+    * from a later level reads that level alone (every level is laid out as a
+    * texture of its own size) */
+   if (base_level && view->vk.level_count > 1) {
       *why = "a view of a mip chain from other than its first level";
       return false;
    }

@@ -77,6 +77,7 @@ struct depth_taps_data {
    const uint16_t (*size)[2];
    const struct sgx_depth_inplace *inplace;
    unsigned mode;
+   const struct sgx_depth_mip *mip; /* usse2_spec depth_mip: the units of the level form */
 };
 
 /* sgx_program.c's, for the USSE2 code */
@@ -107,6 +108,8 @@ bool usse2_finish(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                   const struct sgx_shader *out, bool vertex);
 void usse2_settle_ints(const struct pipe_screen *pscreen, struct sgx_pipe_shader *so, bool floats);
 void usse2_push_blocks(struct sgx_pipe_shader *so);
+void usse2_push_tbos(struct sgx_pipe_shader *so);
+nir_def *usse2_tbo_words(nir_builder *b, const struct sgx_pipe_shader *so, unsigned unit);
 bool compile_with_arrays(struct sgx_context *ctx, struct sgx_pipe_shader *so);
 bool clamp_dep_coord(nir_builder *b, nir_instr *instr, void *data);
 void demote_sample_noperspective(nir_shader *nir);

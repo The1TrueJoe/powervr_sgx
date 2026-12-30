@@ -27,6 +27,8 @@ files_sgx = files(
   'sgx_spec_patch.h',
   'sgx_umem.c',
   'sgx_umem.h',
+  'sgx_vary_mem544.c',
+  'sgx_vary_mem544.h',
   'sgx_state.c',
   'sgx_tex544.c',
   'sgx_tex544.h',
@@ -203,6 +205,11 @@ if with_tests
     dependencies : [idep_nir, idep_mesautil, dep_libdrm, dep_m, idep_sgx_pds, idep_sgx_csb,
                     idep_sgx_core, idep_sgx_compiler, idep_sgx_isa, idep_sgx2_isa],
     link_with : [libsgx, libsgx_compiler, libsgx_core, libgallium],
+    # PIE: the position-dependent armhf (zig cc, musl) build put getopt's
+    # optarg, optind, opterr and optopt at one address with one copy
+    # relocation, so -s read the program's name; a PIE reaches them through
+    # the GOT (and musl's loader can start it directly)
+    pie : true,
   )
   test('sgx_drawbench', sgx_drawbench, args : ['-q'], suite : ['sgx'])
 endif

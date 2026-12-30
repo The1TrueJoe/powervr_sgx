@@ -323,10 +323,30 @@ static const void *scangrab_map_fb(int fd, const scangrab_fb_info *info,
 
 		memset(&md, 0, sizeof md);
 		md.handle = info->handle;
-		if (ioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &md))
-			scangrab_die("DRM_IOCTL_MODE_MAP_DUMB", errno);
-		addr = mmap(NULL, size, PROT_READ, MAP_SHARED, fd,
-			(off_t)md.offset);
+		if (ioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &md) == 0) {
+			addr = mmap(NULL, size, PROT_READ, MAP_SHARED, fd,
+				(off_t)md.offset);
+		} else {
+			/*
+			 * Not a dumb buffer of this device: an imported dma-buf (a
+			 * client's buffer the compositor put on the plane). The
+			 * handle exported again is that dma-buf, which maps from
+			 * offset 0.
+			 */
+			struct drm_prime_handle ph;
+			int map_dumb_errno = errno;
+
+			memset(&ph, 0, sizeof ph);
+			ph.handle = info->handle;
+			ph.flags = DRM_CLOEXEC;
+			if (ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &ph)) {
+				fprintf(stderr, "scangrab: fb %u: DRM_IOCTL_MODE_MAP_DUMB: %s\n",
+					info->fb_id, strerror(map_dumb_errno));
+				scangrab_die("DRM_IOCTL_PRIME_HANDLE_TO_FD", errno);
+			}
+			addr = mmap(NULL, size, PROT_READ, MAP_SHARED, ph.fd, 0);
+			close(ph.fd);
+		}
 		if (addr == MAP_FAILED)
 			scangrab_die("mmap of the framebuffer", errno);
 		scangrab_maps[scangrab_map_count].fb_id = info->fb_id;

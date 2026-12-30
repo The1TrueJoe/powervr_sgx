@@ -52,17 +52,27 @@
  *
  *   sgx_regpress544 [VARIANT|GROUP...] [frames=F] [size=WxH] [passes=P]
  *                   [warmup=N] [budget=SECONDS] [windows=LO:HI:STEP]
- *                   [bits=N] [dbg=FILE|-] [notime]
+ *                   [bits=N] [steps=K] [perf] [dbg=FILE|-] [notime]
  *   sgx_regpress544 --list
  *   sgx_regpress544 --dump DIR [passes=P] [VARIANT|GROUP...]
  *
- * GROUP is spill (the default), window or stock. --dump writes each
+ * GROUP is spill (the default), window, stock or occ. --dump writes each
  * variant's DIR/NAME.vert and DIR/NAME.frag and draws nothing (for a compile
  * on the PC). Each measurement prints one RESULT line and one CSV line (the
  * fields of the CSVHEAD line printed first):
  *
  *   RESULT name=w window_req=40 window=40 extra=32 temps=4 pa=4 ...
  *          wall_ms_med=... gpu_ms_frame=... jobs=200 correct=yes maxerr=0
+ *
+ * occ (sgx544-timing.md): the timing model's probes. ad is a dependent ALU chain on one
+ * vec4, ai four independent chains of the same length, m1/m4 the chain then 1 or 4
+ * dependent reads scattered over the 4 MiB texture (cache misses), h1/h4 the same reads
+ * with their coordinates inside a texel or two (hits). Their steps add a constant, so the
+ * compiler has nothing to hoist and the window stays at 8 to 16; steps=K sets the length.
+ * The pctl window, the DOUTU count or the compiler's count are padded from outside, one
+ * process a point (the driver reads SGX_FS_WINDOW_EXTRA, SGX_FS_DOUTU_TEMPS_EXTRA and
+ * SGX_FS_PCTL_OR/CLEAR when the context is made). With job_timing=2, perf sums the timed
+ * render jobs' counter deltas (pvrsgx_perf_counters) into one PERF line per bank.
  *
  * Run with EGL_PLATFORM=surfaceless on the open driver.
  */
@@ -133,6 +143,16 @@
  * (SCALE_BASE + k * SCALE_STEP) + OFFSET_STEP * (k + 1) */
 #define W_ALU_STEPS               8
 #define W_TEX_STEPS               8
+/* the occ group's chains: OCC_STEPS steps unless steps=K; ILP_CHAINS chains in ai */
+#define OCC_STEPS                 16
+#define ILP_CHAINS                4
+#define ILP_MIX                   0.25f
+/* the hit reads' coordinate scale: t in [0, 1) spans about one texel of the 1024 */
+#define HIT_SCALE                 0.0009765625f
+/* the pure steps' coefficients as uniforms, so that NIR cannot fold steps together */
+#define PURE_UNIFORMS_SRC         "uniform highp float ua[5];\nuniform highp float ub[3];\n"
+#define PURE_UA_NAME              "ua"
+#define PURE_UB_NAME              "ub"
 #define MAX_READS                 4
 #define READ_SCALE_BASE           32.0f
 #define READ_SCALE_STEP           4.0f
@@ -182,7 +202,12 @@
 #define JOB_TIMING_PARAM          "/sys/module/powervr_sgx/parameters/job_timing"
 #define RING_KIND_RENDER          "render"
 #define RING_KIND_NULL            "null"
-#define RING_FIELDS               15
+#define RING_KIND_RENDER_3D       "render3d"
+#define PERF_GLOB                 "/sys/kernel/debug/dri/*/pvrsgx_perf_counters"
+#define PERF_WORDS                46
+#define PERF_BANKS                3
+#define PERF_LINE_CHARS           1024
+#define RING_FIELDS               19
 #define RING_POLL_FRAMES          64
 #define MAX_JOBS_PER_FRAME        4
 #define RING_KIND_CHARS           16
@@ -207,18 +232,21 @@
 enum variant_kind {
    KIND_PRESSURE,
    KIND_CHAIN,
+   KIND_ILP,
 };
 
 enum variant_group {
    GROUP_SPILL,
    GROUP_WINDOW,
    GROUP_STOCK,
+   GROUP_OCC,
 };
 
 static const char *const group_names[] = {
    [GROUP_SPILL] = "spill",
    [GROUP_WINDOW] = "window",
    [GROUP_STOCK] = "stock",
+   [GROUP_OCC] = "occ",
 };
 #define N_GROUPS (sizeof(group_names) / sizeof(group_names[0]))
 
@@ -229,6 +257,8 @@ struct variant {
    unsigned n;      /* pressure: vec4 temporaries; chain: steps */
    unsigned reads;  /* texture reads */
    int linear;      /* chain reads: linear, else nearest */
+   int hit;         /* chain reads: coordinates within a texel or two (cache hits) */
+   int pure;        /* chain and ILP steps add a constant, not v (nothing to hoist) */
    const char *what;
 };
 
@@ -244,29 +274,36 @@ struct variant {
  * the stock driver, whose compiler picks its own window and spilling.
  */
 static const struct variant variants[] = {
-   {"p24", KIND_PRESSURE, GROUP_SPILL, 4, 0, 0, "24 temporaries + 4 pa, window 28 (control)"},
-   {"p30", KIND_PRESSURE, GROUP_SPILL, 6, 0, 0, "30 temporaries + 4 pa, window 36"},
-   {"p38", KIND_PRESSURE, GROUP_SPILL, 8, 0, 0, "38 temporaries + 4 pa, window 44"},
-   {"p50", KIND_PRESSURE, GROUP_SPILL, 11, 0, 0, "50 temporaries + 4 pa, window 56"},
-   {"t28", KIND_PRESSURE, GROUP_SPILL, 4, 1, 0, "p24 + a dependent read: 28 + 6 pa, window 36"},
-   {"t36", KIND_PRESSURE, GROUP_SPILL, 6, 1, 0, "p30 + a dependent read: 36 + 6 pa, window 44"},
-   {"w", KIND_CHAIN, GROUP_WINDOW, W_ALU_STEPS, 0, 0, "an 8-step ALU chain on one vec4 (window 16)"},
-   {"w1n", KIND_CHAIN, GROUP_WINDOW, W_TEX_STEPS, 1, 0, "8 steps, 1 dependent read, nearest (window 20)"},
-   {"w1l", KIND_CHAIN, GROUP_WINDOW, W_TEX_STEPS, 1, 1, "8 steps, 1 dependent read, linear (window 20)"},
-   {"w4n", KIND_CHAIN, GROUP_WINDOW, W_TEX_STEPS, 4, 0, "8 steps, 4 dependent reads, nearest (window 28)"},
-   {"w4l", KIND_CHAIN, GROUP_WINDOW, W_TEX_STEPS, 4, 1, "8 steps, 4 dependent reads, linear (window 28)"},
-   {"r03", KIND_PRESSURE, GROUP_STOCK, 3, 0, 0, "pressure N = 3"},
-   {"r04", KIND_PRESSURE, GROUP_STOCK, 4, 0, 0, "pressure N = 4 (p24)"},
-   {"r05", KIND_PRESSURE, GROUP_STOCK, 5, 0, 0, "pressure N = 5"},
-   {"r06", KIND_PRESSURE, GROUP_STOCK, 6, 0, 0, "pressure N = 6 (p30)"},
-   {"r07", KIND_PRESSURE, GROUP_STOCK, 7, 0, 0, "pressure N = 7"},
-   {"r08", KIND_PRESSURE, GROUP_STOCK, 8, 0, 0, "pressure N = 8 (p38)"},
-   {"r09", KIND_PRESSURE, GROUP_STOCK, 9, 0, 0, "pressure N = 9"},
-   {"r10", KIND_PRESSURE, GROUP_STOCK, 10, 0, 0, "pressure N = 10"},
-   {"r11", KIND_PRESSURE, GROUP_STOCK, 11, 0, 0, "pressure N = 11 (p50)"},
-   {"r12", KIND_PRESSURE, GROUP_STOCK, 12, 0, 0, "pressure N = 12"},
-   {"r13", KIND_PRESSURE, GROUP_STOCK, 13, 0, 0, "pressure N = 13"},
-   {"r14", KIND_PRESSURE, GROUP_STOCK, 14, 0, 0, "pressure N = 14"},
+   {"p24", KIND_PRESSURE, GROUP_SPILL, 4, 0, 0, 0, 0, "24 temporaries + 4 pa, window 28 (control)"},
+   {"p30", KIND_PRESSURE, GROUP_SPILL, 6, 0, 0, 0, 0, "30 temporaries + 4 pa, window 36"},
+   {"p38", KIND_PRESSURE, GROUP_SPILL, 8, 0, 0, 0, 0, "38 temporaries + 4 pa, window 44"},
+   {"p50", KIND_PRESSURE, GROUP_SPILL, 11, 0, 0, 0, 0, "50 temporaries + 4 pa, window 56"},
+   {"t28", KIND_PRESSURE, GROUP_SPILL, 4, 1, 0, 0, 0, "p24 + a dependent read: 28 + 6 pa, window 36"},
+   {"t36", KIND_PRESSURE, GROUP_SPILL, 6, 1, 0, 0, 0, "p30 + a dependent read: 36 + 6 pa, window 44"},
+   {"w", KIND_CHAIN, GROUP_WINDOW, W_ALU_STEPS, 0, 0, 0, 0, "an 8-step ALU chain on one vec4 (window 16)"},
+   {"w1n", KIND_CHAIN, GROUP_WINDOW, W_TEX_STEPS, 1, 0, 0, 0, "8 steps, 1 dependent read, nearest (window 20)"},
+   {"w1l", KIND_CHAIN, GROUP_WINDOW, W_TEX_STEPS, 1, 1, 0, 0, "8 steps, 1 dependent read, linear (window 20)"},
+   {"w4n", KIND_CHAIN, GROUP_WINDOW, W_TEX_STEPS, 4, 0, 0, 0, "8 steps, 4 dependent reads, nearest (window 28)"},
+   {"w4l", KIND_CHAIN, GROUP_WINDOW, W_TEX_STEPS, 4, 1, 0, 0, "8 steps, 4 dependent reads, linear (window 28)"},
+   {"r03", KIND_PRESSURE, GROUP_STOCK, 3, 0, 0, 0, 0, "pressure N = 3"},
+   {"r04", KIND_PRESSURE, GROUP_STOCK, 4, 0, 0, 0, 0, "pressure N = 4 (p24)"},
+   {"r05", KIND_PRESSURE, GROUP_STOCK, 5, 0, 0, 0, 0, "pressure N = 5"},
+   {"r06", KIND_PRESSURE, GROUP_STOCK, 6, 0, 0, 0, 0, "pressure N = 6 (p30)"},
+   {"r07", KIND_PRESSURE, GROUP_STOCK, 7, 0, 0, 0, 0, "pressure N = 7"},
+   {"r08", KIND_PRESSURE, GROUP_STOCK, 8, 0, 0, 0, 0, "pressure N = 8 (p38)"},
+   {"r09", KIND_PRESSURE, GROUP_STOCK, 9, 0, 0, 0, 0, "pressure N = 9"},
+   {"r10", KIND_PRESSURE, GROUP_STOCK, 10, 0, 0, 0, 0, "pressure N = 10"},
+   {"r11", KIND_PRESSURE, GROUP_STOCK, 11, 0, 0, 0, 0, "pressure N = 11 (p50)"},
+   {"r12", KIND_PRESSURE, GROUP_STOCK, 12, 0, 0, 0, 0, "pressure N = 12"},
+   {"r13", KIND_PRESSURE, GROUP_STOCK, 13, 0, 0, 0, 0, "pressure N = 13"},
+   {"r14", KIND_PRESSURE, GROUP_STOCK, 14, 0, 0, 0, 0, "pressure N = 14"},
+   /* occ: the timing model's probes (sgx544-timing.md), steps=K sets the chain length */
+   {"ad", KIND_CHAIN, GROUP_OCC, OCC_STEPS, 0, 0, 0, 1, "a dependent ALU chain on one vec4"},
+   {"ai", KIND_ILP, GROUP_OCC, OCC_STEPS, 0, 0, 0, 1, "four independent ALU chains of the same length"},
+   {"m1", KIND_CHAIN, GROUP_OCC, OCC_STEPS, 1, 0, 0, 1, "the chain, then 1 dependent read, nearest, scattered (misses)"},
+   {"m4", KIND_CHAIN, GROUP_OCC, OCC_STEPS, 4, 0, 0, 1, "the chain, then 4 dependent reads, nearest, scattered (misses)"},
+   {"h1", KIND_CHAIN, GROUP_OCC, OCC_STEPS, 1, 0, 1, 1, "the chain, then 1 dependent read, nearest, within a texel (hits)"},
+   {"h4", KIND_CHAIN, GROUP_OCC, OCC_STEPS, 4, 0, 1, 1, "the chain, then 4 dependent reads, nearest, within a texel (hits)"},
 };
 #define N_VARIANTS (sizeof(variants) / sizeof(variants[0]))
 /* the p24 entry, which the window group also takes */
@@ -299,12 +336,12 @@ struct coefs {
    unsigned n, passes;
    float a[MAX_COEFS], b[MAX_COEFS];
    float w_first, w_rest, t0_bias, acc_init;
-   float scale[MAX_READS], offset[MAX_READS], keep, texel;
+   float scale[MAX_READS], offset[MAX_READS], keep, texel, ilp_mix;
    char a_txt[MAX_COEFS][LINE_CHARS], b_txt[MAX_COEFS][LINE_CHARS];
    char w_first_txt[LINE_CHARS], w_rest_txt[LINE_CHARS];
    char t0_bias_txt[LINE_CHARS], acc_init_txt[LINE_CHARS];
    char scale_txt[MAX_READS][LINE_CHARS], offset_txt[MAX_READS][LINE_CHARS];
-   char keep_txt[LINE_CHARS], texel_txt[LINE_CHARS];
+   char keep_txt[LINE_CHARS], texel_txt[LINE_CHARS], ilp_mix_txt[LINE_CHARS];
 };
 
 /* a literal the shader and the reference both use: printed, then read back */
@@ -316,11 +353,11 @@ literal(float x, char *txt)
 }
 
 static void
-make_coefs(struct coefs *c, unsigned n, unsigned passes)
+make_coefs(struct coefs *c, unsigned n, unsigned passes, int hit)
 {
    c->n = n;
    c->passes = passes;
-   for (unsigned i = 0; i < n; i++) {
+   for (unsigned i = 0; i < MAX_COEFS; i++) { /* all: the pure uniforms read the first few */
       c->a[i] = literal(COEF_A_BASE + COEF_A_STEP * (float)(i % COEF_A_PERIOD), c->a_txt[i]);
       c->b[i] = literal(COEF_B_BASE + COEF_B_STEP * (float)(i % COEF_B_PERIOD), c->b_txt[i]);
    }
@@ -329,11 +366,13 @@ make_coefs(struct coefs *c, unsigned n, unsigned passes)
    c->t0_bias = literal(T0_BIAS, c->t0_bias_txt);
    c->acc_init = literal(ACC_INIT_SCALE, c->acc_init_txt);
    for (unsigned k = 0; k < MAX_READS; k++) {
-      c->scale[k] = literal(READ_SCALE_BASE + READ_SCALE_STEP * (float)k, c->scale_txt[k]);
+      c->scale[k] = literal(hit ? HIT_SCALE : READ_SCALE_BASE + READ_SCALE_STEP * (float)k,
+                            c->scale_txt[k]);
       c->offset[k] = literal(READ_OFFSET_STEP * (float)(k + 1), c->offset_txt[k]);
    }
    c->keep = literal(MIX_KEEP, c->keep_txt);
    c->texel = literal(MIX_TEXEL, c->texel_txt);
+   c->ilp_mix = literal(ILP_MIX, c->ilp_mix_txt);
 }
 
 static void __attribute__((format(printf, 3, 4)))
@@ -400,11 +439,18 @@ make_fs_chain(const struct variant *va, const struct coefs *c, char *buf)
    append(buf, &len, "varying highp vec4 v;\n");
    if (va->reads)
       append(buf, &len, "uniform sampler2D u_tex;\n");
+   if (va->pure)
+      append(buf, &len, PURE_UNIFORMS_SRC);
    append(buf, &len, "void main()\n{\n");
    append(buf, &len, "    vec4 t = v * %s + %s;\n", c->a_txt[0], c->t0_bias_txt);
-   for (unsigned i = 1; i < c->n; i++)
-      append(buf, &len, "    t = t.%s * %s + v.%s * %s;\n", swizzle_names[t_rotation(i)],
-             c->a_txt[i], swizzle_names[v_rotation(i)], c->b_txt[i]);
+   for (unsigned i = 1; i < c->n; i++) {
+      if (va->pure)
+         append(buf, &len, "    t = t.%s * ua[%u] + ub[%u];\n", swizzle_names[t_rotation(i)],
+                i % COEF_A_PERIOD, i % COEF_B_PERIOD);
+      else
+         append(buf, &len, "    t = t.%s * %s + v.%s * %s;\n", swizzle_names[t_rotation(i)],
+                c->a_txt[i], swizzle_names[v_rotation(i)], c->b_txt[i]);
+   }
    append(buf, &len, "    vec4 acc = t;\n");
    for (unsigned k = 0; k < va->reads; k++)
       append(buf, &len, "    acc = acc * %s + texture2D(u_tex, t.%s * %s + %s) * %s;\n",
@@ -413,9 +459,39 @@ make_fs_chain(const struct variant *va, const struct coefs *c, char *buf)
    return len < SHADER_SRC_CHARS ? 0 : -1;
 }
 
+/* ILP_CHAINS chains like the chain variant's, chain j reading v rotated by j */
+static int
+make_fs_ilp(const struct variant *va, const struct coefs *c, char *buf)
+{
+   size_t len = 0;
+
+   append(buf, &len, "precision highp float;\n");
+   append(buf, &len, "varying highp vec4 v;\n");
+   if (va->pure)
+      append(buf, &len, PURE_UNIFORMS_SRC);
+   append(buf, &len, "void main()\n{\n");
+   for (unsigned j = 0; j < ILP_CHAINS; j++)
+      append(buf, &len, "    vec4 t%u = v.%s * %s + %s;\n", j, swizzle_names[j % SWIZZLES],
+             c->a_txt[0], c->t0_bias_txt);
+   for (unsigned i = 1; i < c->n; i++)
+      for (unsigned j = 0; j < ILP_CHAINS; j++) {
+         if (va->pure)
+            append(buf, &len, "    t%u = t%u.%s * ua[%u] + ub[%u];\n", j, j,
+                   swizzle_names[t_rotation(i)], i % COEF_A_PERIOD, i % COEF_B_PERIOD);
+         else
+            append(buf, &len, "    t%u = t%u.%s * %s + v.%s * %s;\n", j, j,
+                   swizzle_names[t_rotation(i)], c->a_txt[i],
+                   swizzle_names[(v_rotation(i) + j) % SWIZZLES], c->b_txt[i]);
+      }
+   append(buf, &len, "    gl_FragColor = (t0 + t1 + t2 + t3) * %s;\n}\n", c->ilp_mix_txt);
+   return len < SHADER_SRC_CHARS ? 0 : -1;
+}
+
 static int
 make_fs(const struct variant *va, const struct coefs *c, char *buf)
 {
+   if (va->kind == KIND_ILP)
+      return make_fs_ilp(va, c, buf);
    return va->kind == KIND_CHAIN ? make_fs_chain(va, c, buf) : make_fs_pressure(va, c, buf);
 }
 
@@ -521,19 +597,26 @@ big_sample(float u, float w, int linear, float out[VEC4_COMPONENTS])
 }
 
 static void
-chain_t(const struct coefs *c, const float v[VEC4_COMPONENTS], unsigned steps,
-        float t[VEC4_COMPONENTS])
+chain_t_rot(const struct coefs *c, const float v[VEC4_COMPONENTS], unsigned steps,
+            unsigned rot, int pure, float t[VEC4_COMPONENTS])
 {
    float prev[VEC4_COMPONENTS];
 
    for (unsigned k = 0; k < VEC4_COMPONENTS; k++)
-      t[k] = v[k] * c->a[0] + c->t0_bias;
+      t[k] = v[(k + rot) % SWIZZLES] * c->a[0] + c->t0_bias;
    for (unsigned i = 1; i < steps; i++) {
       memcpy(prev, t, sizeof(prev));
       for (unsigned k = 0; k < VEC4_COMPONENTS; k++)
          t[k] = prev[(k + t_rotation(i)) % SWIZZLES] * c->a[i] +
-                v[(k + v_rotation(i)) % SWIZZLES] * c->b[i];
+                (pure ? c->b[i] : v[(k + v_rotation(i) + rot) % SWIZZLES] * c->b[i]);
    }
+}
+
+static void
+chain_t(const struct coefs *c, const float v[VEC4_COMPONENTS], unsigned steps,
+        float t[VEC4_COMPONENTS])
+{
+   chain_t_rot(c, v, steps, 0, 0, t);
 }
 
 /* the shader on the CPU, for the pixel whose center is at (u, w) in [0, 1] */
@@ -544,10 +627,21 @@ reference(const struct variant *va, const struct coefs *c, float u, float w,
    float v[VEC4_COMPONENTS] = {u, w, 1.0f - u, 1.0f - w};
    float acc[VEC4_COMPONENTS], s[VEC4_COMPONENTS];
 
-   if (va->kind == KIND_CHAIN) {
+   if (va->kind == KIND_ILP) {
       float t[VEC4_COMPONENTS];
 
-      chain_t(c, v, c->n, t);
+      memset(acc, 0, sizeof(acc));
+      for (unsigned j = 0; j < ILP_CHAINS; j++) {
+         chain_t_rot(c, v, c->n, j, va->pure, t);
+         for (unsigned k = 0; k < VEC4_COMPONENTS; k++)
+            acc[k] += t[k];
+      }
+      for (unsigned k = 0; k < VEC4_COMPONENTS; k++)
+         acc[k] *= c->ilp_mix;
+   } else if (va->kind == KIND_CHAIN) {
+      float t[VEC4_COMPONENTS];
+
+      chain_t_rot(c, v, c->n, 0, va->pure, t);
       memcpy(acc, t, sizeof(acc));
       for (unsigned r = 0; r < va->reads; r++) {
          big_sample(t[read_pair_comps[r][0]] * c->scale[r] + c->offset[r],
@@ -592,6 +686,7 @@ struct ring {
 struct jobs {
    double *ticks, *ns;
    unsigned n, cap;
+   unsigned long long first_id, last_id; /* render jobs: the first and last job's id */
 };
 
 static int
@@ -622,8 +717,8 @@ job_timing_on(void)
    if (!fgets(val, sizeof(val), f))
       val[0] = 0;
    fclose(f);
-   if (val[0] == 'Y' || val[0] == '1')
-      return;
+   if (val[0] == 'Y' || (val[0] >= '1' && val[0] <= '9'))
+      return; /* on already, at any level (job_timing=2 also samples the counters) */
    f = fopen(JOB_TIMING_PARAM, "w");
    if (!f || fputs("1\n", f) < 0 || fclose(f) != 0) {
       printf("job timing: could not turn %s on (%s)\n", JOB_TIMING_PARAM, strerror(errno));
@@ -672,23 +767,34 @@ ring_collect(struct ring *r, struct jobs *render, struct jobs *any)
    if (!r->ok || !(f = fopen(r->path, "r")))
       return;
    while (fgets(line, sizeof(line), f)) {
-      unsigned long long id, sns, ens, dns;
-      unsigned cores, s0, e0, d0, sc0, ec0, dc0, sc1, ec1, dc1;
+      unsigned long long id, client, sub_ns, q_ns, run_ns, tas_ns, tae_ns, kick_ns, end_ns;
+      unsigned long long init_ns, sig_ns;
+      unsigned cores, tx, ty, tk, d0, dc0, dc1;
       char kind[RING_KIND_CHARS];
 
       if (line[0] == '#')
          continue;
-      if (sscanf(line, "%llu %15s %u %x %x %u %x %x %u %x %x %u %llu %llu %llu", &id, kind,
-                 &cores, &s0, &e0, &d0, &sc0, &ec0, &dc0, &sc1, &ec1, &dc1, &sns, &ens,
-                 &dns) != RING_FIELDS)
+      /* id kind client cores tiles_x tiles_y ta_kicks submit queued run ta_start ta_end
+       * kick end ticks_bank0 ticks_core0 ticks_core1 init signal */
+      if (sscanf(line, "%llu %15s %llu %u %u %u %u %llu %llu %llu %llu %llu %llu %llu %u %u %u "
+                 "%llu %llu", &id, kind, &client, &cores, &tx, &ty, &tk, &sub_ns, &q_ns,
+                 &run_ns, &tas_ns, &tae_ns, &kick_ns, &end_ns, &d0, &dc0, &dc1, &init_ns,
+                 &sig_ns) != RING_FIELDS)
          continue;
       if (id <= r->last_id)
          continue;
       r->last_id = id;
-      if (!strcmp(kind, RING_KIND_RENDER))
-         jobs_add(render, (double)d0, (double)dns);
+      double dns = end_ns >= kick_ns ? (double)(end_ns - kick_ns) : 0.0;
+
+      if (!strcmp(kind, RING_KIND_RENDER) || !strcmp(kind, RING_KIND_RENDER_3D)) {
+         jobs_add(render, (double)d0, dns);
+         if (render && render->n == 1)
+            render->first_id = id;
+         if (render)
+            render->last_id = id;
+      }
       if (strcmp(kind, RING_KIND_NULL))
-         jobs_add(any, (double)d0, (double)dns);
+         jobs_add(any, (double)d0, dns);
    }
    fclose(f);
 }
@@ -707,6 +813,62 @@ ring_open(struct ring *r)
    r->timer_hz = timer_hz_read();
    ring_collect(r, NULL, NULL); /* skip what is already there */
    printf("job timing: %s, timer %.0f ticks/s\n", r->path, r->timer_hz);
+}
+
+/* the timed render jobs' perf counter deltas, summed per bank (job_timing=2; the module's
+ * pvrsgx_perf_counters): one PERF line per bank with the words that moved */
+static void
+perf_report(const char *name, int window, const struct jobs *render)
+{
+   static const char *const bank_names[PERF_BANKS] = {"bank0", "core0", "core1"};
+   unsigned long long sum[PERF_BANKS][PERF_WORDS] = {{0}};
+   unsigned offs[PERF_WORDS] = {0};
+   char path[LINE_CHARS], line[PERF_LINE_CHARS];
+   unsigned jobs = 0;
+   int take = 0;
+   FILE *f;
+
+   if (!render->n || !glob_first(PERF_GLOB, path) || !(f = fopen(path, "r"))) {
+      printf("PERF name=%s window=%d none\n", name, window);
+      return;
+   }
+   while (fgets(line, sizeof(line), f)) {
+      unsigned long long id;
+      char kind[RING_KIND_CHARS], bank[RING_KIND_CHARS];
+
+      if (!strncmp(line, "# words:", strlen("# words:"))) {
+         char *p = line + strlen("# words:");
+
+         for (unsigned w = 0; w < PERF_WORDS; w++)
+            offs[w] = (unsigned)strtoul(p, &p, HEX_BASE);
+         continue;
+      }
+      if (sscanf(line, "job %llu %15s", &id, kind) == 2) {
+         take = id >= render->first_id && id <= render->last_id &&
+                (!strcmp(kind, RING_KIND_RENDER) || !strcmp(kind, RING_KIND_RENDER_3D));
+         jobs += take;
+         continue;
+      }
+      if (!take || sscanf(line, " %15s", bank) != 1)
+         continue;
+      for (unsigned b = 0; b < PERF_BANKS; b++) {
+         char *p;
+
+         if (strcmp(bank, bank_names[b]))
+            continue;
+         p = strstr(line, bank) + strlen(bank);
+         for (unsigned w = 0; w < PERF_WORDS; w++)
+            sum[b][w] += strtoul(p, &p, HEX_BASE);
+      }
+   }
+   fclose(f);
+   for (unsigned b = 0; b < PERF_BANKS; b++) {
+      printf("PERF name=%s window=%d bank=%s jobs=%u", name, window, bank_names[b], jobs);
+      for (unsigned w = 0; w < PERF_WORDS; w++)
+         if (sum[b][w])
+            printf(" 0x%04x=%llu", offs[w], sum[b][w]);
+      printf("\n");
+   }
 }
 
 /* ---- the driver's debug output */
@@ -914,9 +1076,18 @@ struct options {
    unsigned width, height, frames, warmup, passes, budget_s;
    unsigned win_lo, win_hi, win_step; /* win_step 0: no sweep */
    int bits;                          /* BITS_TABLE or b22-24's value */
+   unsigned steps;                    /* chain and ILP variants' steps (0: the variant's) */
+   int perf;                          /* sum the timed jobs' perf counter deltas */
    int timing;
    const char *dbg_path;
 };
+
+/* a variant's n: steps= replaces a chain's or the ILP variant's */
+static unsigned
+variant_n(const struct variant *va, const struct options *o)
+{
+   return va->kind != KIND_PRESSURE && o->steps ? o->steps : va->n;
+}
 
 static void
 draw_frame(void)
@@ -1060,7 +1231,7 @@ measure(const struct variant *va, const struct coefs *c, const struct options *o
           "bits=%d pctl=%s temps=%s pa=%s douti=%s spill_dwords=%s frames=%u size=%ux%u "
           "wall_ms_med=%.3f gpu_ms_frame=%s gpu_job_ms_med=%s ktime_job_ms_med=%s jobs=%u "
           "jobkind=%s correct=%s maxerr=%d\n",
-          va->name, va->n, o->passes, va->reads, va->linear, pt->window_req, s_win, pt->extra,
+          va->name, variant_n(va, o), o->passes, va->reads, va->linear, pt->window_req, s_win, pt->extra,
           o->bits, s_pctl, s_temps, s_pa, s_dout, s_spill, done, o->width, o->height, wall_med,
           s_gpu_frame, s_gpu_job, s_gpu_ktime, jb ? jb->n : 0, jobkind, good ? "yes" : "no",
           maxerr);
@@ -1068,6 +1239,8 @@ measure(const struct variant *va, const struct coefs *c, const struct options *o
           va->reads, va->linear, pt->window_req, s_win, o->bits, s_pctl, s_temps, s_pa,
           pt->extra, s_spill, done, wall_med, s_gpu_frame, s_gpu_job, jb ? jb->n : 0, jobkind,
           good ? "yes" : "no", maxerr);
+   if (o->perf)
+      perf_report(va->name, st.window, &b->render);
    fflush(stdout);
    return good;
 }
@@ -1105,7 +1278,7 @@ run_variant(const struct variant *va, const struct options *o, struct ring *ring
       good = 0;
       goto out;
    }
-   make_coefs(&c, va->n, o->passes);
+   make_coefs(&c, variant_n(va, o), o->passes, va->hit);
    if (make_fs(va, &c, fs)) {
       fprintf(out_err, "sgx_regpress544: %s: shader source too long\n", va->name);
       good = 0;
@@ -1126,6 +1299,10 @@ run_variant(const struct variant *va, const struct options *o, struct ring *ring
       goto out;
    }
    glUseProgram(prog);
+   if (va->pure) {
+      glUniform1fv(glGetUniformLocation(prog, PURE_UA_NAME), COEF_A_PERIOD, c.a);
+      glUniform1fv(glGetUniformLocation(prog, PURE_UB_NAME), COEF_B_PERIOD, c.b);
+   }
    if (va->reads) {
       glActiveTexture(GL_TEXTURE0 + TEX_UNIT);
       if (va->kind == KIND_CHAIN) {
@@ -1203,6 +1380,7 @@ static int
 is_option(char **argv, int i)
 {
    return strchr(argv[i], '=') || argv[i][0] == '-' || !strcmp(argv[i], "notime") ||
+          !strcmp(argv[i], "perf") ||
           !strcmp(argv[i - 1], "--dump");
 }
 
@@ -1237,7 +1415,7 @@ dump(const char *dir, int argc, char **argv, const struct options *o)
 
       if (!selected(argc, argv, va))
          continue;
-      make_coefs(&c, va->n, o->passes);
+      make_coefs(&c, variant_n(va, o), o->passes, va->hit);
       if (make_fs(va, &c, fs))
          return 1;
       snprintf(path, sizeof(path), "%s/%s.frag", dir, va->name);
@@ -1281,6 +1459,10 @@ parse_options(int argc, char **argv, struct options *o)
          o->budget_s = (unsigned)atoi(a + strlen("budget="));
       else if (!strncmp(a, "dbg=", strlen("dbg=")))
          o->dbg_path = a + strlen("dbg=");
+      else if (!strncmp(a, "steps=", strlen("steps=")))
+         o->steps = (unsigned)atoi(a + strlen("steps="));
+      else if (!strcmp(a, "perf"))
+         o->perf = 1;
       else if (!strncmp(a, "bits=", strlen("bits=")))
          o->bits = atoi(a + strlen("bits="));
       else if (!strncmp(a, "windows=", strlen("windows="))) {
@@ -1295,7 +1477,8 @@ parse_options(int argc, char **argv, struct options *o)
    }
    if (!o->frames || o->frames > MAX_FRAMES || o->passes < MIN_PASSES || o->passes > MAX_PASSES ||
        !o->width || !o->height || o->width > MAX_SIDE_PX || o->height > MAX_SIDE_PX ||
-       (o->bits != BITS_TABLE && (o->bits < 0 || o->bits > PCTL_B22_24_VAL_MAX)))
+       (o->bits != BITS_TABLE && (o->bits < 0 || o->bits > PCTL_B22_24_VAL_MAX)) ||
+       o->steps > MAX_COEFS)
       return -1;
    return 0;
 }

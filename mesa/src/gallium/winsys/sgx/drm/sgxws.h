@@ -133,6 +133,10 @@ struct sgxws_zls_flat {
    float depth;
 };
 
+/* the targets past the first one render may store to (sgxws_target.also_va): the SGX544's end-of-tile
+ * task ran five PBE emits a tile, so four targets and the pad emit */
+#define SGXWS_TARGETS_ALSO_MAX 3u
+
 struct sgxws_target {
    uint32_t va;     /* BGRA8888, top row first */
    uint32_t stride; /* in pixels; even, or 1 */
@@ -171,6 +175,9 @@ struct sgxws_target {
     * render that doesn't clear its color: its memory at va, nearest and clamped, 1:1. T2 (the
     * base) 0: none, and such a render starts from color 0 */
    uint32_t tex544[4];
+   /* the words are there for a frame split in two (its second render loads what the first drew)
+    * and this render needn't load: its color isn't kept */
+   bool split_load_only;
    /* SGX_DEBUG=fprint: the target's content hash (or GPU/imported marker),
     * folded into the job hash in place of T2 */
    uint64_t tex_fprint;
@@ -179,6 +186,13 @@ struct sgxws_target {
     * false: any tile may */
    bool partial;
    struct sgxws_tile_mask damage;
+   /* SGX544: more targets each tile's pixels are stored to as well, one PBE emit each
+    * (sgx544_eot_task_targets): of the render's size and the target's format, at also_va[k] with
+    * rows also_stride[k] pixels apart (even). One sample only. For a clear of several color
+    * attachments to one color in one render: the pixel program's o0 is the one color each emit
+    * stores. The caller names their buffers (sgxws_use_bo). */
+   uint32_t also_va[SGXWS_TARGETS_ALSO_MAX], also_stride[SGXWS_TARGETS_ALSO_MAX];
+   uint8_t n_also;
 };
 
 /* A GPU reset since sgxws_reset_status last asked: this context's job
@@ -210,7 +224,7 @@ sgxws_zls_pixels(uint32_t w, uint32_t h, bool ht)
  * set `set` (the vertex program's outputs from o4 on, set by set), comps
  * F32 components into the next comps pa registers */
 #define SGXWS_544_ITERS_MAX 8u
-#define SGXWS_544_SA_MAX    16u /* sa values a pixel secondary writes (SGX544_SECONDARY_SA_MAX) */
+#define SGXWS_544_SA_MAX    23u /* sa values a pixel secondary writes (SGX544_SECONDARY_SA_MAX) */
 /*
  * A spilling pixel program's scratch (docs/porting/sgx2-spilling.md): each instance's slot
  * is picked by a key from the special registers (SGX_SPILL_KEY); a draw whose keys times slot
@@ -226,6 +240,9 @@ sgxws_zls_pixels(uint32_t w, uint32_t h, bool ht)
  * sets beside a sample merged after them (SGX544_PRIMARY_DOUTIS_MAX: the texture's words follow) */
 #define SGXWS_544_PIXEL_ITERS_MAX  8u
 #define SGXWS_544_MERGED_ITERS_MAX 4u
+/* a pixel task's list with two samples beside one varying (pds_two_samples): the varying, then
+ * the two samples */
+#define SGXWS_544_TWO_SAMPLE_ITERS 3u
 /* the textures a pixel task samples, one DOUTI and DOUTT each (SGX544_PDS_SAMPLES_MAX) */
 #define SGXWS_544_SAMPLES_MAX 2u
 struct sgxws_sample544 {
@@ -318,6 +335,9 @@ struct sgxws_prog {
     * test words to sa<kill_sa544> and sa<kill_sa544 + 1> */
    bool kill544;
    uint32_t kill_sa544;
+   /* SGX544 fragment that writes its depth: depthf in the kill's place (kill544 set too, its two
+    * sa words the same), drawn in SGXWS_PASS_TYPE_VAL_DEPTH_FEEDBACK */
+   bool depth544;
    /* SGX544 vertex: each set's components (o4 on, set by set), 0 past the last */
    uint8_t set_comps544[SGXWS_544_ITERS_MAX];
    /* both: */
@@ -398,6 +418,9 @@ struct sgxws_rect {
 #define SGXWS_PASS_TYPE_VAL_OPAQUE      0u
 #define SGXWS_PASS_TYPE_VAL_TRANSLUCENT 1u
 #define SGXWS_PASS_TYPE_VAL_PUNCH_THROUGH 4u /* a discarding program's (the stock driver's) */
+/* a program that writes its depth with depthf (usse2-isa.md "Writing pixel depth": 5 and 4 both
+ * write it on the A31, 0 does not; 5 is the SGX545's for gl_FragDepth) */
+#define SGXWS_PASS_TYPE_VAL_DEPTH_FEEDBACK 5u
 
 struct sgxws_state {
    uint32_t depth_func; /* 0 = depth test off */
@@ -428,6 +451,11 @@ struct sgxws_state {
    bool depth_bias;
    int32_t bias_units;
    float bias_factor;
+   /* SGX544: bias_unit set, the render's polygon-offset unit, 2^(bias_unit_log2 + 23) float32
+    * steps at the depth (0x0424, DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS); a draw with another
+    * ends the render. Unset: the kernel's default unit. sgxws_bias_unit_ok: whether it is taken */
+   bool bias_unit;
+   int8_t bias_unit_log2;
    /* occlusion queries: 0, or 1 + the ISP visibility register (0-7) the
     * draw's visible samples are counted in (ISPB VISTEST and VISREG); the
     * frame's counters reach sgxws_vis_counts(sgxws_vis_slot()) */
@@ -494,6 +522,10 @@ struct sgxws_draw {
    const struct sgxws_prog *vs, *fs;
    const struct sgxws_state *state;
    const uint32_t *fs_consts; /* fs->sec_dwords dwords */
+   /* an SGX544 pixel program's own sa values for this draw (fs->n_xsa544 of them: its hoisted uniform
+    * expressions worked out from the draw's values, a program drawn with other values); NULL:
+    * fs->xsa544, those it was made with */
+   const uint32_t *fs_xsa;
    const uint32_t *vs_consts; /* vs->const_dwords dwords */
    const uint32_t (*tex)[4];  /* per sampler unit: the DOUTT words T0-T3; on an SGX544
                                  * per sample (fs->sample544[k]): the words of its texture */
@@ -943,6 +975,15 @@ void sgxws_drop_frame(struct sgxws_ctx *c);
 /* wait for every submitted render.  On a core that isn't host-tiled the
  * waits go on past timeout_ms while jobs finish (frame_wait) */
 int sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms);
+/* the context's next kick waits for the sync file fd on the GPU (a dependency
+ * of its job in the kernel), not the CPU: fd is merged with any given since the
+ * last kick, and stays the caller's. Until a kick takes it, sgxws_wait_idle
+ * waits for it on the CPU (a CPU command after the wait, or a submit with
+ * nothing to kick). 0, or a negative errno (the caller waits on the CPU) */
+int sgxws_ctx_wait_fence(struct sgxws_ctx *c, int fd);
+/* the dependencies no kick has taken yet, waited for on the CPU with no
+ * timeout, as the waits they stand for (0, or a negative errno) */
+int sgxws_ctx_fence_wait(struct sgxws_ctx *c);
 /* wait for the renders up to kick number seq (0 when done; timeout 0 polls) */
 int sgxws_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms);
 /* the syncobj (on the device's fd) and its timeline point that kick seq signals, for a client's
@@ -967,6 +1008,8 @@ bool sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq);
  * used again SGXWS_VIS_SLOTS frames later.  -1: none (no memory). */
 #define SGXWS_VIS_SLOTS 128
 bool sgxws_vis_ok(struct sgxws_dev *d);
+/* whether the kernel takes a render's polygon-offset unit (sgxws_state.bias_unit) */
+bool sgxws_bias_unit_ok(struct sgxws_dev *d);
 
 /* 1 when a render has finished since the GPU last powered up, 0 when none
  * has (an SGX545's first one interpolates its first primitives' varyings

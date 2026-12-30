@@ -751,6 +751,29 @@ test_words(void)
    check("end-of-tile r2 for pitch 112 (0x37)", w[6], 0x37u | 2u << 21);
    sgx544_eot_task(T_TARGET, 99, 99, 104, 1, w);
    check("end-of-tile r2 for pitch 104 (0x33)", w[6], 0x33u | 2u << 21);
+   /* several targets (sgx544-a31.md "Several color targets on the A31"): one target is the
+    * end-of-tile task; two get the pad emit (r4 1, r5 0) at the end, the second target's emit
+    * not ending and with r5 b31; the first target's limm words are the single task's */
+   {
+      const struct sgx544_eot_target to[2] = {{T_TARGET, T_SIZE_PX}, {T_TARGET + T_SIZE_PX, T_SIZE_PX}};
+      const unsigned emit_words = 2u * (SGX544_EOT_REGS + 1u);
+      uint32_t wt[SGX544_EOT_TARGETS_TASK_WORDS], w1[SGX544_EOT_TASK_WORDS];
+      unsigned nt = sgx544_eot_task_targets(to, 1, T_SIZE_PX, T_SIZE_PX, wt),
+               n1 = sgx544_eot_task(T_TARGET, T_SIZE_PX, T_SIZE_PX, T_SIZE_PX, 1, w1);
+
+      check("one target: the end-of-tile task's words", nt, n1);
+      check("one target: the same words", !memcmp(wt, w1, n1 * sizeof(*w1)), 1);
+      nt = sgx544_eot_task_targets(to, 2, T_SIZE_PX, T_SIZE_PX, wt);
+      check("two targets: three emits", nt, 2u + 3u * emit_words);
+      check("two targets: the first emit doesn't end", wt[2 + emit_words - 1],
+            SGX544_EMIT_HI_RAW_PBE & ~SGX544_EMIT_HI_END_FLAG);
+      check("two targets: the second doesn't end", wt[2 + 2 * emit_words - 1],
+            SGX544_EMIT_HI_RAW_PBE & ~SGX544_EMIT_HI_END_FLAG);
+      check("two targets: the pad ends", wt[nt - 1], SGX544_EMIT_HI_RAW_PBE);
+      check("two targets: the first's r1 is the first's", wt[4], w1[4]);
+      check("six emits are refused", sgx544_eot_task_targets(to, SGX544_EOT_EMITS_MAX + 1, T_SIZE_PX,
+                                                            T_SIZE_PX, wt), 0);
+   }
    n = sgx544_eor_task(w);
    compare("end-of-render task", w, n, gold_eor, ARRAY_LEN(gold_eor), NULL);
 
@@ -960,7 +983,7 @@ test_pixel_secondary(void)
             va / SGX544_PDS_STATE_ADDR_UNIT_BYTES);
       check("one-value secondary: state word declares 8 data words", FIELD_GET(SGX544_PDS_STATE_DATA_MASK, sw),
             code / SGX544_PDS_STATE_DATA_UNIT_WORDS);
-      check("pixel secondary of sixteen: data words fit the state word",
+      check("pixel secondary of SGX544_SECONDARY_SA_MAX: data words fit the state word",
             SGX544_PIXEL_SECONDARY_DATA_WORDS(SGX544_SECONDARY_SA_MAX) / SGX544_PDS_STATE_DATA_UNIT_WORDS <=
                FIELD_GET(SGX544_PDS_STATE_DATA_MASK, SGX544_PDS_STATE_DATA_MASK), 1);
    }
@@ -1638,6 +1661,10 @@ test_sampled(void)
    /* the state words: the data words over 4 in b27-31, over the address in 16-byte
     * units: the stock programs at 0x70008020 had 0x0f000802 for 4 data words */
    check("state word, 8 data words", sgx544_pds_sized_word(0x70008020, 8), 0x17000802);
+   check("state word, five iterations", sgx544_pds_iterated_word(0x70008020, 5),
+         sgx544_pds_primary_word(0x70008020));
+   check("state word, six iterations", sgx544_pds_iterated_word(0x70008020, 6),
+         sgx544_pds_sized_word(0x70008020, 12));
    check("state word, 16 data words", sgx544_pds_sized_word(0x70008020, 16), 0x27000802);
    /* none or too many: no program */
    check("no samples", sgx544_primary_sampled(task, &one, 0, w, &data), 0);
@@ -2035,9 +2062,26 @@ test_merged(void)
    s.iter_f16 = true;
    check("merged, an F16 set: refused", sgx544_primary_merged(task, plain, 3, &s, w, &data), 0);
 }
+/* The device's cores as the arrays are laid out for: the kernel's count up to the family's
+ * sixteen, the A31's two for an older kernel's 0 or a count past sixteen */
+static void
+test_dev_cores(void)
+{
+   check("dev cores: 0 (an older kernel)", sgx544_dev_cores(0), SGX544_TA_CORES_DEFAULT);
+   check("dev cores: one", sgx544_dev_cores(1), 1);
+   check("dev cores: the A31's two", sgx544_dev_cores(2), 2);
+   check("dev cores: the Exynos 5410's three", sgx544_dev_cores(3), 3);
+   check("dev cores: eight", sgx544_dev_cores(8), 8);
+   check("dev cores: sixteen", sgx544_dev_cores(SGX544_TA_CORES_MAX), SGX544_TA_CORES_MAX);
+   check("dev cores: past sixteen", sgx544_dev_cores(SGX544_TA_CORES_MAX + 1), SGX544_TA_CORES_DEFAULT);
+   check("region cores: sixteen, a TA pass", sgx544_region_cores(SGX544_TA_CORES_MAX, true),
+         SGX544_TA_CORES_MAX);
+   check("region cores: sixteen, the 3D alone", sgx544_region_cores(SGX544_TA_CORES_MAX, false), 1);
+}
 int
 main(void)
 {
+   test_dev_cores();
    test_words();
    test_limm_memo();
    test_iterated();

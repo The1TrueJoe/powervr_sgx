@@ -274,21 +274,35 @@ sgx_tex544_rows_need(struct sgx_screen *screen, struct sgx_resource *res)
 }
 
 bool
-sgx_ms_texture_format(enum pipe_format format)
+sgx_ms_texture_format(const struct sgx_screen *screen, enum pipe_format format)
 {
    return sgx_tex_format(format) && !util_format_is_depth_or_stencil(format) &&
           !util_format_is_pure_integer(format) && !sgx_tex_raw32(format) &&
-          !sgx_rt8_format(format) && util_format_get_blocksize(format) <= 4;
+          !sgx_rt8_format(screen, format) && util_format_get_blocksize(format) <= 4;
+}
+
+bool
+sgx_ms_float_rb_format(const struct sgx_screen *screen, enum pipe_format format)
+{
+   return screen->core->usse == SGX_USSE2 && sgx_es3_544(screen->core) &&
+          (format == PIPE_FORMAT_R16_FLOAT || format == PIPE_FORMAT_R16G16_FLOAT ||
+           format == PIPE_FORMAT_R11G11B10_FLOAT || format == PIPE_FORMAT_R16G16B16A16_FLOAT ||
+           format == PIPE_FORMAT_R32_FLOAT || format == PIPE_FORMAT_R32G32_FLOAT ||
+           format == PIPE_FORMAT_R32G32B32A32_FLOAT);
 }
 
 bool
 sgx_ms_texture(const struct pipe_resource *t)
 {
+   if (t->nr_samples > 1 && t->target == PIPE_TEXTURE_2D &&
+       !(t->flags & PIPE_RESOURCE_FLAG_TEXTURING_MORE_LIKELY) &&
+       sgx_ms_float_rb_format(sgx_screen(t->screen), t->format))
+      return true;
    return t->nr_samples > 1 &&
           (t->flags & PIPE_RESOURCE_FLAG_TEXTURING_MORE_LIKELY) &&
           (t->target == PIPE_TEXTURE_2D ||
            t->target == PIPE_TEXTURE_2D_ARRAY) &&
-          sgx_ms_texture_format(t->format);
+          sgx_ms_texture_format(sgx_screen(t->screen), t->format);
 }
 
 static struct pipe_resource *
@@ -305,9 +319,14 @@ sgx_resource_create(struct pipe_screen *pscreen,
    *prsc = *templ;
    pipe_reference_init(&prsc->reference, 1);
    prsc->screen = pscreen;
+   /* the SGX544's sRGB R8 and RG8 are never targets (sgx_is_format_supported), whatever st binds
+    * them as: sampled from texels kept decoded (sgx544_tex_srgb_half) */
+   if (screen->core->usse == SGX_USSE2 &&
+       (templ->format == PIPE_FORMAT_R8_SRGB || templ->format == PIPE_FORMAT_R8G8_SRGB))
+      prsc->bind &= ~PIPE_BIND_RENDER_TARGET;
 
    /* a multisample texture: its samples are a texture of their own */
-   if (sgx_ms_texture(templ)) {
+   if (sgx_ms_texture(prsc)) {
       struct pipe_resource t = *templ;
 
       t.width0 = 2 * templ->width0;
@@ -315,7 +334,9 @@ sgx_resource_create(struct pipe_screen *pscreen,
       t.last_level = 0;
       t.nr_samples = t.nr_storage_samples = 0;
       t.bind |= PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
-      t.flags |= SGX_RESOURCE_LINEAR;
+      /* (a float renderbuffer's: a texture as its 1-sample twin is, F32 planes a pass each) */
+      if (!sgx_ms_float_rb_format(screen, templ->format))
+         t.flags |= SGX_RESOURCE_LINEAR;
       res->ms = sgx_resource_create(pscreen, &t);
       if (!res->ms)
          goto fail;
@@ -1017,9 +1038,13 @@ static void
 target_load544(const struct sgx_screen *screen, const struct sgx_resource *res, unsigned w,
                unsigned h, struct sgxws_target *t)
 {
-   /* (an R8 or RG8 target's words are BGRA8888 ones: sgx544_tex_rt8) */
-   const enum pipe_format format =
-      sgx544_tex_rt8(&res->base) ? PIPE_FORMAT_B8G8R8A8_UNORM : res->base.format;
+   /* (an R8 or RG8 target's words are BGRA8888 ones: sgx544_tex_rt8; a target drawn a plane a
+    * channel is loaded a plane at a time, whatever its texel is: sgx544_rt_words) */
+   const enum pipe_format format = sgx544_tex_rt8(&res->base) ||
+                                         sgx544_rt_bytes(res->base.format)
+                                      ? PIPE_FORMAT_B8G8R8A8_UNORM
+                                   : sgx544_rt_words(res->base.format) ? PIPE_FORMAT_R32_FLOAT
+                                                                        : res->base.format;
 
    if (screen->core->usse != SGX_USSE2 || !t->t1_layout ||
        !sgx544_tex_target_words(format, w, h, t->va, t->stride, t->tex544))
@@ -1155,7 +1180,7 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
     * volume's 2D stand-in, which set_framebuffer_state filled with the layer
     * and the context stores back into it (sgx_resource_vol_store).  A
     * host-tiled core (SGX530) has no volumes and keeps the refusal. */
-   if (sgx_tex_volume(&res->base)) {
+   if (sgx_tex_layer_rt(&res->base)) {
       if (screen->core->host_tiled || !res->vol_rt)
          return false;
       res->targeted = true;
@@ -1216,8 +1241,9 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
    case PIPE_FORMAT_R8_SINT:
    case PIPE_FORMAT_R8G8_UINT:
    case PIPE_FORMAT_R8G8_SINT:
-      t->pbe_format = 1;
-      t->t1_format = 0x0d;
+      /* (the SGX544's program packs R, G, B, A bytes, stored as they are: sgx544_rt_bytes) */
+      t->pbe_format = screen->core->usse == SGX_USSE2 ? SGX544_PBE_FORMAT_VAL_BGRA8888 : 1;
+      t->t1_format = screen->core->usse == SGX_USSE2 ? SGX544_T1_FORMAT_VAL_RGBA8888 : 0x0d;
       t->raw = true;
       break;
    /* R32: the program's word is the value, which format 0 stores as it is;
@@ -1279,7 +1305,7 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       bool twiddled = sgx_tex_twiddled(&res->base, w, h) && h > 1;
 
       t->va = res->bo.va + sgx_tex_offset(&res->base, level, layer);
-      t->stride = twiddled ? w : sgx_tex_row_pitch(&res->base, w, h);
+      t->stride = twiddled ? w : sgx_tex_target_pitch(&res->base, w, h);
       t->t1_layout = twiddled ? 0 : 3;
       /* a flat chain's level: rows of an even pitch, which the PBE takes
        * (pitch / 2 - 1) and the background object reads back strided */
@@ -1290,13 +1316,12 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
        * loaded back through 0x0c (sgx_tex_word_chain) */
       if (sgx_tex_word_chain(&res->base))
          t->t1_format = 0x0c;
-      else if (sgx_tex_word32(res->base.format)) {
-         t->stride = align(w, 32);
+      else if (sgx_tex_word32(res->base.format))
          t->t1_layout = SGX_TEXSTATE_LAYOUT_STRIDED;
-      }
       sgxws_bo_prepare_target(screen->dev,
                               &res->bo); /* (the caller holds the lock) */
       res->rendered |= 1u << level;
+      res->render_gen544++;
       sgx_tex544_rows_used(res);
       spares_stale(res); /* the render isn't in the spares */
       if (level == res->cube0_level)
@@ -1410,6 +1435,8 @@ zls_read_rows(struct sgx_resource *res, uint32_t w, uint32_t h)
    enum pipe_format f = res->base.format;
    const struct util_format_description *d = util_format_description(f);
    const bool has_z = util_format_has_depth(d), has_s = util_format_has_stencil(d);
+   /* (a float depth, which the sampler has as such a word, is a float in the CPU copy) */
+   const bool z24 = f == PIPE_FORMAT_Z24X8_UNORM || f == PIPE_FORMAT_Z24_UNORM_S8_UINT;
    const uint32_t *depth = (const uint32_t *)res->zls.map;
    const uint8_t *st = (const uint8_t *)res->zls.map +
                        (size_t)zls_plane_pixels(res, res->zls_w, res->zls_h) * sizeof(*depth);
@@ -1425,7 +1452,7 @@ zls_read_rows(struct sgx_resource *res, uint32_t w, uint32_t h)
       uint8_t *row = (uint8_t *)res->data + y * res->stride;
 
       sgx544_depth_row(depth, has_s ? st : NULL, res->zls_w, y, w, zr, sr);
-      if (has_z && sgx544_tex_is_z24(f)) {
+      if (z24) {
          sgx544_z24_from_f32((uint32_t *)row, zr, w); /* (the stencil byte 0, written next) */
       } else if (has_z) {
          util_format_pack_z_float(f, row, (const float *)zr, w);
@@ -1666,6 +1693,7 @@ sgx544_depth_target_sampled(const struct sgx_resource *res)
 #define DEPTH_RAW_VAL_OFF         0
 #define DEPTH_RAW_WIDTH_ONE_BLOCK 1024u /* a block of 32 x 32 a row */
 #define DEPTH_RAW_WIDTH_TWO       2048u /* two of them */
+#define DEPTH_RAW_WIDTH_FOUR      4096u /* four: a target past 2048 x 2048 (3072 x 3072 is 4608 rows of two) */
 DEBUG_GET_ONCE_NUM_OPTION(sgx_depth_raw, "SGX_DEPTH_RAW", DEPTH_RAW_VAL_OFF)
 /* SGX_DEPTH_RAW_DUMP: a file the CPU's view of that image is written to when a map reads the depth */
 DEBUG_GET_ONCE_OPTION(sgx_depth_raw_dump, "SGX_DEPTH_RAW_DUMP", NULL)
@@ -1675,7 +1703,7 @@ sgx_resource_zls_image(const struct sgx_resource *res, struct sgx_zls_image *img
 {
    const unsigned width = debug_get_option_sgx_depth_raw();
 
-   if (width != DEPTH_RAW_WIDTH_ONE_BLOCK && width != DEPTH_RAW_WIDTH_TWO)
+   if (width != DEPTH_RAW_WIDTH_ONE_BLOCK && width != DEPTH_RAW_WIDTH_TWO && width != DEPTH_RAW_WIDTH_FOUR)
       return false;
    if (!sgx544_depth_target_sampled(res) || !sgxws_bo_valid(&res->zls) || !res->zls_w ||
        res->zls_samples > 1 || res->base.target != PIPE_TEXTURE_2D || res->base.array_size > 1)
@@ -1692,7 +1720,7 @@ sgx_resource_zls_image(const struct sgx_resource *res, struct sgx_zls_image *img
 #define DEPTH_INPLACE_VAL_TWO 2 /* a test's: the image two blocks a row whatever its height */
 DEBUG_GET_ONCE_NUM_OPTION(sgx_depth_inplace, "SGX_DEPTH_INPLACE", DEPTH_INPLACE_VAL_ON)
 /* SGX_DEPTH_PCF: LINEAR depth textures are filtered (SGX_DEPTH_PCF_VAL_*), by default in the shared form (GL
- * asks a LINEAR depth read to be filtered; a tablet run: right on the hardware, 22% cheaper than TAPS). At 0 a LINEAR one gives its
+ * asks a LINEAR depth read to be filtered; job-pcf: right on the hardware, 22% cheaper than TAPS). At 0 a LINEAR one gives its
  * nearest texel, as the sampled copy's bytes always did */
 DEBUG_GET_ONCE_NUM_OPTION(sgx_depth_pcf, "SGX_DEPTH_PCF", SGX_DEPTH_PCF_VAL_DEFAULT)
 
@@ -1782,8 +1810,11 @@ sgx_resource_depth_inplace(struct sgx_context *ctx, struct sgx_resource *res, st
       return false;
    const uint32_t pixels = zls_plane_pixels(res, res->zls_w, res->zls_h);
 
+   /* as narrow as the texture word's height lets it be */
    if (DIV_ROUND_UP(pixels, width) > SGX544_T1_SIZE_MAX)
       width = DEPTH_RAW_WIDTH_TWO;
+   if (DIV_ROUND_UP(pixels, width) > SGX544_T1_SIZE_MAX)
+      width = DEPTH_RAW_WIDTH_FOUR;
    if (DIV_ROUND_UP(pixels, width) > SGX544_T1_SIZE_MAX)
       return false;
    zls_kick(ctx, res);
@@ -2377,6 +2408,15 @@ vol_layer_rows(struct sgx_resource *res, unsigned level, unsigned layer,
           (size_t)layer * *stride * h;
 }
 
+/* the format prsc is rendered as: its rt8's, or its own */
+static enum pipe_format
+sgx_target_format(const struct pipe_resource *prsc)
+{
+   const enum pipe_format f = sgx_rt8_format(sgx_screen(prsc->screen), prsc->format);
+
+   return f ? f : prsc->format;
+}
+
 void
 sgx_resource_vol_prepare(struct sgx_context *ctx, struct pipe_resource *prsc,
                          unsigned level, unsigned layer)
@@ -2393,7 +2433,7 @@ sgx_resource_vol_prepare(struct sgx_context *ctx, struct pipe_resource *prsc,
    if (!res->vol_rt) {
       struct pipe_resource templ = {
          .target = PIPE_TEXTURE_2D,
-         .format = prsc->format,
+         .format = sgx_target_format(prsc),
          .width0 = prsc->width0,
          .height0 = prsc->height0,
          .depth0 = 1,
@@ -2414,10 +2454,9 @@ sgx_resource_vol_prepare(struct sgx_context *ctx, struct pipe_resource *prsc,
    if (sgxws_bo_wait(&rt->bo, 2000))
       fprintf(stderr, "sgx: a render into a volume's layer did not finish\n");
    src = vol_layer_rows(res, level, layer, &src_stride);
-   dst_stride = util_format_get_stride(prsc->format, prsc->width0);
-   for (unsigned y = 0; y < h; y++)
-      memcpy((uint8_t *)rt->data + y * dst_stride, src + y * src_stride,
-             src_stride);
+   dst_stride = util_format_get_stride(rt->base.format, prsc->width0);
+   util_format_translate(rt->base.format, rt->data, dst_stride, 0, 0, prsc->format, src, src_stride, 0, 0, w,
+                         h);
    sgx_tex_encode_box(rt, 0, 0, 0, 0, w, h);
    sgx_tex_update_fprint(rt);
    rt->rendered = 0;
@@ -2445,11 +2484,10 @@ sgx_resource_vol_store(struct sgx_context *ctx)
    if (sgxws_bo_wait(&rt->bo, 2000))
       fprintf(stderr, "sgx: a render into a volume's layer did not finish\n");
    sgx_tex_decode_box(rt, 0, 0, 0, 0, w, h);
-   src_stride = util_format_get_stride(res->base.format, res->base.width0);
+   src_stride = util_format_get_stride(rt->base.format, res->base.width0);
    dst = vol_layer_rows(res, level, layer, &dst_stride);
-   for (unsigned y = 0; y < h; y++)
-      memcpy(dst + y * dst_stride, (const uint8_t *)rt->data + y * src_stride,
-             dst_stride);
+   util_format_translate(res->base.format, dst, dst_stride, 0, 0, rt->base.format, rt->data, src_stride, 0,
+                         0, w, h);
    /* into the volume's interleaved slices, past the renders sampling it */
    tex_write(ctx, res, level, layer, 0, 0, w, h, NULL, 0);
    ctx->vol_dirty = false;
@@ -2968,12 +3006,30 @@ sgx_transfer_map_host_timed(struct pipe_context *pctx, struct pipe_resource *prs
 }
 
 /* 16-bit unorm render targets at 8 bits (sgx_resource.rt8); SGX_NO_RT8=1:
- * in their F32 planes, a pass a channel */
+ * in their F32 planes, a pass a channel. And on the SGX544, whose end-of-tile task stores BGRA8888
+ * words alone, OpenGL ES 3.0's other renderable formats of 8 bits a channel or less: st keeps a
+ * GL_RGB565, GL_RGB5_A1 or GL_SRGB8_ALPHA8 texture as those, not knowing it will be a target */
 DEBUG_GET_ONCE_BOOL_OPTION(sgx_no_rt8, "SGX_NO_RT8", false)
 
 enum pipe_format
-sgx_rt8_format(enum pipe_format format)
+sgx_rt8_format(const struct sgx_screen *screen, enum pipe_format format)
 {
+   /* (as sgx_is_format_supported offers them there) */
+   if (screen->core->usse == SGX_USSE2) {
+      if (!sgx_es3_544(screen->core))
+         return PIPE_FORMAT_NONE;
+      switch (format) {
+      case PIPE_FORMAT_B5G6R5_UNORM:
+         return PIPE_FORMAT_B8G8R8X8_UNORM;
+      case PIPE_FORMAT_B5G5R5A1_UNORM:
+      case PIPE_FORMAT_B4G4R4A4_UNORM:
+         return PIPE_FORMAT_B8G8R8A8_UNORM;
+      case PIPE_FORMAT_R8G8B8A8_SRGB:
+         return PIPE_FORMAT_B8G8R8A8_SRGB;
+      default:
+         return PIPE_FORMAT_NONE;
+      }
+   }
    /* R16 and RG16 at RGBX8, not R8 or RG8: those write their channels
     * alone, a read-modify-write of the tile that makes them slower; X keeps
     * the alpha a DST_ALPHA blend reads at 1.  The channels they lack are
@@ -3019,8 +3075,11 @@ rt8_carry(struct pipe_context *pctx, struct pipe_resource *from,
 struct pipe_resource *
 sgx_resource_rt8(struct pipe_context *pctx, struct sgx_resource *res)
 {
-   enum pipe_format f = sgx_rt8_format(res->base.format);
+   enum pipe_format f = sgx_rt8_format(sgx_screen(pctx->screen), res->base.format);
 
+   /* (an SGX544 texture drawn into through a stand-in: that is of format f, sgx_resource_vol_prepare) */
+   if (sgx_tex_layer_rt(&res->base) && sgx_screen(pctx->screen)->core->usse == SGX_USSE2)
+      return NULL;
    if (res->rt8 || !f || res->shared || res->wrapped || res->plane_format ||
        debug_get_option_sgx_no_rt8())
       return res->rt8;

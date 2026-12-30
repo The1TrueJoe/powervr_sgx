@@ -370,6 +370,14 @@ sgx544_pds_sized_word(uint32_t pds_va, unsigned data_words)
           FIELD_PREP(SGX544_PDS_STATE_DATA_MASK, data_words / SGX544_PDS_STATE_DATA_UNIT_WORDS);
 }
 
+uint32_t
+sgx544_pds_iterated_word(uint32_t pds_va, unsigned n_iters)
+{
+   if (n_iters <= SGX544_PRIMARY_ITERS_IN_ROWS_VAL)
+      return sgx544_pds_primary_word(pds_va);
+   return sgx544_pds_sized_word(pds_va, SGX544_PDS_ROW_WORDS * SGX544_PRIMARY_DATA_ROWS);
+}
+
 unsigned
 sgx544_primary_sampled(uint32_t task_w0, const struct sgx544_sample *s, unsigned n,
                        uint32_t out[SGX544_PRIMARY_SAMPLED_WORDS_MAX], unsigned *data_words)
@@ -393,6 +401,13 @@ sgx544_primary_sampled(uint32_t task_w0, const struct sgx544_sample *s, unsigned
    out[c++] = SGX544_PDS_RAW_DOUTU_SAMPLED;
    for (unsigned k = 0; k < n; k++) {
       bool f32 = s[k].iterate && !s[k].iter_f16; /* a highp varying beside it: F32 back */
+      /* two F32 samples beside one F32 varying (pds_two_samples): the first's DOUTI iterates it
+       * and is not the last, the second samples alone */
+      const bool two_f32 = n == SGX544_PDS_SAMPLES_MAX && s[0].iterate && !s[0].iter_f16 &&
+                           s[0].f32 && s[1].f32 && !s[1].iterate;
+      const bool second_f32 = two_f32 && k == 1;
+
+      f32 = f32 || second_f32;
       bool f16 = s[k].f16 || (s[k].iterate && s[k].iter_f16);
       uint32_t douti = s[k].iterate
                           ? sgx544_douti_iter_sample_word_prec(s[k].iter_set, s[k].iter_comps,
@@ -405,9 +420,14 @@ sgx544_primary_sampled(uint32_t task_w0, const struct sgx544_sample *s, unsigned
                                k == n - 1);
       uint32_t douti_movs = place[k].douti_movs, doutt_movs = place[k].doutt_movs;
 
-      /* the F16 words are known for the first sample only */
-      if (!douti || ((f16 || f32) && (k || n > 1)))
+      /* the F16 words are known for the first sample only, the F32 ones for the first and,
+       * beside a varying, the second (two_f32) */
+      if (!douti || ((f16 || f32) && (k || n > 1) && !two_f32) || (two_f32 && (f16 || s[k].proj || s[k].cube)))
          return 0;
+      /* (the first not the last: LAST alone cleared, b25 kept; clearing b25 too reset the GPU,
+       * in the jellyfish runs) */
+      if (two_f32 && k == 0)
+         douti &= ~SGX544_DOUTS_LAST_FLAG;
       if (f16) {
          douti_movs = SGX544_PDS_RAW_DOUTI_SAMPLE_FIRST_F16;
          doutt_movs = SGX544_PDS_RAW_DOUTT_FIRST_F16;
@@ -418,6 +438,15 @@ sgx544_primary_sampled(uint32_t task_w0, const struct sgx544_sample *s, unsigned
          douti_movs = (SGX544_PDS_RAW_DOUTI_SAMPLE_FIRST_F32 & ~SGX544_PDS_DOUTI_REGS_MASK) |
                       FIELD_PREP(SGX544_PDS_DOUTI_REGS_MASK, s[k].iter_comps - 1);
          doutt_movs = SGX544_PDS_RAW_DOUTT_FIRST_F32;
+         if (second_f32) {
+            /* a sample alone returning F32: both register fields the texel's four less one, as
+             * a sample alone returning F16 has both at its two less one (round 47) */
+            douti_movs = place[k].douti_movs |
+                         FIELD_PREP(SGX544_PDS_DOUTI_REGS_MASK, SGX544_SAMPLE_F32_REGS - 1) |
+                         FIELD_PREP(SGX544_PDS_DOUTI_TEXEL_REGS_MASK, SGX544_SAMPLE_F32_REGS - 1);
+            doutt_movs = place[k].doutt_movs |
+                         FIELD_PREP(SGX544_PDS_DOUTT_RETURN_MASK, SGX544_PDS_DOUTT_RETURN_VAL_F32);
+         }
       }
       if (s[k].iterate)
          out[SGX544_PRIMARY_DOUTU_W1_WORD] = SGX544_DOUTU_W1_RAW_SAMPLED_ITERATED;
@@ -581,7 +610,7 @@ usse2(uint32_t *w, const char *fmt, ...)
       mesa_loge("sgx: SGX544 \"%s\": %s", line, err);
       return false;
    }
-   word = sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544);
+   word = sgx2_isa_encode(&in, SGXWS_544_ISA_CORE);
    w[0] = (uint32_t)word;
    w[1] = (uint32_t)(word >> 32);
    return true;
@@ -606,7 +635,67 @@ struct usse2_memo_limm {
    const char *fmt;
    unsigned reg;
    struct sgx2_isa_instr in;
+   uint64_t base; /* its word with the immediate 0 */
+   bool fast;     /* its immediate spread from the tables (checked: usse2_imm_spread_init) */
 };
+
+/*
+ * A limm's immediate is bits of the word of their own: the word of imm is the word of 0 with the
+ * words of imm's bits XORed in (checked on the first form for every bit and a few values: else the
+ * encoder is asked each time). So the immediate's bits are spread a byte at a time from a table, a
+ * few loads a word, where the encoder takes thousands of instructions (a draw's state task is a limm
+ * a word of its block, sgx544_ta_state_task).
+ */
+#define USSE2_IMM_BYTES      4u
+#define USSE2_IMM_BYTE_BITS  8u
+#define USSE2_IMM_BYTE_VALUES 256u
+/* the values the spread is checked with beside each bit: patterns that mix the bytes */
+static const uint32_t usse2_imm_checks[] = {0xffffffffu, 0x80000001u, 0x12345678u, 0xdeadbeefu,
+                                            0x00ff00ffu, 0x7f800000u};
+static uint64_t usse2_imm_spread[USSE2_IMM_BYTES][USSE2_IMM_BYTE_VALUES];
+static int usse2_imm_spread_ok; /* 0 not tried, 1 good, -1 not linear: the encoder each time */
+
+static uint64_t
+usse2_limm_word(struct sgx2_isa_instr in, uint32_t imm)
+{
+   in.imm = imm;
+   return sgx2_isa_encode(&in, SGXWS_544_ISA_CORE);
+}
+
+static uint64_t
+usse2_imm_spread_word(uint32_t imm)
+{
+   uint64_t w = 0;
+
+   for (unsigned b = 0; b < USSE2_IMM_BYTES; b++)
+      w ^= usse2_imm_spread[b][(imm >> (b * USSE2_IMM_BYTE_BITS)) & (USSE2_IMM_BYTE_VALUES - 1)];
+   return w;
+}
+
+/* the spread tables from a parsed limm (under usse2_memo_lock) */
+static void
+usse2_imm_spread_init(const struct sgx2_isa_instr *in)
+{
+   const uint64_t zero = usse2_limm_word(*in, 0);
+   uint64_t bit[USSE2_IMM_BYTES * USSE2_IMM_BYTE_BITS];
+
+   for (unsigned i = 0; i < ARRAY_SIZE(bit); i++)
+      bit[i] = usse2_limm_word(*in, 1u << i) ^ zero;
+   for (unsigned b = 0; b < USSE2_IMM_BYTES; b++) {
+      for (unsigned v = 0; v < USSE2_IMM_BYTE_VALUES; v++) {
+         uint64_t w = 0;
+
+         for (unsigned i = 0; i < USSE2_IMM_BYTE_BITS; i++)
+            if (v >> i & 1)
+               w ^= bit[b * USSE2_IMM_BYTE_BITS + i];
+         usse2_imm_spread[b][v] = w;
+      }
+   }
+   usse2_imm_spread_ok = 1;
+   for (unsigned i = 0; i < ARRAY_SIZE(usse2_imm_checks); i++)
+      if ((zero ^ usse2_imm_spread_word(usse2_imm_checks[i])) != usse2_limm_word(*in, usse2_imm_checks[i]))
+         usse2_imm_spread_ok = -1;
+}
 
 static simple_mtx_t usse2_memo_lock = SIMPLE_MTX_INITIALIZER;
 static struct usse2_memo_line usse2_memo_lines[USSE2_MEMO_LINES_MAX];
@@ -620,7 +709,15 @@ usse2_const(uint32_t *w, const char *fmt)
 {
    bool ok = true;
    unsigned i;
+   /* (a line remembered: no lock, as usse2_limm's) */
+   const unsigned known = __atomic_load_n(&usse2_n_memo_lines, __ATOMIC_ACQUIRE);
 
+   for (i = 0; i < known; i++) {
+      if (usse2_memo_lines[i].fmt == fmt) {
+         memcpy(w, usse2_memo_lines[i].w, sizeof(usse2_memo_lines[i].w));
+         return true;
+      }
+   }
    simple_mtx_lock(&usse2_memo_lock);
    for (i = 0; i < usse2_n_memo_lines && usse2_memo_lines[i].fmt != fmt; i++)
       ;
@@ -630,7 +727,8 @@ usse2_const(uint32_t *w, const char *fmt)
       ok = usse2(w, "%s", fmt);
       if (ok && usse2_n_memo_lines < USSE2_MEMO_LINES_MAX) {
          usse2_memo_lines[usse2_n_memo_lines].fmt = fmt;
-         memcpy(usse2_memo_lines[usse2_n_memo_lines++].w, w, sizeof(usse2_memo_lines[0].w));
+         memcpy(usse2_memo_lines[usse2_n_memo_lines].w, w, sizeof(usse2_memo_lines[0].w));
+         __atomic_store_n(&usse2_n_memo_lines, usse2_n_memo_lines + 1, __ATOMIC_RELEASE);
       }
    }
    simple_mtx_unlock(&usse2_memo_lock);
@@ -645,30 +743,59 @@ usse2_limm(uint32_t *w, const char *fmt, unsigned reg, uint32_t imm)
    struct sgx2_isa_instr in;
    bool ok = true;
    unsigned i;
+   /* (a form remembered with its tables: no lock, nothing copied. An entry is whole before the count
+    * that covers it is published) */
+   const unsigned known = __atomic_load_n(&usse2_n_memo_limms, __ATOMIC_ACQUIRE);
 
+   for (i = 0; i < known; i++) {
+      const struct usse2_memo_limm *m = &usse2_memo_limms[i];
+
+      if (m->reg == reg && m->fmt == fmt && m->fast) {
+         const uint64_t word = m->base ^ usse2_imm_spread_word(imm);
+
+         w[0] = (uint32_t)word;
+         w[1] = (uint32_t)(word >> 32);
+         return true;
+      }
+   }
    simple_mtx_lock(&usse2_memo_lock);
    for (i = 0; i < usse2_n_memo_limms &&
                (usse2_memo_limms[i].fmt != fmt || usse2_memo_limms[i].reg != reg);
         i++)
       ;
+   uint64_t word = 0;
+   bool fast = false;
+
    if (i < usse2_n_memo_limms) {
       in = usse2_memo_limms[i].in;
+      word = usse2_memo_limms[i].base;
+      fast = usse2_memo_limms[i].fast;
    } else {
       char line[96], err[128];
 
       snprintf(line, sizeof(line), fmt, reg);
       ok = sgx2_isa_asm_line(line, &in, err, sizeof(err)) && in.opc == SGX2_ISA_OPC_LIMM;
-      if (!ok)
+      if (!ok) {
          mesa_loge("sgx: SGX544 \"%s\": %s", line, err);
-      else if (usse2_n_memo_limms < USSE2_MEMO_LIMMS_MAX)
-         usse2_memo_limms[usse2_n_memo_limms++] = (struct usse2_memo_limm){fmt, reg, in};
+      } else {
+         const uint64_t base = usse2_limm_word(in, 0);
+         bool good;
+
+         if (!usse2_imm_spread_ok)
+            usse2_imm_spread_init(&in);
+         good = usse2_imm_spread_ok > 0;
+         /* (each form its own check: the tables are the first's) */
+         for (unsigned c = 0; good && c < ARRAY_SIZE(usse2_imm_checks); c++)
+            good = (base ^ usse2_imm_spread_word(usse2_imm_checks[c])) == usse2_limm_word(in, usse2_imm_checks[c]);
+         if (usse2_n_memo_limms < USSE2_MEMO_LIMMS_MAX) {
+            usse2_memo_limms[usse2_n_memo_limms] = (struct usse2_memo_limm){fmt, reg, in, base, good};
+            __atomic_store_n(&usse2_n_memo_limms, usse2_n_memo_limms + 1, __ATOMIC_RELEASE);
+         }
+      }
    }
    simple_mtx_unlock(&usse2_memo_lock);
    if (ok) {
-      uint64_t word;
-
-      in.imm = imm;
-      word = sgx2_isa_encode(&in, SGX2_ISA_CORE_SGX544);
+      word = fast ? word ^ usse2_imm_spread_word(imm) : usse2_limm_word(in, imm);
       w[0] = (uint32_t)word;
       w[1] = (uint32_t)(word >> 32);
    }
@@ -714,14 +841,35 @@ sgx544_o0_word(uint32_t argb, unsigned chan)
    }
 }
 
+/* SGX544_CLEAR_NOPS=K (at most SGX544_CLEAR_NOPS_MAX): K nops run before the clear's output, taken
+ * from the tail after its end so the program keeps its size. A probe: the time a clear gains a nop
+ * says whether a clear's 3D is bound by its pixel program (every pixel runs it) or by the store */
+#define SGX544_CLEAR_NOPS_ENV "SGX544_CLEAR_NOPS"
+#define SGX544_CLEAR_NOPS_MAX 8u
+
+static unsigned
+clear_nops(void)
+{
+   const char *v = getenv(SGX544_CLEAR_NOPS_ENV);
+   const unsigned k = v ? (unsigned)atoi(v) : 0;
+
+   static_assert(SGX544_CLEAR_NOPS_MAX < SGX544_CLEAR_PROGRAM_TAIL_NOPS,
+                 "the probe's nops leave some of the tail");
+   return k < SGX544_CLEAR_NOPS_MAX ? k : SGX544_CLEAR_NOPS_MAX;
+}
+
 unsigned
 sgx544_clear_program(uint32_t argb, uint32_t out[SGX544_CLEAR_PROGRAM_WORDS])
 {
+   const unsigned nops = clear_nops();
    unsigned n = 0;
 
    if (!usse2_const(out + n, USSE2_TASK_START))
       return 0;
    n += 2;
+   for (unsigned i = 0; i < nops; i++, n += 2)
+      if (!usse2_const(out + n, USSE2_NOP))
+         return 0;
    /* the output instruction ends the task, with skipinv: a separate nop [end]
     * after it loses partially covered 8x4 blocks of the next draw */
    if (!usse2_limm(out + n, USSE2_LIMM_R_SKIPINV, 0,
@@ -729,6 +877,17 @@ sgx544_clear_program(uint32_t argb, uint32_t out[SGX544_CLEAR_PROGRAM_WORDS])
        !usse2_const(out + n + 2, "or o0, r0, #0 [skipinv end_guess]"))
       return 0;
    n += 4;
+   for (unsigned i = 0; i < SGX544_CLEAR_PROGRAM_TAIL_NOPS - nops; i++, n += 2)
+      if (!usse2_const(out + n, USSE2_NOP))
+         return 0;
+   return n;
+}
+
+unsigned
+sgx544_tail_nops(uint32_t out[2u * SGX544_CLEAR_PROGRAM_TAIL_NOPS])
+{
+   unsigned n = 0;
+
    for (unsigned i = 0; i < SGX544_CLEAR_PROGRAM_TAIL_NOPS; i++, n += 2)
       if (!usse2_const(out + n, USSE2_NOP))
          return 0;
@@ -849,6 +1008,43 @@ sgx544_eot_task(uint32_t dst_va, unsigned w, unsigned h, unsigned pitch, unsigne
 }
 
 unsigned
+sgx544_eot_task_targets(const struct sgx544_eot_target *t, unsigned n, unsigned w, unsigned h,
+                        uint32_t out[SGX544_EOT_TARGETS_TASK_WORDS])
+{
+   const bool pad = n % 2 == 0;
+   const unsigned emits = n + pad;
+   const uint32_t lo = (SGX544_EMIT_LO_RAW_EVENT & ~(SGX544_EMIT_LO_L_MASK | SGX544_EMIT_LO_RPT_MASK)) |
+                       FIELD_PREP(SGX544_EMIT_LO_L_MASK, SGX544_EMIT_LO_L_VAL_PBE);
+   unsigned words = 0;
+
+   if (!n || emits > SGX544_EOT_EMITS_MAX || !usse2_const(out, USSE2_TASK_START))
+      return 0;
+   words += 2;
+   for (unsigned e = 0; e < emits; e++) {
+      const struct sgx544_eot_target *d = &t[e < n ? e : 0];
+      const bool last = e + 1 == emits;
+      /* (the pad: the second store task's r4 and r5, the store of nothing) */
+      const uint32_t r[SGX544_EOT_REGS] = {
+         SGX544_EOT_R0_RAW_RENDER_LAYOUT | FIELD_PREP(SGX544_EOT_R0_CHAN_MASK, SGX544_EOT_R0_CHAN_VAL_TARGET),
+         d->va,
+         FIELD_PREP(SGX544_EOT_R2_HALF_PITCH_MASK, d->pitch / 2 - 1),
+         0,
+         e < n ? 0 : SGX544_STORE2_R4_RAW,
+         e < n ? FIELD_PREP(SGX544_EOT_R5_WIDTH_MASK, w - 1) | FIELD_PREP(SGX544_EOT_R5_HEIGHT_MASK, h - 1) |
+                    (last ? 0 : SGX544_EOT_R5_MORE_FLAG)
+               : SGX544_STORE2_R5_RAW,
+      };
+
+      for (unsigned i = 0; i < SGX544_EOT_REGS; i++, words += 2)
+         if (!usse2_limm(out + words, USSE2_LIMM_R_SKIPINV, i, r[i]))
+            return 0;
+      out[words++] = lo;
+      out[words++] = last ? SGX544_EMIT_HI_RAW_PBE : SGX544_EMIT_HI_RAW_PBE & ~SGX544_EMIT_HI_END_FLAG;
+   }
+   return words;
+}
+
+unsigned
 sgx544_store2_task(uint32_t dst_va, unsigned w, unsigned h, unsigned pitch,
                    uint32_t out[SGX544_EOT_TASK_WORDS])
 {
@@ -861,6 +1057,147 @@ sgx544_eor_task(uint32_t out[SGX544_EOR_TASK_WORDS])
    static const uint32_t r[SGX544_EOR_REGS] = {0, 0};
 
    return emit_task(r, SGX544_EOR_REGS, SGX544_EOR_EMIT_LO_RAW, SGX544_EOR_EMIT_HI_RAW, out);
+}
+
+/* ---- probe tasks from a file (sgx544_probe_task) ---- */
+
+#define PROBE_LINE_CHARS  256u
+#define PROBE_NAME_RT     "RT"
+#define PROBE_NAME_EXT    "EXT"
+#define PROBE_NAME_HPITCH "HPITCH"
+
+/* a VALUE term: a hex number or one of the names */
+static bool
+probe_term(const char *t, size_t len, const struct sgx544_probe_names *v, uint32_t *out)
+{
+   char *end;
+
+   /* RT2 to RT5 */
+   if (len == strlen(PROBE_NAME_RT) + 1 && !strncmp(t, PROBE_NAME_RT, strlen(PROBE_NAME_RT)) &&
+       t[len - 1] >= '2' && t[len - 1] < '2' + (int)SGX544_PROBE_PREV_TARGETS) {
+      *out = v->prev[t[len - 1] - '2'];
+      /* (no render before it: an emit there would store to 0) */
+      if (!*out)
+         mesa_loge("sgx: SGX544 probe: %.*s names no render", (int)len, t);
+      return *out != 0;
+   } else if (len == strlen(PROBE_NAME_RT) && !strncmp(t, PROBE_NAME_RT, len))
+      *out = v->rt;
+   else if (len == strlen(PROBE_NAME_EXT) && !strncmp(t, PROBE_NAME_EXT, len))
+      *out = v->ext;
+   else if (len == strlen(PROBE_NAME_HPITCH) && !strncmp(t, PROBE_NAME_HPITCH, len))
+      *out = v->hpitch;
+   else {
+      *out = (uint32_t)strtoul(t, &end, 16);
+      return end == t + len && len;
+   }
+   return true;
+}
+
+/* VALUE: terms joined by '|' (or) and '+' (add), left to right */
+static bool
+probe_value(const char *s, const struct sgx544_probe_names *v, uint32_t *out)
+{
+   uint32_t acc = 0, term;
+   char op = '|';
+
+   for (;;) {
+      size_t len = strcspn(s, "|+");
+
+      if (!probe_term(s, len, v, &term))
+         return false;
+      acc = op == '+' ? acc + term : acc | term;
+      if (!s[len])
+         break;
+      op = s[len];
+      s += len + 1;
+   }
+   *out = acc;
+   return true;
+}
+
+/* one line's instruction into w[0..1]: 1 a word pair, 0 a blank line, -1 wrong */
+static int
+probe_line(char *line, const struct sgx544_probe_names *v, uint32_t w[2])
+{
+   struct sgx2_isa_instr in;
+   char text[PROBE_LINE_CHARS + 32], err[128], reg[16], value[96], flags[96];
+   unsigned lo, hi;
+   uint32_t imm;
+   char *p;
+
+   /* a comment: '#' and a blank or the end ("#0" is an immediate) */
+   for (p = line; (p = strchr(p, '#')); p++)
+      if (p[1] == ' ' || p[1] == '\t' || p[1] == '\n' || p[1] == '\r' || !p[1]) {
+         *p = 0;
+         break;
+      }
+   for (p = line; *p == ' ' || *p == '\t'; p++)
+      ;
+   p[strcspn(p, "\r\n")] = 0;
+   if (!*p)
+      return 0;
+   if (!strncmp(p, "asm ", 4)) {
+      if (!sgx2_isa_asm_line(p + 4, &in, err, sizeof(err))) {
+         mesa_loge("sgx: SGX544 probe \"%s\": %s", p + 4, err);
+         return -1;
+      }
+   } else if (!strncmp(p, "limm ", 5)) {
+      flags[0] = 0;
+      if (sscanf(p + 5, "%15s %95s %95[^\n]", reg, value, flags) < 2 ||
+          !probe_value(value, v, &imm)) {
+         mesa_loge("sgx: SGX544 probe: \"%s\" is not limm REG VALUE [FLAGS]", p);
+         return -1;
+      }
+      snprintf(text, sizeof(text), "limm %s, #0 %s", reg, flags);
+      if (!sgx2_isa_asm_line(text, &in, err, sizeof(err)) || in.opc != SGX2_ISA_OPC_LIMM) {
+         mesa_loge("sgx: SGX544 probe \"%s\": %s", text, err);
+         return -1;
+      }
+      in.imm = imm;
+   } else if (sscanf(p, "%x %x", &lo, &hi) == 2) {
+      w[0] = lo;
+      w[1] = hi;
+      return 1;
+   } else {
+      mesa_loge("sgx: SGX544 probe: \"%s\" is not LO HI, limm or asm", p);
+      return -1;
+   }
+   const uint64_t word = sgx2_isa_encode(&in, SGXWS_544_ISA_CORE);
+
+   w[0] = (uint32_t)word;
+   w[1] = (uint32_t)(word >> 32);
+   return 1;
+}
+
+unsigned
+sgx544_probe_task(const char *path, const struct sgx544_probe_names *v, uint32_t *out,
+                  unsigned max)
+{
+   char line[PROBE_LINE_CHARS];
+   unsigned n = 0;
+   FILE *f = fopen(path, "r");
+
+   if (!f) {
+      mesa_loge("sgx: SGX544 probe: %s does not open", path);
+      return 0;
+   }
+   while (fgets(line, sizeof(line), f)) {
+      uint32_t w[2];
+      const int r = probe_line(line, v, w);
+
+      if (r < 0 || (r && n + 2 > max)) {
+         n = 0;
+         break;
+      }
+      if (r) {
+         out[n++] = w[0];
+         out[n++] = w[1];
+      }
+   }
+   fclose(f);
+   if (!n)
+      mesa_loge("sgx: SGX544 probe: %s gave no task", path);
+   return n;
 }
 
 /* ------------------------------------------------------------ the TA stage */
@@ -1107,6 +1444,30 @@ sgx544_pixel_secondary(const uint32_t *vals, unsigned first_reg, unsigned n, uin
    return sgx544_pixel_secondary_regs(vals, regs, n, nop_w0, out);
 }
 
+/* probes of the secondary's size (superopt5 step 2): SGX_SEC_PAD_ROWS=k puts k data rows that no MOVS
+ * reads between the DOUTA rows and the DOUTU row (to at most SGX544_SECONDARY_SA_MAX rows of both);
+ * SGX_SEC_REG_ADD=a adds a to every DOUTA's sa register number;
+ * SGX_SEC_DOUTA_SRC2=r gives the DOUTAs' MOVS src2 row r in place of SGX544_PDS_MOVS_SRC2_VAL_DOUTA */
+static int
+sec_probe_env(const char *name, int *cache, int unset)
+{
+   if (*cache == INT32_MIN) {
+      const char *e = getenv(name);
+
+      *cache = e ? atoi(e) : unset;
+   }
+   return *cache;
+}
+
+static unsigned
+sec_pad_rows(unsigned n)
+{
+   static int pad = INT32_MIN;
+   int k = sec_probe_env("SGX_SEC_PAD_ROWS", &pad, 0);
+
+   return k > 0 && n + (unsigned)k <= SGX544_SECONDARY_SA_MAX ? (unsigned)k : 0;
+}
+
 uint32_t
 sgx544_pixel_secondary_word(uint32_t pds_va, unsigned n)
 {
@@ -1118,29 +1479,34 @@ sgx544_pixel_secondary_word(uint32_t pds_va, unsigned n)
       unsized = e && atoi(e) != 0;
    }
    return unsized ? sgx544_pds_state_word(pds_va)
-                  : sgx544_pds_sized_word(pds_va, SGX544_PIXEL_SECONDARY_DATA_WORDS(n));
+                  : sgx544_pds_sized_word(pds_va, SGX544_PIXEL_SECONDARY_DATA_WORDS(n + sec_pad_rows(n)));
 }
 
 unsigned
 sgx544_pixel_secondary_regs(const uint32_t *vals, const uint8_t *regs, unsigned n, uint32_t nop_w0,
                             uint32_t *out)
 {
-   unsigned code;
+   static int src2 = INT32_MIN, reg_add = INT32_MIN;
+   const unsigned douta_reg_add = (unsigned)sec_probe_env("SGX_SEC_REG_ADD", &reg_add, 0);
+   const unsigned douta_src2 =
+      (unsigned)sec_probe_env("SGX_SEC_DOUTA_SRC2", &src2, SGX544_PDS_MOVS_SRC2_VAL_DOUTA);
+   unsigned code, rows;
 
    if (!n || n > SGX544_SECONDARY_SA_MAX)
       return 0;
-   code = SGX544_PDS_ROW_WORDS * (n + 1);
-   memset(out, 0, SGX544_PIXEL_SECONDARY_WORDS(n) * sizeof(*out));
+   rows = n + sec_pad_rows(n); /* the DOUTU's row */
+   code = SGX544_PDS_ROW_WORDS * (rows + 1);
+   memset(out, 0, SGX544_PIXEL_SECONDARY_WORDS(rows) * sizeof(*out));
    for (unsigned k = 0; k < n; k++) {
       out[SGX544_PDS_ROW_WORDS * k] = vals[k];
-      out[SGX544_PDS_ROW_WORDS * k + 1] = (uint32_t)regs[k] << SGX544_DOUTA_CTL_REG_SHIFT;
-      out[code + k] = ta_movs(k, SGX544_PDS_MOVS_SRC2_VAL_DOUTA, SGX544_PDS_MOVS_DEST_VAL_DOUTA);
+      out[SGX544_PDS_ROW_WORDS * k + 1] = (uint32_t)(regs[k] + douta_reg_add) << SGX544_DOUTA_CTL_REG_SHIFT;
+      out[code + k] = ta_movs(k, douta_src2, SGX544_PDS_MOVS_DEST_VAL_DOUTA);
    }
-   out[SGX544_PDS_ROW_WORDS * n] = nop_w0;
-   out[SGX544_PDS_ROW_WORDS * n + 1] = SGX544_DOUTU_W1_RAW_PIXEL;
-   out[code + n] = ta_movs(n, 0, SGX544_PDS_MOVS_DEST_VAL_DOUTU);
+   out[SGX544_PDS_ROW_WORDS * rows] = nop_w0;
+   out[SGX544_PDS_ROW_WORDS * rows + 1] = SGX544_DOUTU_W1_RAW_PIXEL;
+   out[code + n] = ta_movs(rows, 0, SGX544_PDS_MOVS_DEST_VAL_DOUTU);
    out[code + n + 1] = SGX544_PDS_RAW_HALT;
-   return SGX544_PIXEL_SECONDARY_WORDS(n);
+   return SGX544_PIXEL_SECONDARY_WORDS(rows) - (rows - n);
 }
 
 unsigned
@@ -1729,12 +2095,14 @@ sgx544_frame_3d(struct sgx544_frame *f)
       if (!sgx544_pctl(0, &pctl))
          return -E2BIG;
    }
+   pctl = (pctl & ~f->probe_pctl_clear) | f->probe_pctl_or;
    sgx544_bg_block(f->va.pds_secondary, pctl, f->va.pds_primary, f->width, f->height, f->bg);
    if (f->load) /* the load's secondary is SGX544_TEX_WORDS_PER_SAMPLE DOUTA rows and the DOUTU's */
       f->bg[SGX544_BG_SECONDARY_WORD] =
          sgx544_pixel_secondary_word(f->va.pds_secondary, SGX544_TEX_WORDS_PER_SAMPLE);
    pe = (struct sgx544_pe_tasks){
-      .eot_w0 = sgx544_doutu_w0(&f->code, f->va.use_eot, SGX544_EOT_TEMPS),
+      .eot_w0 = sgx544_doutu_w0(&f->code, f->va.use_eot,
+                                f->probe_eot_temps ? f->probe_eot_temps : SGX544_EOT_TEMPS),
       .eor_w0 = sgx544_doutu_w0(&f->code, f->va.use_eor, SGX544_EOR_REGS),
       .end_w0 = f->va.use_end ? sgx544_doutu_w0(&f->code, f->va.use_end, 0) : 0,
       .store2_w0 = f->va.use_store2
