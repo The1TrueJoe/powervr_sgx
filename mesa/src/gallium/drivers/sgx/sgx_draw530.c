@@ -1381,6 +1381,11 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          isp[f].a = (isp[f].a & ~(7u << 25)) |
                     (((isp[f].a >> 25) & 7) == 1 ? 2u : 4u) << 25;
    }
+   /* a draw whose program or texture the frame has no room for starts the
+    * next frame (its depth and stencil kept, ZLS) */
+   if (!sgxws_ht_fits(ctx->hw, kind == SGX_SHADER_COMPILED ? &st->prog_hw : NULL,
+                      st->textured ? &st->tex : NULL))
+      sgx_flush_frame(ctx);
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    /* polygon offset is the draw module's (draw_pipe_offset), on the z the
     * ISP takes: its units term is units * mrd * 2, so mrd is half the
