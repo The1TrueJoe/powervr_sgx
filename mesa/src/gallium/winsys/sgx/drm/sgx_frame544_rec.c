@@ -46,6 +46,7 @@
 
 #include "sgx_fprint.h"
 #include "sgx_frame.h"
+#include "sgx_tskip.h"
 
 /* the frame rings, as sgx_frame.c names them for sgxws_frame_alloc */
 #define ALIGN_PDS   64u /* as sgxws_pds_pix_alloc */
@@ -295,6 +296,8 @@ struct s544_draw {
    uint32_t pds_state, pds_vertex;
    uint32_t *pds_state_cpu, *pds_vertex_cpu;
    unsigned n_vertex_pds;
+   /* its objects' PDS words (secondary, pixel control, primary): SGX_TSKIP's marker */
+   uint32_t tskip_pds[SGX544_OBJ_PDS_WORDS];
 };
 
 /* The frame's own PDS programs, placed with its first draw (whose object
@@ -371,6 +374,8 @@ struct sgxws_544 {
    struct sgxws_bo fetch_bo;
    bool told_target, told_split, told_split_depth, told_split_no_load;
    struct sgx544_frame f; /* the flush's */
+   /* SGX_TSKIP: the change tracking (sgx_tskip.h), or NULL */
+   struct sgxws_tskip *tskip;
 };
 
 static uint32_t
@@ -518,6 +523,7 @@ sgxws_544_init(struct sgxws_ctx *c)
       .window_log2 = c->dev->usse_window_log2,
       .base_index = c->dev->usse_base_index[1],
    };
+   s->tskip = sgxws_tskip_create();
    return 0;
 }
 
@@ -525,6 +531,7 @@ void
 sgxws_544_fini(struct sgxws_ctx *c)
 {
    if (c->s544) {
+      sgxws_tskip_destroy(c->s544->tskip);
       free(c->s544->draws);
       free(c->s544->ta_draws);
       sgxws_bo_free(c->dev, &c->s544->fetch_bo);
@@ -1665,6 +1672,7 @@ s544_place_draw(struct sgxws_ctx *c, struct s544_draw *r, const struct s544_draw
    pds[SGX544_OBJ_PCTL_WORD] = b->pctl;
    pds[SGX544_OBJ_PRIMARY_WORD] = r->n_samples ? sgx544_pds_sized_word(pri_va, b->pri_data)
                                                : sgx544_pds_primary_word(pri_va);
+   memcpy(r->tskip_pds, pds, sizeof(r->tskip_pds));
    sgx544_ta_block(pds, r->viewport, r->cull, block);
    block[SGX544_TA_BLOCK_ISPA_WORD] = r->isp.ispa;
    if (s544_sets_form(r)) {
@@ -1760,6 +1768,11 @@ s544_add_drawn(struct sgxws_544 *s, const struct sgxws_state *st)
 
 static_assert(SGXWS_SGX544_4X_PX_MAX == SGX544_TARGET_PX_MAX_4X, "the driver refuses what the tiling does");
 static_assert(SGXWS_TILE_MASK_TILE_PX == SGX544_TILE_PX, "a tile mask's bit is a render tile");
+static_assert(SGX544_OBJ_PDS_WORDS == SGXWS_TSKIP_PDS_WORDS &&
+                 SGX544_OBJ_SECONDARY_WORD == SGXWS_TSKIP_PDS_SECONDARY &&
+                 SGX544_OBJ_PCTL_WORD == SGXWS_TSKIP_PDS_PCTL &&
+                 SGX544_OBJ_PRIMARY_WORD == SGXWS_TSKIP_PDS_PRIMARY,
+              "SGX_TSKIP takes an object's PDS words in their order");
 
 /*
  * The tiles a render walks into *m: those its draws reach (all, when the frame clears or its
@@ -1813,8 +1826,9 @@ s544_fetch_bo(struct sgxws_ctx *c)
    return true;
 }
 
-/* A draw's fetches (each a buffer's bytes in device memory) as r's vertex DMAs: a fetch of
- * fewer than 4 components with defaults gets a second DMA of the rest from the fetch buffer.
+/* A draw's fetches (each a buffer's bytes in device memory) as r's vertex DMAs: a fetch whose
+ * last vec4 has fewer than 4 components, with defaults, gets a second DMA of the rest from the
+ * fetch buffer.
  * Its indices: where they are (idx_va), the draw's own (copied when placed), or the fetch
  * buffer's in-order ones. 0 or -errno. */
 static int
@@ -1830,22 +1844,30 @@ s544_fetch_streams(struct sgxws_ctx *c, const struct sgxws_draw *d, struct s544_
    }
    for (unsigned i = 0; i < d->n_fetch; i++) {
       const struct sgxws_fetch *f = &d->fetch[i];
-      bool pad = f->defaults && f->dwords < S544_ATTR_DWORDS;
+      /* (a fetch of several attributes, each a whole vec4 but the last: its rest the defaults) */
+      const unsigned rem = f->dwords % S544_ATTR_DWORDS;
+      bool pad = f->defaults && rem;
 
-      if (f->block || !f->dwords || f->dwords > S544_ATTR_DWORDS ||
+      if (f->block || !f->dwords || f->dwords > SGX544_PDS_DOUTD_DWORDS_MAX ||
           n + 1 + pad > SGX544_TA_STREAMS_MAX) {
          mesa_loge("sgx: SGX544: a draw of %u fetches (fetch %u: %u dwords): not drawn",
                    d->n_fetch, i, f->dwords);
          return -E2BIG;
       }
+      /* an index op: the AND (the shift has no form on this core yet) */
+      if (f->idx_op != SGXWS_IDX && (f->idx_op != SGXWS_IDX_AND || !f->idx_arg)) {
+         mesa_loge("sgx: SGX544: a fetch with index op %u: not drawn", f->idx_op);
+         return -EINVAL;
+      }
       r->streams[n++] = (struct sgx544_vertex_stream){
          .va = f->va, .stride = f->stride, .dwords = f->dwords, .reg = f->reg,
+         .index_mask = f->idx_op == SGXWS_IDX_AND ? f->idx_arg : 0,
       };
       if (pad)
          r->streams[n++] = (struct sgx544_vertex_stream){
-            .va = s->fetch_bo.va + f->dwords * S544_FETCH_DEFAULT_STEP_BYTES,
+            .va = s->fetch_bo.va + rem * S544_FETCH_DEFAULT_STEP_BYTES,
             .stride = 0,
-            .dwords = S544_ATTR_DWORDS - f->dwords,
+            .dwords = S544_ATTR_DWORDS - rem,
             .reg = f->reg + f->dwords,
          };
    }
@@ -2251,6 +2273,21 @@ s544_record(struct sgxws_ctx *c, const struct sgxws_draw *d, bool object)
    if (d->state && d->state->vis)
       sgxws_vis_slot(c);
    s->draws[s->n_draws++] = *r;
+   if (s->tskip) {
+      /* a draw of the winsys's own (a visible-bit object) has no signature from the driver:
+       * its state is all it draws from */
+      uint32_t own[1 + DIV_ROUND_UP(sizeof(struct sgxws_state), sizeof(uint32_t))];
+      const uint32_t *sig = d->tskip_sig;
+      unsigned words = d->tskip_words;
+
+      if (!sig && object && d->state) {
+         memset(own, 0, sizeof(own));
+         memcpy(own + 1, d->state, sizeof(*d->state));
+         sig = own;
+         words = ARRAY_SIZE(own);
+      }
+      sgxws_tskip_draw(s->tskip, s->n_draws - 1, sig, words, d->tskip_ns, r->tskip_pds);
+   }
    s544_add_drawn(s, d->state);
    c->draws++;
    return 0;
@@ -2437,7 +2474,8 @@ sgxws_544_build(struct sgxws_ctx *c)
     * a frame with the pass is right at 2048 x 1536 (sgx544-a31.md round
     * 37). Its stream is one piece, every draw in it. */
    f->ta_pass = true;
-   f->va.stream = reserve(c, SGXWS_FRAME_VDM, SGX544_TA_STREAM_WORDS(s->n_draws) * 4, ALIGN_BLOCK,
+   f->va.stream = reserve(c, SGXWS_FRAME_VDM, SGX544_TA_STREAM_WORDS(s->n_draws) * 4 +
+                                 (s->tskip ? SGXWS_TSKIP_TRAILER_WORDS(s->n_draws) * sizeof(uint32_t) : 0), ALIGN_BLOCK,
                           &vdm_cpu);
    if (!f->va.bg_block || !f->va.region_headers || !f->va.streams || !f->va.object ||
        !f->va.stream)
@@ -2472,6 +2510,21 @@ sgxws_544_build(struct sgxws_ctx *c)
 
    e = sgx544_frame_ta(f);
    ht = sgxws_host_lap(c, SGXWS_HOST_PHASE_BUILD_TA, ht);
+   if (!e && s->tskip) {
+      /* the draws against the target's last frame; the trailer past the stream's end word */
+      struct sgxws_tskip_frame_key key = {
+         .target = c->target.va,
+         .width = f->width,
+         .height = f->height,
+         .stride = c->target.stride,
+         .load = f->load,
+         .clear_argb = f->clear_argb,
+         .clear_depth_bits = fui(s->depth),
+         .depth_write = s->depth_write,
+      };
+
+      sgxws_tskip_frame(s->tskip, &key, f->n_draws, f->vdm + f->n_vdm, NULL);
+   }
    if (!e) {
       /* the region array's time is sgx544_frame_3d's own count (f->ns_region) */
       f->ns_region = 0;

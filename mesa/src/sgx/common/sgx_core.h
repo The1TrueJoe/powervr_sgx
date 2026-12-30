@@ -71,6 +71,15 @@ struct sgx_core {
    unsigned line_width_max; /* ISPB: width * 16 in 8 bits [D] */
    unsigned point_size_max; /* [D] */
 
+   /* ---- the USSE2's shape (unread on USSE1 cores) ---- */
+   unsigned usse_pipes;  /* USSE pipes a core: the instances in flight side by
+                            side, g17's range (0 to this less one), and so the
+                            regions of a spilling pixel program's scratch
+                            (sgx2_compile.c s2_spill_prologue) [HW on the
+                            SGX544: g17 reads 0-3] */
+   unsigned isa_core;    /* the core sgx2.xml encodes and decodes for
+                            (enum sgx2_isa_core: its core number, 544) */
+
    /* ---- vertex work ---- */
    unsigned vertex_task_dwords; /* vertices per USSE task: this / output
                                    dwords... [HW: half of it hangs] */
@@ -161,6 +170,42 @@ struct sgx_core {
                                      (the sample cache erratum) [D] */
    bool npot_mip_hangs;           /* a mipmapped NPOT texture locks the 3D [HW] */
 };
+
+/* The SGX544's USSE2 shape, which a USSE2 entry that leaves the fields 0 gets
+ * (the tests' own entries): the cores brought up so far all have it. */
+#define SGX_USSE2_PIPES_DEFAULT    4u
+#define SGX_USSE2_ISA_CORE_DEFAULT 544u
+
+static inline unsigned
+sgx_core_usse_pipes(const struct sgx_core *c)
+{
+   return c && c->usse_pipes ? c->usse_pipes : SGX_USSE2_PIPES_DEFAULT;
+}
+
+static inline unsigned
+sgx_core_isa_core(const struct sgx_core *c)
+{
+   return c && c->isa_core ? c->isa_core : SGX_USSE2_ISA_CORE_DEFAULT;
+}
+
+/* A spilling USSE2 pixel program's scratch in the stock `l` form
+ * (docs/porting/sgx2-spilling.md): one region of SGX_SPILL_LOCAL_REGION_SLOTS
+ * slots per value of the key g45 x pipes + g17, g45 taking
+ * SGX_SPILL_LOCAL_G45_VALUES values; 512 slots on the SGX544 [HW]. */
+#define SGX_SPILL_LOCAL_REGION_SLOTS 64u
+#define SGX_SPILL_LOCAL_G45_VALUES   2u
+
+static inline unsigned
+sgx_core_spill_local_regions(const struct sgx_core *c)
+{
+   return SGX_SPILL_LOCAL_G45_VALUES * sgx_core_usse_pipes(c);
+}
+
+static inline unsigned
+sgx_core_spill_local_slots(const struct sgx_core *c)
+{
+   return sgx_core_spill_local_regions(c) * SGX_SPILL_LOCAL_REGION_SLOTS;
+}
 
 /* the core with this id and revision, or NULL: not driven */
 const struct sgx_core *sgx_core_lookup(uint32_t core_id, uint32_t core_revision);

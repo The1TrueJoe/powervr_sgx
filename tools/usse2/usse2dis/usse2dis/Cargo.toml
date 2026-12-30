@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Andrew Haines
+[package]
+name = "usse2dis"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]

@@ -56,6 +56,19 @@ struct (`struct sgx_pds_doutu`, ...) and an encoder
 (`sgx_pds_doutu_w0()`, ...). The DOUTT words are texture state
 (`src/sgx/csbgen/tex.xml`), not described here.
 
+## On the SGX544
+
+The A31's SGX544 reads some fields of its event and emitted programs
+otherwise (docs/PDS.md, "On the SGX544"; hardware): the DOUTU's, DOUTD's
+and DOUTA's two words by the selects at MOVS b10-11 and b8-9, BRA's b23 as
+an inverted condition, a 9-bit ALU destination counting DS0 words and an S1
+counting DS0's halves, and a DOUTD to the secondaries when the emit that
+started the program had h7. This table keeps the
+SGX545's reading, which the winsys's SGX544 programs use and run with;
+`tools/pds/dis.py --sgx544` and `tools/ukernel/pds.py` have the other.
+DOUTU word 1's b0 (`unlimited`), which lifts the SGX544's ten-operation
+limit for an event or emitted task alike, is a field here.
+
 ## Who uses it
 
 - The winsys (`src/gallium/winsys/sgx/drm/sgx_frame.c`) builds every PDS

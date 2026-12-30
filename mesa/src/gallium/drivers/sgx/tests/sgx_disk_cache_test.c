@@ -74,7 +74,7 @@ make_fs(enum lowering lower)
    if (lower == LOWER_STIPPLE)
       CHECK(sgx_lower_stipple_fs(b.shader, rows), "no stipple lowered");
    if (lower == LOWER_SLICES)
-      CHECK(sgx_lower_slices_fs(b.shader, &slices, 1), "no slices lowered");
+      CHECK(sgx_lower_slices(b.shader, &slices, 1), "no slices lowered");
    return b.shader;
 }
 

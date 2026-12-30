@@ -1,27 +1,16 @@
 # USSE2 (SGX544 rev 115): the instruction set, first facts
 
-**Status: spec side, from 2026-12-10.** The first sections are the stock compiler's words
-only; the sections dated **C**, and the facts tagged **hardware**, ran on the A31's SGX544MP2
-afterwards. This was stage 3 of the SGX544 bring-up plan: what the stock SGX544 shader
-compiler emits, read word by word, with the microkernel's subset first (plan §1.5: end of program, `limm`,
+**Status: spec side, 2026-12-10. Nothing here has run on the GPU.** This is stage 3 of
+the [SGX544 plan](sgx544-a31-plan.md): what the stock SGX544 shader compiler emits,
+read word by word, with the microkernel's subset first (plan §1.5: end of program, `limm`,
 integer and/or/shift/add, test and branch, load and store with their fences). The
 SGX545's instruction set, USSE1, is [ISA.md](../../ISA.md); this page uses its bit names
 (`l<n>`/`h<n>`: bit n of the low or high 32-bit word, the low word stored first), its
-operand slots and its text notation, and says where USSE2 departs from it. ISA.md's
-"USSE2 (SGX544)" section is the summary of this page.
-
-Some sections cite pages and tools that come to this tree with later pull requests: the
-SGX544MP2 fact sheet (`sgx544-a31.md`, from power-up to the 3D, where the instrument's rounds
-are), the bring-up plan (`sgx544-a31-plan.md`), the compiler's design pages (`sgx2-vector.md`,
-`sgx2-spilling.md`), the USSE2 description `sgx2.xml` with its assembler and disassembler, and
-the oracle harness `tools/usse2`. So do the parts of the SGX544 driver the hardware runs
-used: the kernel's `edm_task` debugfs file and probe programs, the blit's `--copy` pixel task, the USSE2
-compiler backend (`sgx2_*`) and its `SGX_*` switches, and test programs such as
-`sgx_gl21_544`. They are named here as plain text, to say how a run was made, until they land.
+operand slots and its text notation, and says where USSE2 departs from it.
 
 ## Where the words come from
 
-`tools/usse2` runs the A31's own compiler (SGX544 rev 115,
+[tools/usse2](../../../tools/usse2/README.md) runs the A31's own compiler (SGX544 rev 115,
 DDK 1.9@2291151: its GLSL front end and compiler libraries from the tablet's Android) on a PC
 under `qemu-arm`, offline, and records the finished programs the stock compiler returns
 (main and secondary update programs, branches resolved). The
@@ -54,8 +43,8 @@ The corpus (`tools/usse2/corpus.sh`; words kept outside the repository):
 - Notation: instruction texts here leave out `skipinv` (h23, set in nearly every compiler
   word) and, in listings, the test words' `fmt`, `chan` and h12-15; the assembler prints
   them.
-- **hardware**, **C** with a date: run on the A31's SGX544MP2 (from "Settled on the hardware"
-  on). Stage 4 of the plan, one EDM program that stores one word, was the first such test.
+- No fact on this page is **hardware** yet. Stage 4 of the plan (one EDM program that
+  stores one word) is the first test that can make any of them so.
 
 In CLEANROOM.md's terms corpus, rewrite and usse1-fit are all `oracle`.
 
@@ -183,7 +172,7 @@ skipinv (h23):
   (`e0000500 50800002`), and larger values (0xff and up) fail to compile (**rewrite**,
   2026-12-10). So the compiler can't show the immediate form; the instrument has to.
 - The compiler's scalar and vector register copies are `or d, s, #0` (0x0a, h3 = 1, src2 =
-  `#0`, i.e. bank 2 + extension h16): 60 of the 71 class-0x0a words (**corpus**). The
+  #0, i.e. bank 2 + extension h16): 60 of the 71 class-0x0a words (**corpus**). The
   SGX545's `mov` (class 0x05) isn't used; class 0x05 here holds 19 words the SGX545
   tables mostly don't decode, so `mov` is **unknown** on USSE2 and the microkernel's moves
   can be `or #0`.
@@ -249,7 +238,7 @@ word.** Every shader that uses `gl_FrontFacing` starts with the same class-0x09 
 `test.and.ne p0, g16, #1` (`600c2801 488b0281`); none of the same shaders without it
 has it. With the test layout above the word is bitwise AND (ALU group 0x30), condition
 nonzero/AND (ne), src1 the special register g16 (number 0x50 on the c/g bank), src2
-immediate `#1` and destination p0; h12-15 = 0 and h4-6 = 0. The word is byte-identical
+immediate #1 and destination p0; h12-15 = 0 and h4-6 = 0. The word is byte-identical
 in all eight 10-word forms (`facing-head`: 8 variants, 8 distinct values, every bit
 const, no `warn:`) and the 1.17 compiler emits it too (h22 nosched set). **The source
 is not an iterated input and no per-draw value is in the test**: the USP list A and
@@ -321,7 +310,8 @@ h23 syncend. One difference:
   program's entry is then not instruction 0 (the function comes first); where the HW
   result records the entry is **unknown**.
 - `(!p0) br #6 [syncend]` (`00000006 fd800040`, c3 `tx_dep_if`) shows h23 (**corpus**).
-- `ba` (absolute), `setl`, `savl`: not in the corpus (**unknown** on USSE2).
+- `ba` (absolute): not in the corpus (**unknown** on USSE2). `setl` and `savl`: settled on
+  the hardware ("Round 2" below).
 
 ### Loads, stores and fences: ld, st, wdf
 
@@ -351,12 +341,12 @@ stores and loads also set skipinv (h23).
 - **Difference: size 3 (`q`) is used.** The SGX545's assembler rejects size 3. Here a vec4
   constant loads with `ld.a.q` and repeat 2, then one vector move copies four dwords to
   the output, so size 3 is most likely a 64-bit load into two registers (**corpus**; the
-  width is a **guess** until a hardware test).
+  hardware agrees, "A load of two dwords").
 - Address arithmetic: on the SGX545, `ld.a.d #i` reads base + 4·(i + 1) (ISA.md,
   hardware). For the SGX544 it is **unknown**: the compiler reads a lone constant with
   `#0` and stores array elements at byte offsets from imae (index × 16), which fits
   either base + offset or the SGX545's rule with an adjusted base. Stage 4's store test
-  settles it: `st.a.d` to a probe page with offsets `#0` and `#1`.
+  settles it: `st.a.d` to a probe page with offsets #0 and #1.
 - `st.a` (absolute store), `ld`/`st` sizes `b` and `w`, the range form (h6), pre/post
   increment (h8, h9) and `idf`: not in the corpus (**unknown**).
 
@@ -424,7 +414,6 @@ index; `mat4 m[2]` indexed; `vec4 v[i]`; mediump and highp. The family is `gen.p
 - read `sa[base + i]` (a float): `ima16.sgn idx1, rI, #1, saB`, then
   `sa[idx1+0]` as the vector word's lane-0 source.
 
-
 ### MOE: smlsi
 
 `smlsi` (MOE control group, h20-22 = 1, op h24-26 = 2) brackets repeated and swizzled
@@ -433,6 +422,17 @@ swizzle on src1 (h1), `0201ffff fa140000` `smlsi #2, #1, #-1, #-1 [nosched]` (h1
 (**usse1-fit**, **corpus**: 10 words). The microkernel's repeated loads and stores need
 the increments set the way they run; the open microkernel already does this on the
 SGX545.
+
+The low word is a byte per operand: dst b24-31, src0 b16-23, src1 b8-15, src2 b0-7, each a
+signed increment unless its swizzle flag (h3 dst, h2 src0, h1 src1, h0 src2) is set;
+`00000001 fa100000` is `smlsi #0, #0, #0, #1`. On loads and stores with `[moe]` the
+hardware probes in "Loads and stores from a pixel task" and sgx2-spilling.md (fourth
+round) give: the base (src0) steps by its increment per iteration, 1 at task start; an
+increment of 0 holds it; the offset never steps, immediate or register; the data (a
+store's src2) and a load's destination step by theirs. The emulator (`tools/sgxemu`,
+`usse2.c`) keeps the four increments per task from the last `smlsi`, applies them to
+`[moe]` loads and stores only, and stops a task on an `smlsi` with a swizzle flag or a
+nonzero limit, which it doesn't model.
 
 ### Register numbering by class: pairs or single (C 2026-12-14)
 
@@ -822,8 +822,8 @@ Field by field (the class 0x07 fields are the page's "0x07: vector moves"):
 - **No source register number is in the word.** The page's re-run over eight attributes
   (`gl_Position = a<k>` for k = 0-7) gave the same word for all eight: the attribute's
   register never reaches a class 0x07 move. What the move reads from is therefore
-  implicit, and for a hand-built program the hardware must already know where the value
-  is. **open**.
+  implicit. **Settled 2026-12-26** ("Round 5", the S4): it reads pa0-pa3, as they stand
+  when it runs, and writes them to its slot's four outputs.
 - `h8`, `h10`, `h23` = 1 and `h6`, `h7`, `h21`, `h22` = 0, as in every 0x07 word.
 - `h0`, `h5`, `h12` = 1 (`h13` = 0 here; vo_v1's move, in a shader with one varying, is
   `38803521` — `h13` set, meaning unknown), `l24-25` = 3, `l31` = 1: the bits the page
@@ -839,9 +839,8 @@ swizzle) into i0; an fmul of a uniform (sa) pair by a temporary (r) pair into an
 pair; and four class 0x03 words with h20-22 = 3 (fop03), the last two writing o pair 0
 (o0,o1) and o pair 1 (o2,o3).
 
-The op itself is not decoded — the page's hardware dots are h20-22 = 0 or 1, and the
-class's other ops (h20-22 = 2, 3, 6) are **open** (3 is settled later: "Class 0x03 with
-h20-21 = 3"), and vo_mvp's four are h20-22 = 3 — the
+The op itself is not decoded: the page's hardware dots are h20-22 = 0 or 1, and the
+class's other ops (h20-22 = 2, 3, 6) are **open**, and vo_mvp's four are h20-22 = 3: the
 same fop03 the attribute shaders use (va3, va4, va2s2, va2s3, va3s3 all contain one,
 h20-22 = 2). Reading the words with the dot layout (A pair l0-5, A bank l30-31; dst pair
 l22-27, dst bank h0-1), the four carry bank 3 = sa in l30-31 — the matrix — and the last
@@ -1014,7 +1013,6 @@ value or how a value is compared with zero. A next pair would put the sentinels 
 the two registers the select's operand fields name, and a third would hold r10 at 1.0
 and the other field at 0.0 or at 2.0, which tells a zero test from a low-bit test.
 
-
 - **A 1.0/0.0 from a compare (oracle, 2026-12-15).** The stock form is that testmask,
   and it writes its value into a **register** the consumer then reads. In the vertex
   stage `float(step(u.x, u.y))` stored as gl_Position is a single lit store `c3000140
@@ -1036,6 +1034,7 @@ and the other field at 0.0 or at 2.0, which tells a zero test from a low-bit tes
 #### Control flow on hardware (C 2026-12-14)
 
 Probes in the spec-side workspace, each run on the copy's pixel task (4096 pixels).
+
 - **Branch target: confirmed.** A forward `br #2` at index 1, over a `limm o0` at index 2, to the end at index 3. o0 kept its sentinel (0x515) on all 4096 pixels: the target counts 64-bit instructions from the branch itself. No fault.
 - **Predicates: confirmed.** These probes use `test.fsub.lt p0` (the compiler's fwhile word, its operands rewritten), then `limm o0, #0x111` guarded by p0 and `limm o0, #0x222` guarded by !p0. The blit's `--probe-dump` counted every value.
   - **A test writes p0.** Comparing r0 with itself (2 < 2, false) gave 0x222 on all 4096 pixels.
@@ -1060,7 +1059,7 @@ bits sit in the high word and the operand fields in the low words. All **corpus*
 
 **The opcode.** The class field (h27-31) is the primary opcode: **0x00 = fma (`a*b+c`),
 0x01 = add (`a+b`) and mul (`a*b`)**. Within class 0x01, **low word bit 12 (l12) selects
-add (1) from mul (0)**. **confirmed** — add, mul, fma with attribute sources and the same
+add (1) from mul (0)**. **confirmed**: add, mul, fma with attribute sources and the same
 three with an immediate all agree, and `p*q - r` compiles to the same words as
 `p*q + (-r)`.
 
@@ -1181,6 +1180,7 @@ all change across samples (`a0000084`, `f0000145`, `e0004142`, `a1c41141`). Bits
 hold still over the whole census (394 distinct two-word-form pairs, 88 one-word-form
 words, about 170 class-0x08 words, from this corner's outputs and the earlier
 `fmad2`/`fmad3`/`fmad4` runs):
+
 - class 0x00 word (either form): **l21 is 0** in every sampled word; nothing else of
   l0-31 is constant. **corpus**, not fieldmap.
 - class 0x08 word: **h23 = 1** and **h27 = 1** in every sampled word; **l27-l30 = 0**.
@@ -1530,6 +1530,58 @@ changes one bit:
 
 All 4096/4096, no faults.
 
+**h24-26 on hardware (superopt2 probe f16, the A31, 2026-12-28).** 33 pixel-task probes, no faults,
+in the implementation-side run folder `runs-2026-12-27/superopt2/probe` (`gen.py`, `res/`). r2 held
+the F16 pair (1.5, -2.25), r3 (3.0, 0.125), and r4, r5 held 2.0, 3.0 as F32. Each word was
+`fma r6, A, B, C` with one operand r2 and h24-26 = 0 to 7:
+
+- **h26 set makes the word an F16 fma over one register.** Lane 0 reads every source's low half and
+  lane 1 its high half. The two F16 results go into the destination's first register, low and
+  high; the second register is never written. This holds whether r2 is srca, srcb or the addend.
+  An F32 operand is read as two halves too: 2.0 is (0, 2.0). So `fma r6, r2, r4, r4` gave r6 =
+  (0, -8.0), and `fma r6, r4, r4, r4` gave (0, 8192). **confirmed.**
+- **The write mask under h26.** h7 alone writes the result register. h8 alone writes nothing, and
+  r6 and r7 keep their marks. A broadcast srca (`r2.x`, h21 clear) gives lane 1 the low half,
+  (0, 3.0). The round 2 probe `f2fu` aimed at fusing put its operands in the wrong slots and fit
+  either answer. Round 4 settled it (below): **the F16 fma is fused**.
+- **Past the F16 range a result clamps to the largest finite value of its sign.** 300 *300 gave
+  65504 and -300* 300 gave -65504, with no infinity. **confirmed** (one probe).
+- **h25 set skips the word**: with values 2 and 6 nothing was written. h24 alone changed nothing
+  seen. The F32 results for 0, 1 and 3 were the same.
+- **The color pack reads F16 halves with h9-11 = 5**, the conversion's source code, from a pa
+  pair: (1.0, 0.5), (0.25, 0.125) gave bytes ff 80 40 20. Lane k > 0 takes register n + (select >>
+  1) and half (select & 1). Lane 0's register comes from the second operand's pair-number low bit,
+  as in the conversion (probes3): `pa2` made lane 0 read pa1's low half. h16 changed nothing.
+  **confirmed.**
+
+**Round 4 (superopt3 probe f16, the A31, 2026-12-28).** 12 more pixel-task probes in
+`runs-2026-12-27/superopt3/probe` (`gen.py`, `run4.log`), no faults:
+
+- **Fused, rounded to nearest.** `fma r6, r2, r8, r4` with r2 = (64.0625, F16(1/3)), r8 = (64.0625,
+  3.0) and r4 = (-4104, -1.0) gave (2^-8, -2^-12): the exact products less the addend. A product
+  rounded to F16 first would give (0, 0). 1 * 1 + 0.75 ulp gave 1 + 2^-10 (and its negation the
+  negated value), so the one rounding is to nearest, not toward zero. **confirmed.**
+- **Subnormals are kept**, in and out: 2^-14 *0.5 gave 2^-15 (bits 0x0200), and 2^-24* 1 gave
+  2^-24. **confirmed** (one probe).
+- **Negates work per lane.** `-r2` gave (-2.5, -3.5) for (1.5, 2.0) * 2 + 0.5, and `-r4` on the
+  addend gave (2.5, 3.5). **A pa source** is read the same way: `fma r6, pa0, r8, r4` gave (3.5,
+  4.5). **confirmed.**
+- **The F16 pack from r.** `pck r6, r2.xyzw, r4 [h9_11=5]` gave 0x204080ff from r2 = (1.0, 0.5),
+  r3 = (0.25, 0.125), and with `r2` as the second operand lane 0 read r3: the same lane-0 rule as
+  for pa, the second operand's pair number's low bit. **confirmed.**
+- **BGRA through the selects**: `pck r6, pa0.xyxw, pa2 [h9_11=5]` gave bytes 40 80 ff 20 (lane 0
+  pa1's low half by the second operand, lanes 1-3 by their selects). **A pack over its own
+  source** (`pck pa0, pa0.xyzw, pa0 [h9_11=5]`) wrote pa0 = 0x204080ff, the same as into r6.
+  **confirmed.**
+- **An F16 fma's result packs straight**: r6 = (0.25, 0.125) * 2 + 0, packed `r6.xyxy` = 80 40 80
+  40. **The clamp**: (2.0, -1.0, F16(0.5/255), +inf) packed to ff 00 00 ff, so +inf saturates to
+  0xff (the F32 pack's non-finite case was never run; NaN is **open**).
+
+usse_sim models these as `fma16_op` and `color_pck_f16`, with self-tests taken from the probe
+values. The compiler does not use either yet. An F16 fma does two lanes per word over one
+register, against the F32 fma's two lanes over a pair. A pack straight from an F16 texel would also
+remove the conversion moves. Both need the mediump plumbing first.
+
 The compiler settles three of the four groups left open above, on the PC only; the hardware
 has not run any of them. Each family below varies one property and holds the rest fixed, and
 the tables come from `fieldmap.sh` over the runs in the spec-side workspace
@@ -1699,7 +1751,7 @@ whether a lowp `texture2D` in a lowp expression (main 0, so untold here) gives U
 lanes instead, are **open**.
 
 **Which register the conversion reads (hardware, 2026-12-20).** 39 register-only pixel programs of
-our own (`SGX_FS_WORDS`, the probe sets f16src and f16src2; every pixel the same, no
+our own (`SGX_FS_WORDS`, runs-2026-12-20/gl3/probes/f16src and f16src2; every pixel the same, no
 fault) gave r0-r31 a value of its own in each half and ran the move from one of them. X is the pair
 in the field l8-13, Z the pair in the field l1-6:
 
@@ -1909,6 +1961,109 @@ values), `texunp-fmt` (the copy's precision: `fmt[0..1] at h9-h10 (inverted)`,
 different order the three bits follow the low label bits instead, so the run says the
 three words differ at h9-h11, l1, l18 and h16 and no more), `texunp-ldep` (the
 dependent read's `wdf` and destination).
+
+#### Class 0x02 on hardware: the four-lane F16 multiply and add (superopt4 probe r5, 2026-12-28)
+
+Implementation side, the A31's pixel task (16-register window), no faults. The words were built from the
+field table above, not copied: source A pair 1 (r2, r3), source B pair 2 (r4, r5), destination pair 3,
+l18 set, the four-lane form's high word with h0-1 = 0. a = r2, r3 held the F16 halves (1.5, -2.25),
+(3.0, 0.125) and b = r4, r5 held (2.0, 4.0), (0.5, -1.0). Run folder
+`runs-2026-12-28/superopt4/probe` (`gen.py`, `run5.log`).
+
+- **One word is a vec4 F16 multiply** (`00c40081 10a44784`): r6, r7 = (3.0, -9.0), (1.5, -0.125).
+  Lane k of a pair is half k of its four halves: the first register's low and high, then the second
+  register's low and high. The result fills the destination pair the same way. **confirmed.**
+- **l12 set makes it an add**: (3.5, 1.75), (3.5, -0.875). **confirmed.**
+- **Banks.** Source A from pa (bank 2, pair 0 = pa0, pa1) gave the multiply's values. The destination in
+  pa (h0-1 = 2, pair 3 = pa6, pa7) held them too. Source B from bank 3 reads sa: with sa20, sa21 as the
+  draw left them (0x40800000, 0x3f800000), lanes 1 and 3 gave -2.25 *2.25 and 0.125* 1.875 and lanes 0
+  and 2 zero, the products of those halves. **confirmed** for r and pa, **probable** for sa (sa21's
+  value comes from two reads, not a direct one).
+- **B's half selects, one bit a lane, set = the register's high half**: lane 0 l15, lane 1 l18, lane 2
+  l21, lane 3 h18. The four-lane form has l18 and h18 set and l15 and l21 clear, so each lane reads its
+  own half. l15 set gave lane 0 = 1.5 *4.0; l18 clear gave lane 1 = -2.25* 2.0; l21 set gave lane 2 =
+  3.0 * -1.0. h18 was already set in the base word, so flipping it on changed nothing. **confirmed** for
+  l15, l18 and l21, **probable** for h18. Source A's half selects were not swept (the oracle table's
+  l16, l19 and high bits are the candidates).
+- So the oracle's "two lanes per word" is the one- and two-lane kernels; the four-lane form does a vec4 in
+  one word. No fma form, negate or write mask was tried (superopt5's r6 below did: write mask, abs and
+  negate, B's three-bit lane selects with constants, A's coded swizzle).
+
+A compiler can use it for mediump vec4 products and sums over F16 texels and varyings: texel * uniform is
+one word, then the F16 pack (h9-11 = 5) from the destination pair. The F16 constant must be an F16 pair in
+r, pa or sa. Our compiler does not use it yet.
+
+#### Class 0x02 on hardware: the four-lane word's other fields (superopt5 probe r6, 2026-12-28)
+
+The same base word and values as above (`00c40081 10a44784`: r6, r7 = r2, r3 times r4, r5), each
+candidate bit flipped alone: l13, l14, l16, l17, l19, l20 and h2-h26 (`runs-2026-12-28/superopt5/probe`,
+`gen.py` GEN=r6, `r6.list`; A31 pixel task, no faults but h20). Lanes are named x y z w (the four
+halves of a pair, as above); the destination pair is marked beforehand, so an unwritten lane shows the
+mark. Values below are lane 0, 1, 2, 3 of the result.
+
+- **B's lane select is three bits a lane, not one**: lane 0 l15-17, lane 1 l18-20, lane 2 l21 h2 h3,
+  lane 3 h18 h21 h22 (low bit first). Values 0-3 read B's x, y, z, w; **4 reads 0.0, 5 reads 1.0,
+  6 reads 2.0, 7 reads 0.5**. The base word's selects are x y z w (lane 1: l18; lane 2: h2; lane 3:
+  h18 h21). Seen: l16 lane 0 = 1.5 *0.5 (z); l17 lane 0 = 0 (4); l19 lane 1 = -2.25* -1.0 (w);
+  l20 lane 1 = -2.25 (5, times 1.0); h2 clear lane 2 = 3.0 *2.0 (x); h3 set lane 2 = 6.0 (6, 3.0*
+  2.0); h21 clear lane 3 = 0.125 *4.0 (y); h22 set lane 3 = 0.125* 0.5 (7). **confirmed** for the
+  field places and 0, 1, 2, 3, 4, 5 and 7; **probable** for 6 (its product equals lane 2 reading x
+  of a 2.0).
+- **Write mask: h7, h8, h9, h10 = lanes 0, 1, 2, 3** (set in the base word; each cleared left its
+  lane's mark and wrote the others). **confirmed.**
+- **Source modifiers**: h4 = abs of A (lane 1 became 9.0 = |-2.25| *4.0, the rest unchanged),
+  h5 = negate A (every lane's sign flipped: -3.0, 9.0, -1.5, 0.125), h6 = abs of B (lane 3 became
+  0.125* |-1.0|). **confirmed** for h4 and h6 (the one lane with a negative operand moved),
+  **probable** for h5 (negate of A or of the result: the same values here).
+- **A's swizzle is one coded field, h12-h16, not a select a lane.** The base word's value is 4
+  (h14 alone) for x y z w. Seen: 0 (h14 clear) x x x x; 5 (h12 set) y z w w; 6 (h13 set) x y z z, below; 12 (h15 set) y z x z; 20 (h16 set) not a swizzle of A (lane 0 0x2633,
+  lane 1 NaN: another source). **confirmed** that the field moves A's lanes; the code table beyond
+  0, 4, 5 and 12 is **open**. So a compiler keeps A in x y z w order and swizzles through B.
+- **l12-14 look like an op field** (l12 set is the add, above): l14 alone gave B - A (0.5, 6.25, -2.5,
+  -1.125), l13 alone B - floor(A) (1.0, 7.0, -2.5, -1.0). **probable** (one input set each).
+- h13 set (A swizzle code 6) fits A x y z z, class 0x03's order table, as codes 0, 4, 5 and 12 do:
+  **probable**.
+- No visible change: h11, h23, h25. h17 set: every lane 0 (0x80000000, 0). h19 and h26:
+  nothing written; h24: lane 0 not written; h20: the task faulted (7 dmesg lines, recovered). **open.**
+
+#### Class 0x02 on hardware: the op field l12-14, every value (superopt6 probe r7, 2026-12-28)
+
+The base word of the two sections above (`00c40081 10a44784`: r6, r7 = A (r2, r3) op B (r4, r5), each lane its
+own half) with l12-14 set to each of 0-7, over two input sets: set 1 A = (1.5, -2.25, 3.0, 0.125), B = (2.0, 4.0,
+0.5, -1.0); set 2 A = (2.75, -1.5, 0.25, -3.25), B = (1.0, 0.5, -2.0, 8.0) (fractions and negatives in every
+lane). A31 pixel task, no faults (`runs-2026-12-28/superopt6/probe`, `gen.py` GEN=r7, `r7.list`). Lanes x y z w:
+
+| l12-14 | set 1 | set 2 | op |
+|---|---|---|---|
+| 0 | 3.0, -9.0, 1.5, -0.125 | 2.75, -0.75, -0.5, -26.0 | A * B (`fmul16`) |
+| 1 | 3.5, 1.75, 3.5, -0.875 | 3.75, -1.0, -1.75, 4.75 | A + B (`fadd16`) |
+| 2 | 1.0, 7.0, -2.5, -1.0 | -1.0, 2.5, -2.0, 12.0 | B - floor(A) |
+| 3 | 0.5, 6.25, -2.5, -1.125 | -1.75, 2.0, -2.25, 11.25 | B - A |
+| 4 | 0.5, 6.25, -2.5, -1.125 | -1.75, 2.0, -2.25, 11.25 | B - A |
+| 5 | 1.5, -2.25, 0.5, -1.0 | 1.0, -1.5, -2.0, -3.25 | min(A, B) |
+| 6 | 2.0, 4.0, 3.0, 0.125 | 2.75, 0.5, 0.25, 8.0 | max(A, B) |
+| 7 | -4.625 in every lane | -24.5 in every lane | dot(A, B), all four lanes, in every lane written |
+
+**confirmed** for every value (two input sets each, four lanes each). 3 and 4 gave
+the same values on both sets; what tells them apart (rounding, a modifier's meaning, NaN handling) is **open**.
+floor in op 2 rounds towards minus infinity (-1.5 -> -2, -3.25 -> -4), so it is not a truncation. Op 7 is a
+four-lane F16 dot product broadcast to every written lane: one word for a mediump `dot(vec4, vec4)`. With B's
+constant selects it should also give a three-lane dot (w select 0.0) or a sum of A's lanes (all 1.0): not run.
+What a compiler can use: `fsub16` (op 4, reversed operands: B - A), `fmin16` / `fmax16` (ops 5 and 6: a clamp to
+0.0 or 1.0 through B's constant selects should be one word each (selects with these ops not run)), `fdp4_16` (op 7), and B - floor(A) (op 2; the fract of
+A is A - floor(A), which this form does not give in one word). Only F16 values in the normal range ran.
+
+#### Class 0x02 with B in the secondary bank, over a texel's F16 pairs (superopt7, 2026-12-28)
+
+`fmul16 pa0, pa0.xyzw, b3_K.xxxx` (A = the texel's two F16 registers in pa as the sampler returned them,
+R G then B A halves; B = an sa register holding the uniform's four F16 lanes packed per draw; ASW code 4,
+write mask h7-10 all set) then `pck o0` (h9_11 = 5) as a two-word pixel program: glmark2 terrain_overlay's
+`texel * opacity` ran on the A31 and the S4 with the same 512x512 checksum and center pixel (89 133 88 168) as the
+seven-word F32 program, so **B reads bank 3 (sa) like class 0x01's B, and A and the destination
+take pa**: **confirmed** (two devices, 8 runs each). The B lanes follow the texel's register order (lane 0 = the
+texel's B for a BGRA return; the compiler maps the uniform's components {2, 1, 0, 3}). Time 5.28 -> 2.20 ms on
+the S4, 8.46 -> 3.62 on the A31 (8 blended draws of 512x512). The emulator gives blue 89 where the hardware gives 88, for both
+programs alike (so not the fmul16): a 1-LSB difference in the emulator's sampling or pack, **open**.
 
 #### The rounding family: sub-op 2 is one op, and the compiler builds the rest (C 2026-12-14)
 
@@ -2206,7 +2361,7 @@ pack):
 | `a * b` | MUL | 1 | sopwm, c1=s2 c2=zero |
 | `a * b + c` | MUL, ADD fused | 1 | fpma, c0=s0 c1=s1 c2=s2 a0=s0a sat |
 | `mix(a, b, u)` | LRP | 1 | sop3, c1=1-s2 c2=s0 |
-| `clamp(a, 0.0, 1.0)` | MAX, MIN | 1 | sopwm, cop=max aop=max, against `#0` |
+| `clamp(a, 0.0, 1.0)` | MAX, MIN | 1 | sopwm, cop=max aop=max, against #0 |
 | `dot(a, b)` | DOT4 | 1 + pack | dot4, a1=zero a2=x3 |
 | `a * u + b * v` | MUL, MUL, ADD | 2 | sopwm mul, then fpma |
 
@@ -2372,13 +2527,24 @@ l6 changed nothing (S6). The compiler's vertex word `80000003 30800001` is
 rcp, rsq and exp2 of exact cases are exact; log2 is off by 1 to 3 units in the last
 place, and exp2(0.5) by one. **confirmed** for all four ops.
 
-exp2 of a negative integer is not always exact: in pixel and vertex programs (dEQP-GLES2 and
--GLES3 cube mipmap cases on the SGX544, 2026-12-24), floor(size × exp2(-l)) came out one less
-than size × 2^-l for l = 3, 5, 6 and 7, and not for l = 1, 2 or 4, so exp2(-3), exp2(-5),
-exp2(-6) and exp2(-7) are a little short of the power of two. By how much is not measured (any
-amount short gives the same floor), and l past 7 was not reached. **probable** (from images,
-through the driver's seamless cube filter). A program that needs 2^-l exactly makes it from the
-exponent or raises exp2's result a little first (sgx_program.c `level_size`, on a USSE2 core).
+exp2 of a negative integer is not always exact: in pixel and vertex programs (job-es3e, 2026-12-24),
+floor(size × exp2(-l)) came out one less than size × 2^-l for l = 3, 5, 6 and 7, and not for
+l = 1, 2 or 4, so exp2(-3), exp2(-5), exp2(-6) and exp2(-7) are a little short of the power of
+two. By how much is not measured (any amount short gives the same floor), and l past 7 was not
+reached. **probable** (from images, through the driver's seamless cube filter; the emulator takes
+one unit short where |l| has more than one bit set). A program that needs 2^-l exactly makes it
+from the exponent or raises exp2's result a little first (sgx_program.c `offset_coord`,
+`level_size`).
+
+A pixel sample's state is the 2 x 2's: the sampler takes the four texture words from the
+2 x 2's first covered pixel (in memory order) for all four pixels. Seen in images (job-es3c's
+e3q4c, dEQP-GLES3 `2d_array.combinations.*_mirror_repeat` and `*_repeat_mirror`, 2026-12-24):
+reads whose state differed between the pixels (a 2D array's layer, per pixel) gave the
+2 x 2's first pixel, alone on the lower layer, the next pixel's layer, while a 2 x 2 on the
+triangle seam whose first pixel alone is covered kept that pixel's. **probable** (from the
+images through the driver and the emulator's model, which then gives the tablet's
+invalid-pixel counts in all eight sections). A program whose state differs between pixels
+makes one read per state (sgx_program.c `lower_tex_array`).
 
 **Class 0x01 keeps the fma's operand fields, without srca.** The sub-op sits in srca's slot
 (l12-14), and the two sources are the fma's addend (l0-5, bank l28-29) and srcb (l6-11,
@@ -2455,6 +2621,7 @@ The "hazard" the fma section recorded was a mis-encoded read (see its correction
 
 These probes ran as the `--copy` round's pixel task on blitta40, as in "Ops on hardware" above
 (window 12, r0-r7 temporaries). Each probe has the same shape:
+
 - a sentinel `limm o0, #0xa0a0`;
 - `limm` loads into r0-r2, plus a second sentinel 0x12345678 in r4 and r5 for the testmask
   probes;
@@ -2482,11 +2649,14 @@ multipliers. **confirmed**
 | I8 | `00600082 d0800200` (.sgn) | 3, 0xfffffffe, 0 | 0x0002fffa | 3 × 0xfffe: `.sgn` doesn't sign-extend src1 |
 
 So, with the multiplier in src1:
+
 - `x × 1 + y` (iadd) is right.
 - `x × −1` and `x × b` for a negative b, or for b of 0x10000 and up, are wrong.
 - `isub` and `ineg` can use S2NEG instead: `ima32 d, a, #1, -b` and `ima32 d, 0, 1, -a`.
-- A 32-bit `imul` can be built from two ima32s: t = a × (b >> 16) + 0, t <<= 16, then
-  d = a × b + t, since src1 takes b's low half. **guess** (not run)
+- A 32-bit `imul` is two ima32s: t = a × (b >> 16) + 0, t <<= 16, then d = a × b + t, since src1
+  takes b's low half. **confirmed** (the compiler's, `s2_imad`; dEQP-GLES3's integer operators)
+- `x × k + y` for a constant k below 0x10000 is one ima32, k in src1. **confirmed**
+  (mesa/tests/sgx_intbench.c `imul`: the same pixels as the two-ima32 form)
 - Neither the `hi` nor the `cin` field widens the multiply (below).
 
 **ima32's `hi` field (h36-38) changes nothing, and `cin` (h42-43) adds 1.** Same harness
@@ -2518,6 +2688,7 @@ says otherwise. Probe files and the log are in the spec-side workspace. **confir
 
 **testmask writes nothing for an integer or bitwise ALU op.** testmask.xor.eq/.ne.dword
 left r4 at its sentinel for every pair:
+
 - equal (5, 5);
 - unequal (5, 6);
 - differing only in the top bit (5, 0x80000005).
@@ -2679,15 +2850,15 @@ sum. The log names the runs in lower case.
 hardware; h11, h15 and h23; the third select bit of sel1 and sel3 (l11, l17), by pattern
 only; whether a dot can read i2 or i3 (l29 is never set in a dot, though the corpus
 moves into 126); the class 0x07 word the vertex `dot(a.xy, b.xy)` uses in place of the
-move; and the other class 0x03 ops (h20-22 = 2 and 6 in the corpus; 3 is the staged
-multiply-add below), which also read l28-29.
+move; and the other class 0x03 ops (h20-22 = 2, 3 and 6 in the corpus), which also read
+l28-29.
 
 **In a vertex program a movi straight after another word is not reliable (H 2026-12-18).**
 The probes above ran as pixel tasks. In vertex programs on the tablet (our driver,
 `powervr_sgx-cmb8.ko`), a dot whose movi came straight after an ALU word gave a different
 sum on some vertices from one draw to the next. The check draws 144 triangles twice with
 the same program, red and then green, and counts the red pixels left
-(runs `inv` and `invt`, 2026-12-18). With a `dot` in the vertex program, 20-150 red
+(`runs-2026-12-18/inv`, `invt`). With a `dot` in the vertex program, 20-150 red
 pixels were left in every draw. With the same arithmetic as fmul/fma words, none were left,
 and none with no arithmetic at all. The dEQP cases that draw the same pattern with two
 programs (`shaders.invariance.*.subexpression_precision_*`) failed for the same reason, though
@@ -2703,7 +2874,7 @@ the two programs computed the position with the same words.
 | the movi as the program's first word, reading pa | 0 |
 
 So a vertex movi needed a word that is not ALU work in front of it, it seemed. **Cause
-(H 2026-12-20, run `iregfix2`):** the movi's place. With every movi of the
+(H 2026-12-20, `runs-2026-12-19/iregfix2`):** the movi's place. With every movi of the
 program put at one word of its eight-word line (64 bytes, the driver's phas.i counted), dEQP's
 seven `shaders.invariance.*.subexpression_precision_*` cases gave:
 
@@ -2723,79 +2894,6 @@ landed on word 7 wrong. The compiler now holds the word before any internal writ
 movi, now with nosched. By the table the nop is not needed at the other places; it is kept because
 only these programs were run without it. Whether a movi's reader must come straight after it, as the
 row with a nop between suggested, is **open** again for the same reason.
-
-### Class 0x03 with h20-21 = 3: the staged multiply-add (oracle and C 2026-12-17)
-
-**The form (oracle).** The compiler uses a class-0x03 word with h20 and h21 both set for
-four-lane multiply-adds whose operands it stages in internal registers: `a * b + c * d`,
-`a * b.yzwx + c`, `mix`, the constant chains of the r04/r06/w shaders and the vertex
-`gl_Position = a * b + c * d`. The word computes, lane by lane, **destination = A * B + C**:
-A is a run starting at the pair in l0-5 (bank l30-31), B and C are internal registers
-selected by l28-29 and l12-13. h22 is not part of the op: it is bit 4 of C's swizzle code,
-so h20-22 reads 3 when that bit is 0 and 7 when it is 1. Each source has a five-bit swizzle
-code. The fieldmap manifests are `c3mad-*` (spec-side workspace).
-
-- **Operands and banks (confirmed).** A's pair is l0-5; its bank l30-31 is 0 for the r
-  bank (the internal registers are r pairs 60-63), 2 for pa and 3 for sa (uniforms). Bank 1
-  appears with h17 set on the constant-bank words of the long constant chain
-  (**probable**). `c3mad-pair` prints `p[0..2] at l0-l2` over six pair values and
-  `c3mad-bank` `p[0..1] at l30-l31` over four banks. B is an internal register selected by
-  l28-29 (values 0, 1 and 2 seen, 3 not; `c3mad-bsel`, **probable**), C one selected by
-  l12-13 (0, 1 and 2 seen; `c3mad-csel`, **probable**). l29 is the high bit of B's selector;
-  l11 is always 0.
-- **Swizzle codes (confirmed for the bit positions).** A's code is l6-10, B's l18-21 with
-  bit 4 at h2, C's l14-17 with bit 4 at h22. `c3mad-swz-a` (eight permutations of a in
-  `a.<perm> * b + c * d`) prints `s[0..4] at l6-l10`; `c3mad-swz-b` prints `s[0..3] at
-  l18-l21` and `s[4..4] at h2-h2`; `c3mad-swz-c` prints `s[0..3] at l14-l17` and `s[4..4] at
-  h22-h22`. The four-lane codes seen: 0-3 broadcast x, y, z, w (`c3mad-bcast`), 4 identity,
-  and 9, 10, 16, 17, 18, 27 and 29 for the permutations the compiler encodes directly (xywz,
-  zxyw, yzxw, zwxy, xzwy, xzyw, zyxw); the other permutations go through a class-0x08 move
-  first. Into a pair (two lanes per word, as the vertex outputs are written) a code picks
-  two lanes of the run: 4 (x, y), 5 (y, z), 11 (z, w), 14 (x, z), 20 (w, y), 21 (w, z), 24
-  (x, w) and 29 (z, y). Whether the codes never seen are accepted is **open**.
-- **Stages (confirmed by the data flow of `a*b + c*d`, `mix` and the chains).** In `a*b +
-  c*d` a class-0x01 multiply writes c*d to an internal register (C) and a class-0x08 move
-  stages b into another (B); this word then computes a*B + C. In `mix(a, b, t)` the first
-  class-0x03 word computes a*t + b into an internal register and the second negates its
-  product (h6) and adds that register as C.
-- **Destination and mask (confirmed).** The destination pair is l22-27, bank h0-1 (0 r, 1 o,
-  2 pa); `c3mad-dst` prints l22-24, l25-27 and h0 over four destinations. In a fragment
-  shader one word writes the internal register and the pack reads it; in a vertex shader two
-  words write the two o pairs. The compiler's words all have the lane mask h7-8 = 3.
-- **Modifiers (confirmed).** h5 is abs on A, h14 abs on B, h3 abs on C, h4 negates C, h6
-  negates the product. `c3mad-mod` prints these over six variants (`abs(a)*b + c*d`,
-  `a*abs(b) + c*d`, `abs(a*b) + c*d`, `(-a)*b + c*d`, `a*b - c*d` and the base).
-- **Form bits (probable).** h15, h16 and h23 are 1 in every word of the form and h12-13 are
-  0. h9-10 are 3 when the destination is an internal register and 0 otherwise (`c3mad-int`).
-  h11 is 1 when a later word reads the result and 0 when it goes straight to the pack or
-  output (`c3mad-read`, two values). h17's meaning is **open**.
-
-**On the hardware (C 2026-12-17).** Pixel-task probes with r0-r3 = 1, 2, 3, 4 and two movi
-filling i0 = 1, 2, 3, 4 and i1 = 3, 4, 1, 2, then one multiply-add into the pair r4/r5 and
-the result to o0 (`fmad4` is sgx2.xml's text; each code is written `.p<n>`). Every probe
-read back right on all 4,096 pixels, with no fault.
-
-| word | read | result | what it shows |
-|---|---|---|---|
-| `fmad4 r4, r0.p4, i0.p4, i1.p4 [h11=1]` | r4, r5 | 4, 8 | identity codes; A in bank r |
-| the same word | r6, r7 | 99, 99 kept | it writes one pair, not four registers |
-| A code 3 (`r0.p3`) | r4 | 7 | w for both lanes |
-| B code 1 (`i0.p1`) | r4 | 5 | y for both lanes |
-| `-i1.p4` | r4 | -2 | h4 negates C |
-| `-r0.p4` | r4 | 2 | h6 negates the product |
-| destination `o0` | o0 | 4 | destination bank o |
-| A code 17 | r4 | 6 | code 17 into a pair: its first lane is z |
-| B `i1`, C `i0` | r5 | 10 | B's register is l28, C's l12-13 |
-| code 11 on all three | r4, r5 | 10, 18 | lanes z, w |
-| A code 14 | r5 | 10 | lanes x, z |
-| B code 20 | r4 | 7 | (w, y): B's bit 4 is h2 |
-| C code 21 | r4 | 3 | (w, z): C's bit 4 is h22 |
-| `r4.x` (h7-8 = 1) | r4, r5 | 4, 99 kept | lane 0 alone |
-| `r4.y` (h7-8 = 2) | r4, r5 | 99 kept, 8 | lane 1 alone |
-
-So the form, the three sources, their codes, the destination bank r and o, the mask and the
-two negates are **hardware**; the abs bits, pa and sa for A, and the form bits stay
-**oracle**.
 
 ### 0x07: vector moves (oracle, 2026-12-13, re-measured 2026-12-13)
 
@@ -2866,6 +2964,7 @@ none of them moved on its own when we varied one thing. In the low word l18, l24
 l30-31 change with the shape of the write and were not varied alone. **unconfirmed**.
 
 **Withdrawn from the first reading (2026-12-13), for anyone holding it:**
+
 - There are no two layouts told apart by "form bits" h6-7 and h12-15 carrying the values
   6 and 4: h6 and h7 are 0 in every class-0x07 word these shaders produce, and h12-15
   move only as h12 and h13 together.
@@ -2937,6 +3036,7 @@ read off the compiler's words, from fieldmaps whose runs printed no `warn:`.
   has no register a select could write.
 
 **Hardware probes (small `o0` programs) for the open parts**
+
 1. The two copies and the two selects by hand, with sentinels in `r4`, `pa0` and the second B
    register: which value each select writes.
 2. The same with the compare's register 1.0 on lane 0 only and 0.0 elsewhere: per-lane or
@@ -3021,7 +3121,7 @@ xyz, xyzw) puts a one-hot-per-lane field at **h2-h5**: bit 2+k set when lane k i
 `mf_wm4` (label = the four enables packed, 1, 2, 4, 8, 3, 7, 15) prints `wm: 7 variants,
 7 distinct values, class 0x08`, `wm[0..3] at h2-h5` and confounders `l1 l8 l15 l20 h16`.
 Every one of the seven words was checked by hand against its mask and all seven match.
-**confirmed** — four or more distinct values, the only field its run found in that range,
+**confirmed**: four or more distinct values, the only field its run found in that range,
 no warn. A single-lane mask alone (`mf_wm3`, label = the lane index + 1) fits only
 `wm[2..2] at l19-l19` and `h5-h5`, because a 4-value label cannot drive a 4-bit field;
 the enable-packed label is the one that shows h2-h5.
@@ -3060,6 +3160,15 @@ values). Shaders are `m/sw_*.glsl`, `m/swl*.glsl`, `m4/wm_*.glsl`, `m/pq_*.glsl`
 `ma/*.glsl`; `build.sh` compiles one shader into `o/NAME/`, `c.sh` and `aw.sh` annotate a
 program with the UniFlex instruction behind each word (`-d`), and `ufops.txt` is
 `usse2c -l`.
+
+**The move into i reads sa as bank 3 (superopt4 probe r5, the A31, 2026-12-28).** A
+`movi i0, b3_20.xyzx, b3_22` (source bank l30-31 = 3, pair 10, then pair 11) dotted with (1, 2, 4) by
+fdp3 gave 10.0. sa20 and sa22 read by `or` were 4.0 and 1.0, so the dot is 4 + 2 *sa21 + 4 with sa21
+= 1.0. The same move from pair 11 alone (`b3_22.xyxx`) gave 9.0 = 1 + 2* sa23 + 4 with sa23 = 2.0.
+The r form gave 421 for (1, 10, 100). So bank 3 is sa for this move. **probable** (sa21 and sa23 were
+not read directly). Our compiler uses it under SGX_COMPILER_SO=salit for a dot's constant vector.
+A `limm saN` in the pixel task did not change what later words read from sa (sa20 kept the draw's
+4.0), as in the event task.
 
 ### 0x1c: texture reads (C 2026-12-14)
 
@@ -3165,7 +3274,7 @@ a four-value run:
   the compiler names sa0 and the driver has to put the bound texture's four state
   words there. Where the unit number lives is not in these words.
 - **the lod source, l0-6 with bank l28-29 and h16**: the unused pattern for lod 0 is
-  the SGX545's exactly (l29 plus h16, decoded as `#0`). A bias from a single-component
+  the SGX545's exactly (l29 plus h16, decoded as #0). A bias from a single-component
   uniform names sa5 (pa4 in pairs); a bias from a varying names the varying's pair (pa2
   = pa4, the third iteration entry, a compile whose main word named sa5); gradients
   name i0 or i1. *(Corrected 2026-12-15, below: an expression as the bias names a
@@ -3222,6 +3331,7 @@ its header. Every word cited is class 0x1c.
 **The base word, read field by field.** `e0000000 e0010484` for
 `gl_FragColor = texture2D(s, v.xy * 2.0)` is the last of the multiply's, the smp's and
 the `wdf`'s three words.
+
 - h27-31 = 0x1c (class), h8-9 = 0 (no lod), h10-11 = 1 (2D). **confirmed** by the
   lod run above.
 - The **coordinate** is src0: l14-20 (pair number) with bank h2 and the high bank bit
@@ -3307,6 +3417,7 @@ varying write. **confirmed** by the two stages. (A uniform coordinate read
 projectively is the iteration list's flags 1; the word is the same.)
 
 **What the driver must do to a dependent word** (the synthesis):
+
 1. The texture state is at sa0 (pair 0); move it, or rewrite l7-13 (and l30-31,
    h17), to the pair where the secondary program DMAs the four words — sa10 (pair 5)
    is the round-45 choice, and any pair with four free SAs is the same number.
@@ -3381,6 +3492,7 @@ coordinate, the destination, the state and the lod source are **one register eac
 Their numbers count register pairs except for a top bit that extends them, but S2E
 h16 does not extend a number at all: it is 1 exactly when S2N is 0, so it is a marker
 bit on the zero (the unused-source pattern), whatever bank S2B names. The others:
+
 - coordinate, CN l14-20 counts pairs: a product in pa0-pa1 reads 0, a swizzle at
   pa2-pa3 reads 1, and the internal r124 (i0) reads 62 with CB1 h18 set
   (l6o's cube words) -- r124 > 63 needs h18, and l14-20 alone cannot hold it.
@@ -3397,11 +3509,12 @@ bit on the zero (the unused-source pattern), whatever bank S2B names. The others
 - lod source, S2N l0-6, S2B l28-29, S2E h16: the unused pattern (S2B 2, S2E 1,
   S2N 0) with no lod; sa pair 5 (sa10-sa11) for a bias or a lod from a one-component
   uniform, with S2E 0. The assembler (`sgx2.xml`) reads h16 as one of the four
-  numbers (`…C1C_H1`, `CB0`, `CB1`) plus the `#0` pattern.
+  numbers (`…C1C_H1`, `CB0`, `CB1`) plus the #0 pattern.
 - the coordinate's format: h3 is set by mediump alone (`l6o/q_2d16`, h3 set; every highp read here has it clear).
 - mask h12-15 and the wait's h19 move only with a post-wait use (below).
 
 **The wait, `wdf` (oracle).** The compiler appends `wdf` to every read whose result it uses arithmetically, at the first use, and carries the read's drc:
+
 - two reads with independent coordinates share one wdf with drc 0 (`smpc_two2`: `e001c404` at 1 and `e001c484` at 3, one `f9200000` after the second, mask 0 on both);
 - a read whose coordinate is the previous read's result is waited for before the second is issued: read drc 0, `f9200000`, read drc 1, `f9200001` (`smpc_chain`: `e001c404`, `f9200000`, `e0010481`, `f9200001`); the rule is about the register: the one-sampler chain (`my/s_chain1`) and a two-sampler one (`my/s_chain`) differ only in the second read, `e0010481` (r0, sa pair 0) against `e001c401` (pa0, sa pair 2) -- the compiler moves the first texel into a temporary the second reads.
 - drc is h0 of the read and l0-2 of the wait. Run `smp-drc`: the chain's second read against the independent pair's prints `dep[0..0] at h0-h0` and `at h2-h2 (inverted)` (the coordinate bank moves with the register it names; 3 words, a reading aid).
@@ -3427,6 +3540,7 @@ consecutive sa registers is the reading of that choice, **probable** here: no
 compiler word carries more than its name.
 
 **The minimal sequences** (assembled by `sgx2-asm -c sgx544`; sources in the spec-side workspace). A read is one word of one register each, so "sample unit N at the coordinate in rA (rB = rA+1), result to rC" is one `smp.2d` with rC as its destination and rA as its coordinate; the register numbers count pairs, so rA is an even register or the internal i<n>. The unit number N is not in the word: the state pair is, and the driver writes the bound texture's four words there. Then the wait, then the use.
+
 - **2D:** `smp.2d pa0, pa0, sa0` -> `e0000000 e0010484` (the compiler's own, `probe/seq_2d.asm`: nop, read, `wdf` `f9200000`, `or o0, pa0, #0 [rpt=3 skipinv]` `50812009`). The assembler writes `smp.2d pa0, pa0, sa0 [h12_15=0xc]` -> `e0000000 e001c484` for the consumed form.
 - **bias:** `smp.2d.bias pa0, pa0, sa0, sa10 [h12_15=0xc]` -> `f0000005 e000c584`: lod h8-9 = 1 and the lod source at sa10; the compiler's `f0000005 e000c500` differs only in S2E (h16, the source's extension) and in its state slot (see the gaps).
 - **explicit lod:** `smp.2d.lod pa0, pa0, sa0, sa10 [h12_15=0xc]` -> `f0000005 e000c684`, lod 2; the compiler's vertex word `f0008005 e080c604` has the same lod and skipinv.
@@ -3435,6 +3549,7 @@ compiler word carries more than its name.
 - **the probe as a task** (`probe/seq_rd.asm`): `nop [nosched]`, the read, `wdf`, `fa440700` (the stock task's own word between sample and output), `or o0, pa0, #0 [rpt=3 skipinv]`, `nop [end]` -- `f8000940`, `e0010484`, `f9200000`, `fa440700`, `50812009`, `f8040140`. The harness sets pa0-pa1 to the texture's center and puts the four state words at sa0-sa3 before the task runs.
 
 **Assembler gaps found (in `sgx2-asm`, not worked around).** Each line below is its own one-line source (kept in the spec-side workspace):
+
 - the smp state slot checks a pair number as a register: `smp.2d.bias pa0, pa0, sa5, sa10` and `smp.2d.bias pa0, pa0, sa0, sa5` both fail ("r5 is odd"), and `smp.2d pa0, sa5, pa0` too. With `sa0`/`sa10`, `smp.2d.bias pa0, pa0, sa0, sa5` writes the compiler's `f0000005 e0000584` (S1E 0, S2E 0, lod 1), and `smp.2d.bias pa0, pa0, sa0, sa10` fails on the lod source instead. So the bias with its uniform at sa pair 5 has no spelling whose state and source are both the compiler's: `f0000005 e000c584` (h16 set) at best.
 - **CB1 (h18)** is never written: `smp.2d pa0, r124, sa0` -> `e00f8000 e0010480`, and `i0` (which parses to r124) gives the same, where the compiler's cube word is `e01f0000 e001c800`. The extension bit needs its own path in `sgx2-isa-encode.c`; i0-i3 likely want their own 3-bit number (an operand with h18 set prints as r124 = i0, so i0 should encode 0).
 - `[copy]` is not an item: the mask's float semantics cannot be said.
@@ -3537,6 +3652,7 @@ identity with the plain 2D read.
 
 **Assembler spellings (sgx2-asm).** The compiler's words can be written, with one
 exception:
+
 - bias: `smp.2d.bias r0, r0, sa0, sa10 [h12_15=0xc]` -> `f0000005 e000c500` (the
   earlier note that the assembler's sa10 sets h16 is wrong: the difference from
   `e000c584` was the operands pa0 against r0);
@@ -3574,11 +3690,12 @@ BGRA8888, so a printed RGBA pixel `p0 p1 p2 p3` is the register `p3<<24 | p0<<16
 p1<<8 | p2`. A 4x4 texture, nearest, with known bytes; both a constant coordinate
 (`SGX_DEP_COORD=0.375,0.625`, texel (1,2)) and one texel per pixel (`uv=0.1875,8.1875`
 under `op=dep`), read over rows 0-3 and columns 0-7, so both rows of each row pair and
-every texel. Runs, outputs and scripts: the spec-side workspace.
+every texel. Runs, outputs and scripts: the spec-side workspace (matrix.sh, dn.sh, runs/).
 
 **One register, packed U8, in the stored order (confirmed).** The destination of a 2D
 dependent read holds the texel as four 8-bit lanes, exact on every pixel and on both
 rows of every row pair:
+
 - rgba8888: the stored bytes, byte 0 B, byte 1 G, byte 2 R, byte 3 A (the texture's
   BGRA copy), e.g. texel (1,2) `d5d5a272` read back as uploaded;
 - 565: widened to 8888 by bit replication in the same order, A = 0xff (texel (1,2),
@@ -3610,6 +3727,7 @@ pa2-pa3, bias at pa4) both left their named destination untouched: in the cube, 
 were the direction's x, y, z (2.0 / -2.0 on the major axis, every face) and in the bias
 the coordinate's float, at B = 0, 1, 2 and -1 alike. Flipping only DN in the word
 (`SGX_DEP_SMP_XOR`):
+
 - cube, DN 2 -> 4: pa4 holds the texel, exact on all six faces (each face's own texel
   (0,0) on row 0, (0,3) on the last row; the hardware picks the face);
 - bias, DN 1 -> 2: pa2 holds a texel; pa4 (where pair 2 would be) holds 0.
@@ -3630,7 +3748,7 @@ tell levels apart. Rerun after DN is fixed and the fill is moved.
 **Status: hardware, 2026-12-18, our own programs only.** `sgx_tri544 tex=rgba8888
 size=4x4 op=dep` (nearest, a computed coordinate over every texel), with the smp's h12-15
 set by `SGX_DEP_SMP_MASK` and one register past the read's destination written to o0 as
-it is (`SGX_DEP_RAW=k`). Runs: `jgap` p1-p11, 2026-12-18.
+it is (`SGX_DEP_RAW=k`). Runs: `runs-2026-12-18/jgap/res/p1`-`p11`.
 
 **h12-15 picks the format the texel comes back in (confirmed):**
 
@@ -3671,7 +3789,7 @@ driver's `op=dep` runs check them against the CPU reference).
 (the texel read at the varying times 2 minus 0.5, so the coordinate runs past both edges, and
 compared with the CPU's GL reference) with `SGX_DEP_WRAP=0`: the program puts no wrap of its
 own on the coordinate (checked in the `SGX_DEBUG=nir` dump: no fmin or fmax before the smp).
-Runs: `coal` c0-c7, 2026-12-18.
+Runs: `runs-2026-12-18/coal/res/c0`-`c7`.
 
 | run | wrap (T0) | filter | size | coordinate | pixels off |
 |---|---|---|---|---|---|
@@ -3706,41 +3824,8 @@ pair gone (s2_coalesce_copies), the coordinate's own words write it: `fma pa20.y
 (lane 1 from lane-0 sources through the x forms) and `fma pa20.x, ...`, then `nop [nosched]`
 and the smp. sm_jelly at 800x600 and 2048x1536 gave CHECK pixels identical to the copying
 build, so fma's write mask into pa and its x broadcast hold ahead of a dependent read
-(`coal` j1 and j2). The nop before the smp is kept: the no-hazard
+(`runs-2026-12-18/coal/res/j1`, `j2`). The nop before the smp is kept: the no-hazard
 rule above was measured between ALU words only, and every stock read has the nop.
-
-### 0x1c on hardware: NPOT textures, the filter and the LOD (C 2026-12-16 to 2026-12-22)
-
-What the compiler's NPOT wrap (`sgx_lower_npot_wrap`, sgx_compiler.h `SGX_NPOT_WRAP_*`) relies
-on. All of it is from our own programs on the SGX544MP2 tablet (`sgx_tri544`, `sgx_seam544`,
-`sgx_gl21_544 npotseam`), the images compared with the CPU's GL reference; the fuller record is
-in the fact sheet (sgx544-a31.md, "NPOT linear filtering is a fixed-point lerp" and the sections
-after it).
-
-- **LINEAR filtering is fixed point (confirmed, 2026-12-16).** For a 17 x 13 RGBA8888 texture
-  under clamp, repeat and mirror, over five coordinate ranges, a model fitted every channel of
-  every pixel exactly: the position is `u * size` a hair under the exact product (a relative
-  2e-6 to 2e-5), the weight is its top 6 fraction bits (0 to 63, floored), and each lerp is
-  `(a * (64 - w) + b * w + 32) >> 6`, along x on both rows and then along y. Mirror folds the
-  fixed-point position, not the float. So a position at a texel's center plus half a weight step
-  (1/128 texel) gives the next texel a weight of 0 (`SGX_NPOT_WRAP_NUDGE`).
-- **A repeated or mirrored NPOT axis read LINEAR is wrong at the edge (confirmed, 2026-12-21).**
-  Past the last texel's center the sampler takes the last texel again where GL takes texel 0, so
-  the last half texel before the edge is not mixed; MIRRORED_REPEAT reads a texel from the wrong
-  end at a few pixels right on a period's edge. It is so with mipmaps and without, at every
-  level, for the PDS's sample, a dependent read and a biased read alike, and writing the padding
-  changes nothing. POT textures and CLAMP_TO_EDGE are right. So the program does such an axis's
-  LINEAR filter itself, reading each of the two texels at its center inside the first period.
-- **The sampler's LOD of an NPOT mipmap is taken from the padded size (probable, 2026-12-21).**
-  NEAREST_MIPMAP_LINEAR reads of a 63 x 57 mipmap mix in the next level by about
-  log2(64 / 57) = 0.17 more than GL along t, at every LOD tried; that fits a LOD computed from the
-  power-of-two padded size. Deduced from the images, not measured directly. So a unit with the
-  wrap's fix can take the program's own LOD (`lod_fix`, `SGX_NPOT_LOD_*`).
-- **A branch is decided for a 2 x 2 by its even x, even y pixel (confirmed, 2026-12-22).** A
-  branch around a read whose test was true at one place of each 2 x 2 lit all four pixels for
-  that place (x0y0 of a framebuffer object, the same pixel in a pbuffer's turned-over y) and
-  none for the others, 992 of 992 2 x 2s; dFdx and dFdy were +1 both ways from that pixel. So
-  BAND's band need only be widened toward the other three pixels (`SGX_NPOT_BAND_HW`).
 
 ### 0x1c on hardware: the coordinate and texel in temporaries (C 2026-12-18)
 
@@ -3751,8 +3836,8 @@ which widened the task's window by four. With `s2_dep_temps_ok` the caustics rea
 jellyfish program is `smp.2d r0, r0, sa0 [h12_15=12]`: its coordinate in r0-r1, written by
 the two masked `fma` words before the `nop`, and its texel back in r0-r3, scaled in place by
 `fmul r0, r0, b3_12.x` and `fmul r2, r2, b3_12.x [h7_8=1]`. sm_jelly at 800x600 and
-2048x1536 gave CHECK pixels identical to `coal`'s (`cmb7` runs C1 and
-C2).
+2048x1536 gave CHECK pixels identical to `coal`'s (`runs-2026-12-18/cmb7/res-t2/C1`,
+`C2`).
 
 - **The r bank works for both operands with the F32 return (confirmed).** The bank bits are
   the ones the earlier sections name: h7 for the destination (0 r, 1 pa), h2 for the
@@ -3777,7 +3862,7 @@ such a word for class 0x01 and for fma. The same-lane forms ran in the jellyfish
 above, and in the dEQP sets (float42, tex50p, sh50, vary50) with no new failures.
 
 **What such a lane reads: the register as it was before the word (C 2026-12-20, confirmed for the
-forms below).** `lane_probe`, a probe program of the spec side, runs loops
+forms below).** `lane_probe` (`runs-2026-12-20/onecopy/lane_probe.c`) runs loops
 `c = op(c, swizzled)`, whose copy back into c `SGX_COMPILER_DEBUG2=coalcrosslane` folds into the
 word that makes it, so that the word writes the pair it reads. Each op ran with 0 to 4 more vec4s
 kept through the loop, 1 to 4 trips, three sets of values, 12 runs a program. The pixels were
@@ -3806,7 +3891,7 @@ jellyfish fragment shader and 24 variants of it (no dependent read, the read alo
 independent work before and after the read, two reads, the texel at each precision). Outputs in
 the spec-side workspace (`v.glsl`, `k.glsl`, `h.glsl`); manifests
 `wdf-nosched-ireg` and `smp-ret-prec`. The schedule in prose, and what it means for our
-compiler, is in the spec side's record of the run.
+compiler, is in the run record `runs-2026-12-19/depread/STOCK-PLACEMENT.md`.
 
 - **The wait follows the read directly.** In every program here the word after the smp is its
   `wdf`. Independent arithmetic is not moved in between, even five vec3 multiply-adds that need
@@ -3851,12 +3936,13 @@ compiler, is in the spec side's record of the run.
 
 **Status: capture (O), 2026-12-19.** The stock driver ran our sm_jelly on the tablet (stock-mini,
 DDK 1.10) under pvrtrace. The uploaded programs were read from the client's copy of the pixel
-code heap. Fields and counts only. The full write-up, with timing, is kept in the spec side's
-record of the run. **No fieldmap run** stands behind the class
+code heap. Fields and counts only. The full write-up, with timing, is the run record
+`runs-2026-12-19/stock-jelly/README.md`. **No fieldmap run** stands behind the class
 0x03 mask reading below: it is one program's words plus the depread lab's, so it is **probable**.
 A manifest would need a sweep of vec2/vec3/vec4 sums into internal registers.
 
 **The upload: phase word, compiled words, appended end.**
+
 - **The opener.** The driver puts the one-phase opener `phas.i #0, #0 [wait=7]` (no end) in
   front of the compiler's 15 words.
 - **Operand renumbering only.** The driver changes four words, and only in operand numbers:
@@ -3893,6 +3979,7 @@ the return format" tried T3 b31 with the packed return only. So **T3 b31 with h1
 giving 0-1 floats is the likely answer (G), not yet run.**
 
 **Class 0x03 widths 2 and 6: the add and the multiply, with a four-lane mask (probable).**
+
 - **The forms.** The stock jellyfish's four-lane words are all class 0x03, all writing the
   internal registers (DN pair 61):
   - vAmbient + vDiffuse and the + caustics.rgb are width (h20-22) **2**;
@@ -3915,7 +4002,7 @@ giving 0-1 floats is the likely answer (G), not yet run.**
 - **Repeats and selects.** No float-class word has a repeat field, and these words set no
   select or h-bit that the one-lane form lacks.
 - **Against ours, and the open question.** Our compiler's four-lane sums are class 0x01 with
-  h9-11 = 7. On the tablet they cost about two words each (run `drd`, 2026-12-19).
+  h9-11 = 7. On the tablet they cost about two words each (runs-2026-12-19/drd).
   Whether class 0x03 width 2 or 6 over three lanes issues in one is **open**: an o0 probe of
   each (mask x, xy, xyz, xyzw), and then the jellyfish's sums in that form, would settle it.
 
@@ -3954,6 +4041,7 @@ h15 = h16 = h23 = 1, h24-26 = 0; h20-22 = 2 and h27-31 = 3 are the width and cla
 | constant-bank flag | h17 | set on 7 of the 11 corpus words whose A bank is 1, 0 on every other bank | **probable** (as width 6); h18-19 = 0 |
 
 **How the fields were established.** One thing at a time:
+
 - A swizzle: `(a.<perm> + b) * 2.0` with two vec3 varyings (12 permutations; five words,
   word 2) -- only l6-10 moves, over 12 values.
 - A pair: vertex shaders r7-r10 (`sel2v.glsl`, 21 words, word 11) whose pa-pair source is
@@ -4091,7 +4179,7 @@ direct fieldmap for l22/l26/l27, and the full lane table of the five-bit pattern
 
 ### Class 0x03 widths 2 and 6 on the tablet (C 2026-12-19, hardware)
 
-sm_jelly at 2048x1536 (run `jg2`, res-f and a5) with its color sums in
+sm_jelly at 2048x1536 (runs-2026-12-19/jg2 res-f, `jg2` a5) with its color sums in
 the internal registers (`SGX_COMPILER_DEBUG2=iregskeep`), then with its sum of the texel as a width-2
 word and the multiply by the color map as a width-6 word, over xyz (`iregskeep,c03four`):
 
@@ -4267,44 +4355,6 @@ the fragment dependent read with no other constant the stock capture put them
 at pair 5 (sa10-13). The two-sampler state-pair allocation (0 and 2) and the
 list C four-slot shift are the same in both stages.
 
-### The vector form of class 0x01 (C, written up 2026-12-24)
-
-**Status: what the USSE2 compiler emits (`sgx2_compile.c`, `s2_falu_run`), on by default in
-the tablet's dEQP-GLES2 runs.** `SGX_COMPILER_DEBUG=nofalusel` turns the
-run form off.
-
-- **srcb (l6-11) names a run of four registers.** The field is the run's first pair. Each
-  lane reads any register of the run through its own select:
-  - lane 0's select is l15-16;
-  - lane 1's low bit is l18 (the "vector" bit) and its high bit l19.
-- **The addend slot (l0-5) reads per lane.** With h14 clear it reads one register instead,
-  the one h12 picks.
-- **The modifiers.** h4 is the addend's abs, h6 srcb's abs and h5 srcb's negate. h7-8 is the
-  write mask.
-
-### Bank 3 in the pair classes (C and hardware, written up 2026-12-24)
-
-**Status: the reference compiler's words, then the tablet.** In the reference compiler's
-words, bank 3 names sa in these slots:
-
-- fma's srcb and addend (srca has no bank 3);
-- class 0x01's operands;
-- class 0x03's A.
-
-What the tablet showed:
-
-- **A value the pixel task writes to sa itself does not hold.** After a `limm` to sa40, half
-  the pixels read the value and the rest garbage. So a probe of this kind says nothing about
-  bank 3.
-- **The first compiler form failed.** It kept the literals in constant-table slots and read
-  them through bank 3 (`SGX_COMPILER_DEBUG=pairsa`, 2026-12-18), and dEQP float cases failed.
-  A failing program differed from a passing one only in such a read.
-- **The secondary's values read right.** With the values written by the draw's secondary
-  PDS program, as the stock driver does, the same reads give the right results: with this
-  form on, dEQP-GLES2 passed 17,113 of 17,165 cases on 2026-12-22. That is the compiler's `sec_sa` form, the driver's default:
-  the pair classes read their literals from bank 3 there instead of a `limm` each, and a
-  uniform's own immediate stays a `limm`.
-
 ## Newer compilers (1.17)
 
 The tablet's compiler for this core is rev 115 of the 1.9 driver. TI ships a newer
@@ -4328,7 +4378,7 @@ words is unchanged. Everything below is `oracle`.
   program is often one or two words shorter or longer, and the secondary-update
   program differs in length too (four words against five for the temporary-store
   cases): the newer compiler schedules differently rather than encoding differently.
-  **confirmed** — the same shader sources compiled by both and compared section by
+  **confirmed**: the same shader sources compiled by both and compared section by
   section.
 - **No core or revision selector in the options.** The harness passes the same
   Uniflex/usc option blocks to both compilers (the 0x328-byte block for the listing
@@ -4345,12 +4395,14 @@ words is unchanged. Everything below is `oracle`.
   accepted by name; `GL_IMG_draw_buffers`, `GL_EXT_uniform_buffer_object`,
   `GL_EXT_shader_framebuffer_fetch` on a vertex shader, `#version 300`/`310` and
   the rest of the rejected list are still rejected with the same first error.
-  **confirmed** — every name in the test compiled or failed the same way.
+  **confirmed**: every name in the test compiled or failed the same way.
 - **One color output.** `gl_FragData` is still an array of size one:
   `gl_FragData[1] = a`, `[0]+[1]` and `[0..3]` all fail with "Array index '1' out
   of bounds. Array size is 1", and `gl_FragData[0] = a` gives the same one class
   0x08 word as `gl_FragColor = a` — one color output, no extra pack or emit word,
-  no second program. **confirmed** — the same three shapes as under 1.9.
+  no second program. **confirmed**: the same three shapes as under 1.9.
+  (Superseded 2026-12-23: the size of one is the harness passing `gl_MaxDrawBuffers` = 1;
+  with more, 1.17 emits every output. See "A third compiler (1.10, the S4)" below.)
 - **Framebuffer fetch does not reach the words.** `GL_EXT_shader_framebuffer_fetch`
   is accepted and `gl_LastFragData` is declared as one array of vec4, but only on
   the right side: `gl_FragColor = gl_LastFragData[0]` and
@@ -4368,6 +4420,123 @@ words is unchanged. Everything below is `oracle`.
   write to address 3) in the harness's own code, after the output files are
   complete, so the harness is run with one shader per process.
 
+## A third compiler (1.10, the S4) and more than one color output
+
+**All oracle, 2026-12-23.** The GT-I9500 phone (SGX544MP3, the same rev 115 core three
+times) ships the 1.10 driver in its stock Android system image. Its compiler libraries
+are ARM builds like the tablet's and load in the tablet's 1.9 sysroot unchanged, so
+`usse2c` runs them as it runs 1.9 (the libraries are only swapped).
+
+### What is the same as 1.9
+
+- The extension table: the libraries hold the same extension names, and the same ones
+  pass `require`. One more passes than "Shader extensions" lists, under 1.9 as well:
+  **`GL_IMG_uniform_buffer_object`** (that page tried the `EXT_` spelling).
+  `GL_OES_texture_3D` and `GL_OES_standard_noise` are named in both libraries but fail
+  `require` with "not supported" under both. `GL_EXT_draw_buffers`,
+  `GL_EXT_shader_framebuffer_fetch` and `GL_EXT_frag_depth` fail by name, as under 1.9
+  (1.17 accepts the last three). `#version 300 es` fails with "GLSL Version 300 not
+  supported", `#version 110`/`120` likewise; an `out` variable in a 1.00 shader fails with
+  "requires language version 130". **confirmed**: each case compiled under both.
+- The UniFlex opcode list (`usse2c -l`): the same 142 entries. **confirmed**.
+- The words: 526 of the 550 c1-c3 programs are identical. The 24 that differ are
+  sin/cos, loops, function calls, a few integer-constant and compare shaders; there the
+  program is a word or a few longer or shorter, a scheduling difference as with 1.17.
+  **confirmed**: whole corpus, section by section.
+
+### gl_FragData's size comes from the caller, not the compiler
+
+**This corrects "One color output" below and the 1.17 note above.** The GLSL
+initialization block's word at byte **0x6c** is `gl_MaxDrawBuffers`. `usse2c` has always
+passed 1 there (the value the tablet's GLES2 driver passes), and that, not the compiler,
+is why `gl_FragData` was an array of one under 1.9, 1.10 and 1.17. With 4 there,
+`gl_FragData[1]`..`[3]` compile under all three; with 8, `[7]` compiles; "Array index '7'
+out of bounds. Array size is 4" with 4. With 0, `gl_FragData` is no longer an array; a
+negative value leaves it undeclared. Sweeping every bit of every other word of the block
+changes nothing about outputs. **confirmed**: one-bit sweep of the whole 0xac-byte block,
+then the bounds error followed through 4, 8, 9, 16 and 17.
+
+`#extension GL_EXT_draw_buffers` is still refused by name; the array needs no extension.
+The S4's GLES2 driver does not list `GL_EXT_draw_buffers` either.
+
+### How the outputs leave the GLSL compiler
+
+The GLSL front end turns `gl_FragData[i] = v` into one UniFlex MOV whose destination is a
+fragment-output register numbered **i** (`usse2c -d`: destination number = i, the same
+register type as `gl_FragColor`'s). It does this identically under 1.9 and 1.10.
+A dynamic index (`gl_FragData[n]`) becomes an indexed write, and the header span below
+then covers all eight outputs.
+Rewriting the destination number (`usse2c -D`) shows libusc's own numbering: **0-7 are
+color outputs, 8 is depth** (one lane, see below), 9 is a further one-lane output, 10
+and above fail to compile. **confirmed** for the numbering (rewrite); what 9 is is open.
+
+Under 1.9 and 1.10, given a larger `gl_MaxDrawBuffers`, a multi-output shader compiles
+and keeps only `gl_FragData[0]`: the same single pack word as `gl_FragColor`. Under 1.17
+every written output is kept, unpacked in its own registers (below), and the 1.10
+library can emit the same unpacked words, so the encoding below is not version-specific.
+**confirmed**: the outputs each compiler keeps for twelve shaders, and the words for
+o1-o7 and o1+o2+o3 compared between 1.10 and 1.17.
+
+### The unpacked outputs: two moves per output, output i in pairs 2i and 2i+1
+
+Unpacked, each written output is **two class 0x08 moves**, both with write mask
+x,y (h2-h5 = 0b0011). The first writes the output's x,y and the second its z,w:
+
+- **destination pair, l22-l25 = 2i + half.** Output i lands in register pairs 2i and
+  2i+1, i.e. four 32-bit registers 4i..4i+3: one 32-bit register per channel, not a
+  packed color. `mf_pair` (outputs 1-7, both words, label pair = 2i + half; 1.10 forced
+  and 1.17 alike) prints `pair: 14 variants, 14 distinct values, class 0x08`,
+  `pair[0..3] at l22-l25`, and `out[0..2] at l23-l25` over the seven first words
+  (`mf_out`, 7 distinct). **confirmed** for l22-l25. l26-l27 would carry outputs 8 and
+  up, which are not color outputs, so the field's top is **probable** (the float
+  classes' destination field is l22-27).
+- **the half also moves l1 and l17.** The second word sets l1 (the source's z,w pair, as
+  in the pack's source fields) and l17 (lane 1's select, y to w). Two values only, so
+  **probable**.
+- The destination bank h0-1 is 0 for some of these moves and 2 for others, and the same
+  output gets either depending on the program (output 1 uses 2 alone and beside output
+  0, 0 among outputs 0-3). **unconfirmed**: no rule found.
+- A program with more than one output, or with output 0 unpacked, also ends with one
+  class 0x0a word whose h12-15 differs from program to program; a single output 1-7 has
+  none. **unconfirmed**, not decoded.
+- The 1.10 libusc leaves out the moves for outputs that are plain varyings when output
+  0 is among them (outputs 0-3 straight from four varyings: no words at all; 1.17 emits
+  eight moves) and then sets header word 0 bit 1. That reads as the varyings being
+  iterated straight into the output registers. **probable**.
+
+There is **no emit word, no second program and no per-output pack** in the pixel program:
+the outputs are just consecutive registers. Getting them to more than one surface is the
+end-of-tile program's job (EMITPIX, STATE.md) and the driver's; the compiler only lays
+them out.
+
+### What the result header says
+
+libusc's result block (`hdr` lines) changes with the outputs in three places:
+
+| hdr word | what | values seen |
+|---|---|---|
+| 0 (byte 0x00), flags | 0x40 for color; **bit 3** set for a depth output; bit 1 see above | 0x40, 0x42, 0x48, 0x52 |
+| 7 (byte 0x1c) | output register span: **4 × (highest output index + 1)** unpacked; 2 for the packed single color; 1 for depth alone; 32 (all eight) with a dynamic index | 2, 4, 8, 12 ... 32 |
+| 10 (byte 0x28) | **number of outputs written** | 1, 2, 3, 4 |
+
+**confirmed** for words 7 and 10: twelve shaders with outputs {0}, {0,1}, {0,1,2},
+{0-3}, {0,3}, {1}, {3}, {1,2,3}, swapped sources, arithmetic sources, a dynamic index and
+highp, each value as stated, identical under 1.10 (forced) and 1.17; o1-o7 alone give
+word 7 = 8, 12 ... 32. Word 0's bits **probable** (few cases each).
+
+### Framebuffer fetch and depth
+
+`GL_EXT_shader_framebuffer_fetch` and `GL_EXT_frag_depth` fail by name, and
+`gl_LastFragData`, `gl_FragDepth` and `gl_FragDepthEXT` are undeclared without them.
+**confirmed**. libusc itself takes a depth output: a UniFlex output 8 (by rewrite)
+compiles to one class 0x08 move with mask x only (h2-h5 = 0b0001) into pair 0, sets header
+word 0 bit 3 and gives span 1. **probable** that this is depth (libusc's own numbering
+and the one-lane mask agree; nothing has run).
+
+Workspace (spec side): the S4 sysroot, the harness copy with `-i OFF:VALUE` (an
+initialisation-block word) and the manifests `mf_pair_*`, `mf_out_*` sit beside the S4
+image, outside the repository.
+
 ## Shader extensions
 
 **All oracle, 2026-12-13.** Forty extension names and three `#version` directives were
@@ -4381,15 +4550,15 @@ The compiler checks an `#extension` name against its own table **before** it par
 body. An unknown name fails with "Extension NAME not supported" however simple the shader
 is, and a known name passes even when the feature it names is missing. So "accepted" and
 "reaches hardware" are two different questions, and a name in the table proves nothing by
-itself. **confirmed** — the same name was tried with a trivial body and with the feature.
+itself. **confirmed**: the same name was tried with a trivial body and with the feature.
 
 The directive's mode matters: `require` and `enable` both turn the extension on, `warn`
 does not — with `warn`, `dFdx` still fails with "extension OES_standard_derivatives
-required". **confirmed** — the same derivative shader in all three modes.
+required". **confirmed**: the same derivative shader in all three modes.
 
 `#version 100` is accepted. `#version 300 es` and `#version 310 es` are refused with
 "Syntax error, GLSL Version 300/310 not supported", before any extension is looked at.
-**confirmed** — one shader per version, fragment and vertex.
+**confirmed**: one shader per version, fragment and vertex.
 
 ### Accepted, and what each reaches
 
@@ -4399,7 +4568,7 @@ Four names are in the table. Class means h27-31 of the main program.
 (`gl_FragColor = a`) is one class 0x08 word; `dFdx` or `dFdy` of one component adds class
 **0x01** at highp and class **0x02** at lowp, so the derivative is a float-ALU word in the
 precision the shader asked for. `fwidth` adds class **0x03** as well. Four derivatives at
-once pull in 0x07 and 0x0a beside 0x01. **confirmed** — six variants (one component of
+once pull in 0x07 and 0x0a beside 0x01. **confirmed**: six variants (one component of
 `dFdx`, one of `dFdy`, `fwidth`, a whole `dFdx(a) + dFdy(a)`, four packed into
 `gl_FragColor`, and the same at lowp) agree on which class carries the derivative.
 
@@ -4413,7 +4582,7 @@ extension.
 **GL_OES_EGL_image_external** reaches nothing new. `samplerExternalOES` is declared and
 `texture2D` on it compiles, but the words are the same as the same shader with a
 `sampler2D`: an external image is an ordinary 2D texture as far as the program is
-concerned. **confirmed** — the external-sampler shader and the `sampler2D` shader give
+concerned. **confirmed**: the external-sampler shader and the `sampler2D` shader give
 identical words, and a second external read gives the same classes again.
 
 **GL_IMG_texture_stream2** is in the table and reaches nothing. The name is accepted, but
@@ -4443,6 +4612,12 @@ Every other name tried fails on the name: `GL_EXT_draw_buffers`,
 
 ### One color output
 
+**Superseded 2026-12-23** by "A third compiler (1.10, the S4) and more than one color
+output" above: the array size of one is the `gl_MaxDrawBuffers` value usse2c passes in the
+initialization block (byte 0x6c), not the compiler's limit, and with a larger value 1.9
+compiles the extra outputs but keeps only output 0. The text below stands as a record of
+what was seen with the limit at one.
+
 `GL_EXT_draw_buffers` is rejected by name, but `gl_FragData` is declared anyway, as an
 array of **one** element. `gl_FragData[0] = a` compiles to the **same words** as
 `gl_FragColor = a` — one class 0x08 word — and the two program images come out
@@ -4451,13 +4626,13 @@ byte-identical. `gl_FragData[1]`, alone and with `[0]` and `[2]`-`[3]` beside it
 **one color output**: no second pack or emit word, no second program, and no way to ask
 for more. The program header was not compared across output counts, because there is no
 second count to compare; the one comparison available (index 0 against `gl_FragColor`)
-shows no difference in it either. **confirmed** — `gl_FragData[0]` and `gl_FragColor`
+shows no difference in it either. **confirmed**: `gl_FragData[0]` and `gl_FragColor`
 agree word for word and byte for byte, and four shaders reach `[1]` all get the same
 bounds error.
 
 `gl_LastFragData` is an undeclared identifier without
 `GL_EXT_shader_framebuffer_fetch`, and that name is rejected too, so there is no route to
-a framebuffer fetch from this compiler at all. **confirmed** — index 0 and index 1 both
+a framebuffer fetch from this compiler at all. **confirmed**: index 0 and index 1 both
 fail as undeclared, and the extension name fails on its own.
 
 ## What USSE2 changes, so far
@@ -4471,6 +4646,84 @@ fail as undeclared, and the extension name fails on its own.
 Everything else seen keeps the SGX545's encoding: the special class (nop, br, lapc,
 limm, wdf, smlsi), ld/st, test/testmask, the bitwise classes, imae, ima16, ima32.
 
+### Round 2: setl, savl, str, h0, the suspend word, g21 (C 2026-12-25, hardware)
+
+EDM-task probes of our own (the `pdsprobe` build; sgx544-a31.md has
+each run, under "Event programs with several data rows" and the sections after it):
+
+- **`setl` and `savl`**: the flow group's ops 3 and 4. `setl` (`00000280 f80000c0`, source
+  l7-13) sets the link register and `savl` (`00a00000 f8000100`, destination l21-27) reads
+  it, both as an **instruction index from the code base** (a call at instruction 6 saved 7;
+  `setl` 24 then `lapc` went on at 24).
+- **`str` has four forms** (other group op 6 with h19): h16 set, the index is the immediate
+  in l0-6 and l14-20 (l28-29 = 2); h16 clear, it is the value of the register in the src2
+  slot (l0-6, bank l28-29). h17 with l30-31 = 2 makes the data the immediate l7-13; without,
+  the data is r(l7-13).
+- **h0 of `ldr` and of `idf` is the data return counter**: `2141401c fe210001` is `ldr r10,
+  #0x29c` on DRC 1, answered by `wdf [drc=1]`; `00000000 f8200001` is `idf` on DRC 1.
+- **A store's h1 changes nothing seen**; `st.a.d` takes an immediate in the src2 slot (l28-29
+  = 2 with h16), as `a00002da f0230002` (`st.a.d r0, #5, #0x5a [moe f2_2]`) shows.
+- **The suspend word `00000000 fac80000`** (special group, h20-22 = 4, op 2, h19, h23) stops
+  the task without a fault and without counting in `0x0b10`; the EDM goes on starting event
+  tasks.
+- **g21 is 0x1f in an event task and 0x1e in an emitted one**; g16, g17 and g22 read 0 in
+  both.
+
+### Round 3: emit operands, emit h7, the load's h0, the PDS ALU (C 2026-12-25, hardware)
+
+EDM-task probes of our own (our own probe generator on the `pdsprobe` build; the
+DOUT selects, the doorbell, sa, the suspend word and the timer are in sgx544-a31.md, "Round
+3"):
+
+- **`emit.t2`'s three operand fields count temporaries in pairs.** With fields (s0, s1, s2)
+  at l14-20, l7-13 and l0-6, the control word is r(2 s0), the program's address >> 4 is
+  r(2 s1), and the third word is r(2 s2). Fields (3, 4, 5) worked with r6, r8 and r10; the
+  same program with r3 and r5, or r3 and r4, faulted at address 0. Fields (10, 9, 8) worked
+  with the control in r20 and the address in r18. r1 and r3 were ignored.
+- **The third word reaches the emitted program as in0 and in2**: in0 = its b0-23, in2 = its
+  b24-31, in1 and in3 = 0 (0xabcd1234 gave in0 0x00cd1234 and in2 0xab; 0x1234abcd gave
+  0x0034abcd and 0x12; 0x10100010 gave 0x00100010 and 0x10).
+- **h7 of `emit` sends the emitted program's DOUTD to the core's secondaries**
+  (`fb20b188` against `fb20b108`); see sgx544-a31.md for what lands where.
+- **h0 of the dword absolute load is DRC 1**, as for `ldr` (round 2): `ld.a.d r4, r0, #3
+  [moe]` with h0 (`a0800180 e8230001`) is answered by `wdf [drc=1]`; a plain `wdf` alone did
+  not wait for it (the sentinel stored after it was the old value).
+- **The PDS ALU (OR, TST)** counts its operands in the data segments as follows. TST's S1
+  (b16-22) counts 16-bit halves of DS0: S1 0x38 read W0 at DS0 word 28, 0x1c read 0, 0x39
+  and 0x3a were nonzero; S1 0x80 + 2k reads input k. OR's destination counts DS0 words (OR
+  to 0x10, then TST S1 0x20 nonzero, with two data rows). Writes inside the program's own
+  data rows were not seen by a TST, and no OR write was ever seen by a DOUT MOVS or DOUTA
+  (destinations 0-0x0b, 0x10-0x27, 0x40-0x45, 0x80-0x9f, 0xc0-0xc7, 0x100-0x10b, 0x180-0x187
+  tried). DS words past the fetched program hold stale values. S2 (b9-15, with b8) and the
+  DS1 mapping are **U**.
+
+### Round 5: stores after smlsi, h21, the class 0x07 move (C 2026-12-26, hardware: the S4 and the A31)
+
+EDM-task probes of our own (our own probe generator on the `pdsprobe5` build), run on
+the Galaxy S4's SGX544MP3 (rev 1.1.5); the event inputs and ldr's reach are in
+sgx544-a31.md, "Round 5". The F9X tablet's A31 gave the same words in every case.
+
+- **A store without `moe` steps its base and its data by the MOE's src0 and src2
+  increments**, as a `moe` store does; only the address keeps the non-`moe` form, base + 4
+  (off + 1 + i). After `smlsi #0, #0, #0, #1`, `st.a.d r1, #0, r20 [rpt=2]` stored r20 at
+  r1 + 4 and r21 at r1 + 8 (the base held); after `smlsi #0, #2, #0, #1`, r21 went to r3 + 8;
+  with no `smlsi`, to r2 + 8 (the default increment of 1, round 4's rule); after `smlsi #0,
+  #0, #0, #0` both stores carried r20. A load without `moe` is not affected: `ld.a.d r4, r1,
+  #0 [rpt=4]` wrote r4-r7 after `smlsi` dst 0 and dst 2 alike.
+- **h21 (b53) changes nothing in the bitwise class.** A repeated `or r8, r20, #0` copied the
+  same words with h21 as without it at 1, 3 and 4 iterations, and with h12-15 = 5 (six
+  iterations, not the lanes x and z a mask would give). So h12-15 stays a repeat count
+  whatever h21 holds; the SGX545's rcnt meaning does not apply. Tested on OR only; the tools
+  print it as `h21` in every bitwise class.
+- **The class 0x07 word of `gl_Position = a` copies pa0-pa3 to its slot.** In an event task
+  with known values in o0-o15, pa0-pa7 and r20-r23, `83000000 38801521` wrote pa0-pa3 to
+  o0-o3 and changed nothing else; with l19-21 = 1 (`83080000 38801521`) it wrote them to
+  o4-o7. With pa0-pa3 cleared just before it, o0-o3 became 0, so it reads pa as it stands, not
+  a copy taken at the task's start. So the source the word does not name is pa0 up (for this
+  shape; whether a field moves it is **U**: the eight-attribute re-run below gave one word,
+  because the attribute always sat at pa0). A vertex move from the TI compiler's output
+  changed none of those registers; what it does is **U**.
+
 ## Still unknown, for the microkernel
 
 In the order the plan's stage 4 and 5 need them:
@@ -4479,7 +4732,7 @@ In the order the plan's stage 4 and 5 need them:
 |---|---|---|
 | what bits 8-12 of the `emit` control word mean, and r4 | 0x100-0x1000 all start a task, 0 doesn't (sgx544-a31.md, "Ten memory operations per event task") | the instrument: vary them with a worker that reports its own state |
 | what `fa440700` is | needed after `emit` and before every task end for the next event task to start; it counts in 0x0b10 | the instrument |
-| `setl`, `savl`; `ba`.s base | not emitted; `ba` works from offset 0 | the instrument: `ba` with the program at a nonzero `code_off` |
+| `ba`'s base (`setl`, `savl` settled, "Round 2") | not emitted; `ba` works from offset 0 | the instrument: `ba` with the program at a nonzero `code_off` |
 | test h12-15 for float and vector tests | no effect on scalar integer tests (hardware) | the instrument, once a task can store more than ten words |
 | `mov` (class 0x05) | not usable from the corpus | not needed: `or d, s, #0` |
 | the event PDS, `EDM_TASK_REG` and `USE_CODE_BASE` unit | not ISA (plan §5 items 4-5) | stage 4 |
@@ -4499,8 +4752,9 @@ probe page and read back (**hardware**, 2026-12-11):
 | what | program | result |
 |---|---|---|
 | end of program | the store, then `nop` with h18 set / clear | **h18 ends the task.** Without it the USSE fetched on past the program and faulted at the first address after it (BIF requestor b12) |
-| ld/st address rule | `st.a.d` and `ld.a.d` at `#0`-`#3`, each with and without `[moe]` (h21) | **h21 decides, for loads and stores alike.** Without moe: base + 4·(i + 1), the SGX545 rule (`st #0` at +0x4, `st #1` at +0x8, `ld #0` from +0x4, `ld #2` from +0xc). With moe: base + 4·i (`st #1` at +0x4, `#2` at +0x8, `ld #2` from +0x8) |
-| `ld.a.q` | `ld.a.q r4, base, #0`, no moe | r4 = the word at +0x8, r5 = the word at +0xc: **size 3 loads 64 bits into two consecutive registers**, and the offset unit is the access size (base + 8·(0 + 1)) |
+| ld/st address rule | `st.a.d` and `ld.a.d` at #0-#3, each with and without `[moe]` (h21) | **h21 decides, for loads and stores alike.** Without moe: base + 4·(i + 1), the SGX545 rule (st #0 at +0x4, st #1 at +0x8, ld #0 from +0x4, ld #2 from +0xc). With moe: base + 4·i (st #1 at +0x4, #2 at +0x8, ld #2 from +0x8) |
+| ld with h1 (bit 33) | `ld.a.d` dword absolute, h1 set (sgx2-asm `f2_2`), with and without `[moe]` | **hardware 2026-12-25**: loads what the plain load does, and does not go past the SLC (a polling loop saw a CPU change only after the SLC invalidate); about six times slower in a loop. sgx544-a31.md "The load's h1" |
+| `ld.a.q` | `ld.a.q r4, base, #0`, no moe | r4 = the word at +0x8, r5 = the word at +0xc: **size 3 loads 64 bits into two consecutive registers**, with 8 bytes added without moe. The immediate counts bytes, not eights: "A load of two dwords" |
 | branch targets | `br #5` forward, then `br #-5` back to a store | both landed: **relative to the branch, sign-extended from bit 19** |
 | `test` h12-15 | `test.and.ne p0, r1, r2 [h12_15=n]` with n = 0, 4, 8, 12, r2 = 0xffffffff, r1 = one byte set (each of the four), p0 read through `(p0) br`; controls with the AND zero | **no effect on a scalar integer test**: every case with a byte set gave p0 = 1, the zero AND gave 0 (n = 0 and 8). What it does for float or vector tests is still open. The predicate write and `(p0) br` work both ways |
 | `idf` | `00000000 f8200000` (op 0 of the other group) and with h14 (`f8204000`) after stores | executes; path 0 changes nothing seen, path 1 counts as a write against the ten-store limit and a `wdf` after it never returns (sgx544-a31.md, "Ten memory operations per event task") |
@@ -4515,7 +4769,8 @@ probe page and read back (**hardware**, 2026-12-11):
 | DOUTU entry | the emitted PDS's DOUTU0 = 0x40f, the worker at byte 0x200 of `USE_CODE_BASE_15`'s window | ran: **the entry field (DOUTU0 >> 4) counts 8-byte instructions** |
 | `emit` then `fa440700` | the same event task with `00000000 fa440700` between the `emit` and `nop [end]` | **needed**: without it the worker never ran (with the worker at byte 0x28, 0x30, 0x80 or 0x200; with a `nop` after the first `limm`; with control word 0x900), nor with four `nop`s or a `wdf` in its place; with it the worker ran at entries 5, 6 and 16. Runs repeat without a GPU reset (sgx544-a31.md, "Ten memory operations per event task") |
 | loads and the limit | 8 stores, `ld.a.d`, `wdf`, 12 stores, in a limited task | 9 stores land: a load takes one of the ten |
-| `ldr` (immediate) | `2040000x fe210000`-shaped words: high word `fe210000`, low word b29 set, the register's word index (byte offset / 4) in l0-6 and l14-20 (bits 7-13 of the index), the destination in l22-28; then `wdf`, then the register stored to memory | **reads core registers**: `CORE_ID` gave 0x01191201, `CORE_REVISION` 0x00010105. **The destination field counts register pairs**: field n wrote r(2n) (fields 1, 2, 4, 5, 6, 7 wrote r2, r4, r8, r10, r12, r14; with field 4 the load overwrote a store's base in r8). How to load an odd register is unknown. b29's meaning is unknown (set in every form tried) |
+| `ldr` (immediate) | `2040000x fe210000`-shaped words: high word `fe210000`, low word b29 set, the register's word index (byte offset / 4) in l0-6 and l14-20 (bits 7-13 of the index), the destination in l22-28; then `wdf`, then the register stored to memory | **reads core registers**: `CORE_ID` gave 0x01191201, `CORE_REVISION` 0x00010105. **The destination field counts register pairs**: field n wrote r(2n) (fields 1, 2, 4, 5, 6, 7 wrote r2, r4, r8, r10, r12, r14; with field 4 the load overwrote a store's base in r8). How to load an odd register is unknown. b29's meaning is unknown (set in every form tried). **Superseded 2026-12-25** (sgx544-a31.md "ldr with a register index"): the destination is l21-27, one register each (l21 set wrote r7), and l28-29 with h16 are the src2 slot's bank and ext, so b29 is bank 2, the immediate |
+| `ldr` (register index) | high word `fe200000` (h16 clear), the src2 slot (l0-6, bank l28-29) a register, the destination l21-27 | **hardware 2026-12-25**: the register's value is the word index (r5 = 8 read `CORE_ID`); r and pa banks |
 | `str` (immediate) | high word `fe290000`, low word b29 set, the index as for `ldr`, the **source register in l7-13** (plain numbering: field 3 stored r3); then `wdf` | **writes core registers**: `USE_CODE_BASE_14` (index 0x291) took 0x0cc12340 and read it back in bank 0 and both cores' banks; `ldr` of it in the same task returned the value |
 | `fa440700` at a task's end | event tasks with and without `00000000 fa440700` before `nop [end]`, kicked repeatedly by `EVENT_KICK2` with no reset in between | **without it the core starts no further event task until a reset**; with it every `EVENT_KICK2` starts the task again. Each task ending with it adds 1 to the low half of 0x0b10 (sgx544-a31.md, "One event task per reset without fa440700") |
 
@@ -4527,7 +4782,7 @@ base + 4·i.
 
 `ld.a.d`, `st.a.d` and `wdf` work in a vertex program as in a pixel task. Three runs, with
 `SGX_VS_PROBE`, into a page of our own with guard words; no fault, time-out or reset in any
-(runs vsp1, vsp2, vsm0 and vsm3, 2026-12-20):
+(runs-2026-12-20/gl3/res: vsp1, vsp2, vsm0, vsm3):
 
 | probe | what it did | result |
 |---|---|---|
@@ -4540,7 +4795,7 @@ draws (where a vertex may run twice or out of order), and a store from a pixel t
 for which reason the compiler refuses pixel programs.
 
 **A vertex program's store needs `skipinv` (h23).** Up to 14 stores a vertex (transform feedback,
-`sgx_gl21_544 xfblong`), one module load a row (2026-12-20):
+`sgx_gl21_544 xfblong`), one module load a row (runs-2026-12-20/gl3/res):
 
 | run | vertices | `skipinv` on the store | result |
 |---|---|---|---|
@@ -4556,6 +4811,47 @@ Every draw that worked without it has a multiple of 4 vertices, and neither rend
 So the likely reason (**probable**, the address was not looked at) is that vertices run in groups of
 four, and in the places a draw's last group leaves empty a store without `skipinv` runs with whatever
 its address register holds. A reload of the module brought the GPU back both times.
+
+### A load of two dwords (hardware, 2026-12-27)
+
+`ld.a.q d, base, #n` in a pixel program, d and d + 1 the two dwords. A `vec4 a[80]` with a known
+value in every component, read by a pair at #0 and a second one at the offset under test:
+
+| | address |
+|---|---|
+| with moe (h21) | base + n: 4, 8, 16 and 32 read the dwords 4, 8, 16 and 32 bytes on |
+| without | base + 8 + n: 0, 4, 8, 16 and 32 read 8, 12, 16, 24 and 40 bytes on |
+
+**n counts bytes**, where `ld.a.d`'s counts dwords, so the 7 bits reach 127 bytes; #1 and #2, which
+no dword begins at, gave zeros. Pairs on 4 mod 8 bytes worked; the compiler makes none. It loads a pair a
+word wherever both components are read and lie on eight bytes (`s2_emit_load_global`,
+`SGX_COMPILER_DEBUG2=dwordloads` a dword a word): 60 dwords a pixel in 30 words took 34.1 ms a
+frame of 512 x 512 where 60 words took 42.1.
+
+### What a pixel program reads of the same frame's vertex programs (hardware, 2026-12-27)
+
+A pixel program's loads see what the vertex programs of its own render stored, on both cores and
+with nothing between the two: no fence at the end of the vertex program (`idf` with `wdf` changed
+nothing) and no flush. Two frames of 8,000 random triangles, strip triangles, lines and points
+each, whose pixels read their vertices' records: every pixel right (mesa/tests/sgx_varymem544.c,
+`check 2 8000`).
+
+**A load needs `skipinv` (h23) unless its address is right in uncovered pixels too.** Words with
+`skipinv` do not run in a 2 x 2's uncovered pixels, so an address they made is whatever the register
+held there; a load without it then reads that and faults (a page fault, and a reset). Loads carry
+it, and lose it, with every word their address comes from, only where a derivative or a sample needs the value in
+all four pixels (`s2_mark_helpers`).
+
+### The add's rounding (hardware, 2026-12-27)
+
+**`fadd x, 2^23` cuts x to a whole number toward zero; it does not round to the nearest.** A
+varying of the constant 5 is iterated as 4.9999 in a pixel of a triangle whose w varies, and the
+sum's low bits then said 4. So a whole number that is iterated gets less than one half added by the
+vertex program, exactly (`iterated_whole`: 0.375). Without it, an int's 16-bit halves were wrong in
+38,271 of 65,536 pixels of random triangles with w from -0.2 to 4; with it in 4 and 7.
+The error grows with the value and with how far the primitive goes past the view: on lines a number up to 2^16
+is still off by one in about 2% of these pixels, one of 8 bits in none. Other adds' rounding was not
+looked at, and usse_sim.py rounds all to the nearest.
 
 ### Loads and stores from a pixel task (C 2026-12-17, hardware)
 
@@ -4603,7 +4899,7 @@ the probe page's address in a temporary by a `limm`; probes in
   Q8), is open. Until one of them works, a repeat can't address consecutive dwords from one
   base: spill and reload one dword a word.
 - **The system-level cache flush after a job makes stores visible to the CPU at once**
-  (**hardware**, M1, with the module writing the system-level cache back after each job: the page held round 1's stores after
+  (**hardware**, M1 on the `slc_flush_done` module: the page held round 1's stores after
   round 1; renders, textures and four dEQP cases unchanged).
 - **Cross-instance visibility, counted** (**hardware**, X1 with the histogram): in round 1,
   505 of 4096 pixels read 0 and 3591 read another instance's 0xcafe0030; the zero readers
@@ -4615,6 +4911,7 @@ the probe page's address in a temporary by a `limm`; probes in
   round").
 - **The post- and pre-increment flags (h9, h8) and a register offset with `smlsi`'s src1
   increment step nothing** (**hardware**, Q7-Q9): the base wasn't written back either.
+
 ### Varyings: the iteration list (C 2026-12-15)
 
 **Status: spec side. Nothing here has run on the GPU.** How a fragment program tells
@@ -4867,3 +5164,182 @@ slot the driver gives the point coordinate when the shader has varyings; what he
 0x80 counts; the F32/F16 choice for `vec4(gl_PointCoord, 0.0, 1.0)` against a vec4
 add; and whether the four lane-select bits of the class 0x01 scalar min are all
 needed for one lane.
+
+### Special values, and how exactly the sampler reads (hardware, 2026-12-24)
+
+`sgx_e3probe544` (mesa/tests) sends 48 values through a vertex program and reads the results
+back by transform feedback, then reads three volumes at every texel's middle through the
+driver's tile image and compares every pixel (job-es3p, runs-2026-12-20/gl3/res/e3pa.log and
+e3pt.log). The emulator (a31-emu-cube 2064dfff) now gives the tablet's answer for all of it.
+
+**fract** (class 0x01 sub-op 2) of an infinity is NaN (0x7fffffff), of a zero +0. Of a negative
+value it is x - floor(x) rounded up, not to nearest: fract(-0.1) is 0x3f666667, fract(-1e-7)
+0x3f7fffff, and fract(-5e-8) is 1.0. A positive value's is exact. So floor built as
+x - fract(x) is NaN for an infinity (the compiler adds a min with x, which gives x back), and the
+mirror fold 2 - 2·fract(x/2) is 0, not a tiny positive, just below 0.
+
+**fmul by 1.0 is not a move.** An R32I texel whose bits are a NaN's comes out of it as 0x7fffffff, and
+a denormal's as 0 (dEQP-GLES3 `rgba32i` textures on the tablet, 2026-12-27; right once the copy was an
+`or`). A word that may be an integer is copied by a bitwise op.
+
+**min and max** with a NaN in src2 give src1: the volume wrap's max(NaN, 0.5) gave 0.5. Which
+way a NaN in src1 goes was not tried.
+
+**rsq** of +0 is +inf, of -0 -inf, of +inf 0, and of a negative or -inf NaN (0x7fffffff).
+
+**The two-lane dot** (fdp3 with the third A select zero) still multiplies the B lane under the
+zero select: dot(vec2(inf, 1.5)) is NaN, not inf, so normalize() of it was NaN in both lanes. The
+compiler now builds the two-lane dot as a multiply and a fused add.
+
+**The sampler's coordinates** keep 15 bits of their mantissa (cut, not rounded), and a LINEAR
+read cuts its position past the texel center down to 1/64 of a texel. On a 65 x 3953 image read
+at its texels' middles, with the slice gutters holding the far edge, a LINEAR read mixed in 1/64
+of the texel before at y 1.5, 2/64 at y 1948.5 and 3/64 at y 3836.5, in every slice's first row
+and column; NEAREST read the right texel everywhere. Those two widths, and no other pair of 14-17
+bits and 1/32-1/256 of a texel, give all 540 of the probe's lines. A coordinate that is a texel's
+middle on a power-of-two side is kept exactly, so the driver now gives a volume's tile image its
+padded power-of-two sides.
+
+**A PDS sample on a filter step, and an iterated coordinate (hardware, superopt8, 2026-12-28).**
+The A31 was probed with LINEAR 2D reads at chosen positions: `sh/fw*`, `sh/fwd` and `sh/itp` in
+runs-2026-12-28/superopt8, 32 lines at k/32 of a texel, 48 at j/256, 17 at 1/4096 past a step and
+34 iterated values. Facts:
+
+- A **dependent read** (the coordinate from a register) cuts the position to 1/64 of a texel
+  with an exact step kept: a position of k/64 takes the step k. This is the cut above.
+- A **PDS sample** (the coordinate iterated by the PDS and handed to the sampler) takes the step
+  below at a position exactly on a step: k/64 takes k - 1. 1/4096 of a texel past the step it
+  takes k. glmark2 terrain_overlay's blue is 88 on the hardware for this reason; the emulator
+  gave 89.
+- An **iterated pa varying** read by the program is 1 ulp above the exact value at u = 0.498046875
+  and at 0.75, and exact at 0.5, 0.25, 0.123456789 and 1.0 (`itp`).
+
+The emulator models the PDS case as one F32 step toward minus infinity on the coordinate the PDS
+hands the sampler (a marked guess; `SGXEMU_SAMPLE_EXACT=1` turns it off). With that, all 114 probe
+lines and the terrain_overlay pixel match the A31. The varying's +1 ulp is not modeled; its rule
+is **U**.
+
+superopt9 (2026-12-28, `itq`, the A31) read 48 constant varyings back exactly (red = 0.5 + 0.25 *
+(v - k)* 2^25 with the uniform k = v), 24 values in each of the binades [0.25, 0.5) and [0.5, 1).
+The error depends on the mantissa alone: both binades show the same pattern. Mantissas 0 to 3,
+0xff, 0xff00, 0x0f0f0f, 0x100000 and 0x123456 come back exact. Every mantissa from 0x1f0000 up
+(0x1f0000, 0x200000, 0x2aaaaa, 0x3f0000 ... 0x7f8000, 0x7ffffe) comes back 1 ulp high. The
+all-ones mantissa 0x7fffff comes back 1 ulp **low**. No single multiply, nor two multiplies by
+constants within 8 ulps of 1 under nearest, truncating or upward rounding, fits all 48 (the best
+fits 46). So the iterator's arithmetic is **U**. The threshold lies between 0x123456 and 0x1f0000.
+The values the Vulkan color stores showed exact (0, 0.5, 1) have mantissa 0. The emulator
+still iterates exactly. Modeling this needs the threshold and a varying that changes across the
+primitive.
+
+superopt10 (2026-12-29, `itr`, the A31 and the S4) read the whole 16x16 target, not one pixel, for 32
+more mantissas of [0.5, 1) (0x0fffff to 0x7fffff). There is no threshold: the error depends on the
+pixel. A constant varying comes back exact over part of the target, and 1 or 2 ulps high or low
+over diagonal bands three pixels wide, parallel to the quad's shared edge. The bands move with
+the mantissa. Below about 0x1c0000 most pixels are exact, with a band of +1, +2 or -1. From
+0x1d0000 to 0x7ffff0 most are +1, with a band of +2 or -1. At 0x7fffff the bands are -1 and -2.
+So the iterator evaluates a plane equation whose x and y coefficients are not quite 0 for a
+constant value: the per-triangle setup of A, B and C rounds, and the error grows across the
+triangle. The single center pixel that superopt9 read saw one of the bands. The A31 and the S4
+gave the same maps, word for word. The setup arithmetic is **U**, so the emulator still iterates
+exactly. A model needs the coefficient arithmetic, from varyings that change across the primitive
+by known steps.
+
+superopt12 (2026-12-29, `itg`, the A31 and the S4) gave the varying known steps: one triangle with
+vertices at pixels (0,0), (32,0) and (0,32) of a 16x16 target, the vertex values c0, c0 + 32 gx and
+c0 + 32 gy (powers of two, so every vertex value, every barycentric weight and the exact value at
+each pixel center is a short F32), for 6 values of c0 and 8 gradients (0, ±2^-10, 2^-8, mixed ones
+down to 2^-14). The program subtracts the exact value it computes from gl_FragCoord and writes the
+error in ulps of 2^-24 to green (byte 128 + 2n, off any rounding tie; the emulator gives 0 everywhere).
+The A31 and the S4 gave the same 48 maps byte for byte. Errors are -2 to +2 ulps. For a constant
+varying the map is the same for every c0 of one class: 0x100000, 0x130000 and 0x123457 give -1 on
+38 pixels and 0 elsewhere; 0x200000 and 0x400000 give +1 on 178, +2 on 33 and 0 on 45; 0x7f0000
+gives +1 on 211. The regions are bounded by straight lines across the target: one along x + y =
+const (pixel-centre sums 20 and 23 for the +2 band), one steeper. A **negative** x gradient leaves the
+constant map unchanged at every c0; a positive one changes it. That rules out an exact plane
+evaluation with any rounding of the barycentric weights (they are exact here) or of the products
+v_i b_i to any fixed grid or mantissa width, and a 1/w that is a few ulps off 1 with the products,
+sums and final multiply in F32 in any order: about 2,000 such models were tried (runs-2026-12-29/superopt12/itp) and none predicts more
+pixels than the exact model does (51%). So the setup arithmetic stays **U** and the emulator still
+iterates exactly. The asymmetry in the sign of the gradient suggests the setup orders or picks a
+vertex by value; a probe that moves the vertices (not the values) is the next step.
+
+**A filtered texel's rounding (hardware, superopt9 em/em2, 2026-12-28).** A LINEAR read of an
+RGBA8888 texture whose position falls between texels by half (c3-tx_nd_zw at (0.75, 1.0): channels
+of 191.5, 126.5 and 127.5 between the taps) came back 192, 127 and 128 on all 256 pixels of the
+A31. That held for the dependent read's F32 return (the byte values as floats) and for the
+packed one. Nearest-even would give 126 for 126.5. c3-tx_dep_chain's second read, whose
+coordinate is the first texel, lands where a first texel of 128, not 127.5, puts it. So the
+filtered value is rounded half up to a byte value before it is handed back, even as F32. The
+emulator now models this as a marked guess (`SGXEMU_TEX_F32_EXACT=1` is the old exact model).
+The A31 per-pixel dumps of 31 programs then match on every pixel for 4 of them, and the rest
+are off on 7-90 pixels each, almost all by 1 (a +1 ulp varying, above), where every pixel of the
+24 programs the guess moved was off before. Other
+formats than RGBA8888 were not probed.
+
+**A dependent read's coordinate in r, its texel over another pa pair (hardware, superopt8,
+2026-12-28).** `smp.2d pa18, r8, sa0` takes its coordinate from r8-r9 and writes the texel to
+pa18 onward. Nothing else changes in the word: the bank bit h2 and the pair number name r8 as
+they do for `smp.2d r0, r0`. Several reads of one coordinate pair in r, with no copies into each
+read's pa, gave the same pixels and checksums as the copies on the A31: dep4, dep5, tx_nd_zw and
+tx_dep_chain, 7 programs (res-tab/cpa, cpb). The compiler's coordprop rule writes this form for
+plain 2D reads. When the read takes its
+coordinate from r is **U**, so the rule writes nothing to the pair before the read's wait.
+
+The bias form (the coordinate from r, the bias in its own register) does the same (superopt9
+cx1, 2026-12-28): c1-tex_bias and tx_nd_bias gave the same pixels and checksums as the copies on
+the S4 and the Fire, and dEQP-GLES3's texture bias cases pass (`coordpropx`, the default since).
+The cube form (`smp.3d` with its three coordinates from r) is **not** the same in every case.
+Over a cube without mipmaps (c1-tex_cube, tx_nd_cube, tx_dep_cube, tx_dep_cubeb) the pixels and
+checksums matched on the S4 and the Fire. But dEQP-GLES3 `texture.mipmap.cube` basic.linear_linear,
+base_level.linear_linear, max_level.linear_nearest and max_level.linear_linear failed on the S4, 4
+of 7 in every one of five runs, and passed with the copies. Those are the seamless filter program's
+dependent reads, with no lod operand. With the test build's form switch (cm3), the cube form
+without a lod operand alone fails. A cube's bias form alone, and the explicit-lod form alone, pass
+the same 7. Why a mipmapped cube read goes wrong with its coordinate in r is **U**. A cube's fourth
+coordinate register (the pad) is one suspect. The rule writes neither form, nor the explicit-lod
+one, which no corpus program reached. A gradient read keeps its copies.
+
+**The cube form and the read's word index (hardware, superopt10, 2026-12-29).** The pad is not the
+cause. Probes of a mipmapped cube with a different color at each level (sobench11 CORPUS_MIP), with
+the fourth register at 0, 1, 2.5, -1 and 16, 16 to 128 pixel targets and 160 draws, gave the same
+pixels with and without the cube form on the S4 and on the emulator. In dEQP the failing program is
+the seamless filter's fast path. Its first word after the phase word is `smp.3d pa4, pa0, sa0`,
+which reads the varying's own iterated pa0-pa2, in place of three `or` copies into pa4-pa6. In the
+failures, whole 2x2 quads take another level's color. The wrong quads are scattered, and only 30 to
+50% of them are the same from one run to the next, so it looks like a race. With nops put before
+the read (a test build), the read at word 1 or 3 failed the same 3 or 4 of the 7 cases in every
+run (9 runs). At word 2 or 4 it passed all 7 in every run (6 runs). The copy form with the read at
+an odd word (5) passed, and so did the 2D bias form at an odd word (3; mipmap.2d.bias, 4 of 4).
+Probable rule (**P**): an implicit-LOD cube read whose coordinate is a varying's iterated pa0-pa2,
+at an odd word index, can pick the wrong level for a quad. Not reproduced on the Fire (it ran too
+hot for dEQP's watchdog that day). The compiler still writes no cube form. The gain would be about 4%
+of an ES3 seamless cube program, and the rule rests on four positions under one test. (superopt11:
+the rule is confirmed on the A31 and the Fire, and the compiler now writes the form at an even word;
+see the next paragraph.)
+
+**The cube form's word index on three chips (hardware, superopt11, 2026-12-29).** The rule above holds on
+the A31, the S4 and the Fire, and the failing cases are always the same four. The compiler rule
+`coordpropcube` reads the varying's pa0-pa2 directly, and `SGX_CUBE_ODD_PROBE=1` moves that read to an
+odd word with one nop. Cases are from dEQP-GLES3 mipmap.cube:
+
+- At the odd word, four of the seven fail on every device: basic.linear_linear,
+  base_level.linear_linear, max_level.linear_nearest and max_level.linear_linear. These are the four
+  cases whose minification filter is LINEAR within a level.
+- At the odd word, max_level nearest_linear and nearest_nearest pass, and so does bias.linear_linear
+  (a bias read does not get this form).
+- At an even word, all seven pass. So do the 22 cases of the cube list cme1.
+Runs: three on the S4 and two on the A31, which gave the same counts each time (odd: 3 of 7 and 18 of
+22). The Fire ran one case per job, dEQP pinned to one core, because on both cores a case took the SoC
+past 75 °C in 10 s. Probable rule (**P**, now on three chips): an implicit-LOD cube read of a varying's
+own iterated pa0-pa2, at an odd word index and with a LINEAR minification within the level, can take
+another level's color for a 2x2 quad. The cause is **U**. The compiler places such a read at an even
+word, with a nop before it when needed, and the form is a default rule. A textureCube of a varying
+goes from 7 to 5 words. On the S4, eight trilinear 512x512 draws a frame took 4.5 to 6.1% less time,
+with the same pixels.
+
+**A fifth dependent read's state in sa16-sa19 (hardware, superopt8, 2026-12-28).** A read whose
+four-word texture state is in sa16-sa19, written there by the draw's secondary like the first
+four reads' sa0-sa15, samples correctly on the A31 and the S4 (dep5: the pixel 147 117 74 212
+and the checksum 5b8209c7, the same as with the state built by four limms in r). It is the
+`depquad5` rule, and it is opt-in because glmark2 terrain ran 8.6-10.7% slower with it. The
+cause of the slowdown is **U**.

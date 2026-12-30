@@ -13,11 +13,13 @@ for the back end (sgx2-asm). Its sources are docs/porting/cores/usse2-isa.md
 
   ba LABEL [flags]     br LABEL [flags]: a relative branch, which ran on the
                        hardware; a ba to a number has no lowering.
-  ldr rD, #i           ldr rP, #i; wdf; or rD, rP, #0: ldr's destination
-                       counts register pairs and whether it writes the odd
-                       half is unknown, so every load goes to the pair P/P+1
-                       (LDR_PAIR), is waited for, then copied. The program
-                       must not name either register of the pair.
+  ldr rD, #i           ldr rP, #i; wdf; or rD, rP, #0: ldr writes one
+                       register (sgx544-a31.md, "ldr with a register index"),
+                       but the rewrite, from when its destination was read as
+                       a pair, is kept as the form that ran: every load goes
+                       to P (LDR_PAIR), is waited for, then copied. The
+                       program must not name P or P+1. ldr with a register
+                       index (ldr rD, rI or paI, [drc=1]) is kept as it is.
   nop [end]            fa440700; nop [end]: without that word before a task's
                        end the core starts no further event task until a
                        reset. Not doubled where the word comes just before.
@@ -25,9 +27,16 @@ for the back end (sgx2-asm). Its sources are docs/porting/cores/usse2-isa.md
   phas ...             dropped: the event tasks that ran on the SGX544 had no
                        phase word.
 
-idf, setl and savl have no known USSE2 form. A program that uses one names
-what to write instead, `.lower usse1, idf=TEXT` (TEXT an instruction, or
-`drop` for none); without that, the build stops with every use listed.
+  emit.t2 rA, rB, rC    kept, but refused unless each register is even: its
+                       fields count register pairs (usse2-isa.md "Round 3").
+
+idf, setl and savl were gaps until the hardware settled their USSE2 words
+(2026-12-25, usse2-isa.md "Round 2"): idf is other group op 0, the SGX545's
+word 00000000 f8200000, setl and savl flow ops 3 and 4. They pass through
+unchanged (SETTLED). `.lower usse1, idf=TEXT` still writes TEXT in their place
+(an instruction, or `drop` for none: idf=drop leaves the wdf after it alone,
+as the stage-4 store program ended). A form in GAPS, of which none is left,
+stops the build with every use listed unless the program names what to write.
 """
 import re
 
@@ -37,12 +46,19 @@ from .errors import UsseError
 LDR_PAIR = 14
 # The word a task's end needs before it (usse2-isa.md "Settled on the hardware").
 END_WORD = "fa440700"
-# The forms with no known USSE2 form, and what the SGX545 word is.
-GAPS = {
-    "idf": "the data fence (SGX545: other group op 0, the word f8200000)",
-    "setl": "set the link register from a register (SGX545: flow op 3)",
-    "savl": "save the link register to a register (SGX545: flow op 4)",
+# The forms with no known USSE2 form, and what the SGX545 word is: none now.
+GAPS = {}
+# Former gaps whose USSE2 words the hardware settled: kept as written, or
+# replaced when the program names them (FORM=TEXT|drop).
+SETTLED = {
+    "idf": "other group op 0, 00000000 f8200000 (h0 its DRC, h14 its path)",
+    "setl": "flow op 3, the source temporary in l7-13",
+    "savl": "flow op 4, the destination temporary in l21-27",
 }
+# emit.t2's three fields (control word, emitted program's address >> 4, the
+# word the program reads as in0 and in2) each count register pairs.
+EMIT_T2_REGS_PER_FIELD = 2
+_EMIT_T2 = re.compile(r"emit\.t2\s+r(\d+),\s*r(\d+),\s*r(\d+)\b")
 DROP = "drop"
 SOURCES = ("usse1",)
 
@@ -77,6 +93,15 @@ class Lowering:
         op = mnemonic(body)
         if op == "phas":
             return []
+        if op == "ldr" and not pred and re.fullmatch(
+                r"ldr\s+r\d+,\s*(r|pa)\d+(\s*\[drc=1\])?", body):
+            return [text]                   # a register index: one register written
+        if op == "emit":
+            mm = _EMIT_T2.match(body)
+            if mm and any(int(r) % EMIT_T2_REGS_PER_FIELD for r in mm.groups()):
+                raise UsseError(f"emit.t2's fields count register pairs, so its "
+                                f"temporaries are even: {text!r}")
+            return [text]
         if op == "ldr":
             mm = re.fullmatch(r"ldr\s+r(\d+),\s*#(\d+)", body)
             if pred or not mm:
@@ -96,6 +121,11 @@ class Lowering:
             if not mm:
                 raise UsseError(f"no USSE2 lowering for this mov: {text!r}")
             return [f"{pred}or {mm.group(1)}, {mm.group(2)}, #0"]
+        if op in SETTLED:
+            how = self.gaps.get(op)
+            if how is None:
+                return [text]
+            return [] if how == DROP else [pred + how]
         if op in GAPS:
             how = self.gaps.get(op)
             if how is None:
@@ -125,8 +155,8 @@ def parse_gaps(args, number_loc=None):
     gaps = {}
     for a in args:
         form, eq, how = (x.strip() for x in a.partition("="))
-        if not eq or form not in GAPS or not how:
+        if not eq or (form not in GAPS and form not in SETTLED) or not how:
             raise UsseError(f".lower: {a!r} is not FORM=TEXT or FORM={DROP} "
-                            f"(FORM one of {', '.join(GAPS)})", number_loc)
+                            f"(FORM one of {', '.join({**GAPS, **SETTLED})})", number_loc)
         gaps[form] = how
     return gaps

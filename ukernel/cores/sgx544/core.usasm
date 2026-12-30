@@ -14,14 +14,20 @@
 ; The core is USSE2. The handlers are written in USSE1's assembly, so the front
 ; end lowers them (`.lower usse1`, docs/USSE-ASM.md "Lowering"): ba becomes br,
 ; each ldr loads the pair r14/r15 and is copied, every task end gets the word
-; fa440700 before it, and the data fence idf, which has no known USSE2 form, is
-; written as the SGX545's word, f8200000, which the hardware runs.
+; fa440700 before it. idf, setl and savl are settled USSE2 forms (usse2-isa.md
+; "Round 2"; idf is the SGX545's word, f8200000, which the hardware runs) and
+; pass through; -D LOWER_IDF_DROP=1 (UK_USSE2_GUESS=idf=drop) leaves every idf out.
 ;
 ; The microkernel runs on core 0, the core the event PDS starts. This is the image
 ; the board runs: the TA is the host's, the 3D comes in the render form, and TA/3D
 ; overlap runs on one free list (HOST_EVENTS and XR_RELEASE_BY_HOST below).
         .isa usse2, sgx544
-        .lower usse1, idf=f8200000
+        .default LOWER_IDF_DROP, 0
+        .if LOWER_IDF_DROP
+        .lower usse1, idf=drop
+        .else
+        .lower usse1
+        .endif
         .include "../sgx545/core.usasm"         ; the SGX545 is the base; override what differs
 
         .core sgx544

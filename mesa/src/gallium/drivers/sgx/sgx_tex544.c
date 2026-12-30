@@ -269,9 +269,22 @@ sgx544_tex_res_format(const struct pipe_resource *prsc, struct sgx544_tex_fmt *o
    }
    if (!sgx544_tex_srgb_half(prsc))
       return sgx544_tex_format(prsc->format, out);
-   if (out) {
-      const enum pipe_format fo = prsc->format;
+   return sgx544_tex_srgb_half_format(prsc->format, out);
+}
 
+bool
+sgx544_tex_srgb_half_format(enum pipe_format fo, struct sgx544_tex_fmt *out)
+{
+   switch (fo) {
+   case PIPE_FORMAT_R8G8B8A8_SRGB:
+   case PIPE_FORMAT_R8G8B8X8_SRGB:
+   case PIPE_FORMAT_B8G8R8A8_SRGB:
+   case PIPE_FORMAT_B8G8R8X8_SRGB:
+      break;
+   default:
+      return false;
+   }
+   if (out) {
       *out = (struct sgx544_tex_fmt){
          .t1_format = SGX544_T1_FORMAT_VAL_F16X4,
          .t3_select = SGX544_T3_SELECT_VAL_RGBA,

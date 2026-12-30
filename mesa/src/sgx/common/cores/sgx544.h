@@ -49,6 +49,8 @@ static const struct sgx_core sgx_core_sgx544 = {
    /* no line width field is known on the SGX544: every line is one pixel wide
     * (sgx544-a31.md "Points and lines") */
    .line_width_max = 1,         /* [HW] */
+   .usse_pipes = SGX_USSE2_PIPES_DEFAULT, /* [HW] four: g17 reads 0-3 (docs/porting/sgx2-spilling.md) */
+   .isa_core = SGX_USSE2_ISA_CORE_DEFAULT, /* sgx2.xml's SGX2_ISA_CORE_SGX544 */
    .point_size_max = 511,       /* [HW] the vertex program clamps the size to 511 */
 
    .vertex_task_dwords = 128,   /* [G] the SGX545's */

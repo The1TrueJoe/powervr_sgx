@@ -29,6 +29,7 @@ programs for the A/B harness; the compiler itself doesn't know the container.
 | `tests/pareuse/check.sh`, `tests/depwrap/check.sh` | SGX544: the same comparison for the varyings' dead pa registers reused (`nopareuse`) and for dependent reads past the pa window (`depwrap`) |
 | `tests/levels/check.sh` | SGX544: the state words each `level_read_*` program gives a read of one mipmap level, in `usse_sim.py` at LODs around each level's limits |
 | `tests/f16src/check.sh` | SGX544: a texel's blue and alpha unpacked from a temporary other than the read's (`texture_f16_unpack_source_number`), by value |
+| `tests/varysum/check.sh` | SGX544: varyings the pixel program reads only through sums, differences and products by constants (`sgx_vary_sum.c`), drawn by `varysum.c` over the fake GPU, then the vertex and pixel programs by value in `usse_sim.py`: the color must be what the fragment shader computes |
 | `int_edge_check.py` | SGX544: the native-integer shortcuts at edge values (0, ±1, INT_MIN, INT_MAX, powers of two), compiled with `sgxc -2 -G 300` and run in `usse_sim.py` |
 | `fakegpu/fakegpu.c` | a pretend SGX544 under `LD_PRELOAD` whose jobs finish as soon as they are submitted: a real GLES client's CPU side (compiles above all) on a PC, nothing drawn |
 

@@ -154,7 +154,7 @@ Behind options, for the driver to ask for:
   mask and logic op as an epilogue of the pixel program, which reads the
   tile's color in o0.
 - **Lowering passes** the driver calls before `sgx_compile()`:
-  `sgx_lower_stipple_fs()` (polygon stipple), `sgx_lower_slices_fs()` (3D
+  `sgx_lower_stipple_fs()` (polygon stipple), `sgx_lower_slices()` (3D
   textures as slices in a 2D one) and `sgx_lower_npot_wrap()` (the LINEAR
   filter of a repeated or mirrored NPOT axis, which the SGX544's sampler gets
   wrong at the edge).

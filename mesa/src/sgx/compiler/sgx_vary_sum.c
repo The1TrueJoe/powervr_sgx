@@ -59,6 +59,12 @@ struct vsum_form {
       float coef;
    } t[SGX_MAX_VARY_SUM_TERMS];
    float k;
+   /* and coef * uniform component k (a dword of the fragment shader's constants) */
+   unsigned nu;
+   struct {
+      uint16_t k;
+      float coef;
+   } u[SGX_MAX_VARY_SUM_UNIFORMS];
 };
 
 struct vsum_ctx {
@@ -66,7 +72,31 @@ struct vsum_ctx {
    struct vsum_var v[VSUM_MAX_VARS];
    unsigned n;
    unsigned steps; /* of the current vsum_lin walk */
+   bool uniforms;  /* uniform terms allowed (sgx_nir_fold_varying_sums_u) */
 };
+
+/* a load_uniform's offsets count components, a vec4 slot apart for each driver_location */
+#define VSUM_UNIFORM_SLOT_COMPS 4u
+
+/* the float uniform (scalar or vector, not an array) whose components hold constant dword k, its
+ * component there in *comp; NULL none */
+static const nir_variable *
+vsum_uniform_var(const nir_shader *s, unsigned k, unsigned *comp)
+{
+   nir_foreach_variable_with_modes (var, s, nir_var_uniform) {
+      const struct glsl_type *t = var->type;
+      const unsigned first = var->data.driver_location * VSUM_UNIFORM_SLOT_COMPS;
+
+      if (!glsl_type_is_vector_or_scalar(t) || glsl_get_base_type(t) != GLSL_TYPE_FLOAT ||
+          !var->name || strlen(var->name) >= SGX_VARY_SUM_UNIFORM_NAME_MAX)
+         continue;
+      if (k >= first && k < first + glsl_get_vector_elements(t)) {
+         *comp = k - first;
+         return var;
+      }
+   }
+   return NULL;
+}
 
 static int
 vsum_index(struct vsum_ctx *c, const nir_variable *var)
@@ -125,6 +155,19 @@ vsum_form_add(struct vsum_form *f, const struct vsum_form *g, float scale)
       }
       f->t[at].coef += scale * g->t[j].coef;
    }
+   for (unsigned j = 0; j < g->nu; j++) {
+      unsigned at = 0;
+
+      while (at < f->nu && f->u[at].k != g->u[j].k)
+         at++;
+      if (at == f->nu) {
+         if (f->nu == SGX_MAX_VARY_SUM_UNIFORMS)
+            return false;
+         f->u[f->nu++].k = g->u[j].k;
+         f->u[at].coef = 0.0f;
+      }
+      f->u[at].coef += scale * g->u[j].coef;
+   }
    return true;
 }
 
@@ -171,6 +214,21 @@ vsum_lin(struct vsum_ctx *c, nir_def *def, unsigned comp, struct vsum_form *f,
       f->t[0].var = i;
       f->t[0].comp = comp;
       f->t[0].coef = 1.0f;
+      return true;
+   }
+   /* a float uniform's component at a constant offset (the vertex shader reads it by name) */
+   if (c->uniforms && p->type == nir_instr_type_intrinsic) {
+      nir_intrinsic_instr *in = nir_instr_as_intrinsic(p);
+      unsigned at;
+
+      if (in->intrinsic != nir_intrinsic_load_uniform || !nir_src_is_const(in->src[0]))
+         return false;
+      const unsigned k = nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]) + comp;
+      if (!vsum_uniform_var(c->fs, k, &at))
+         return false;
+      f->nu = 1;
+      f->u[0].k = k;
+      f->u[0].coef = 1.0f;
       return true;
    }
    if (p->type != nir_instr_type_alu)
@@ -271,12 +329,20 @@ vsum_add_root(struct vsum_ctx *c, struct vsum_plan *pl, nir_instr *user, nir_src
       pl->full = true;
       return;
    }
+   /* (a uniform alone is no varying: left as it is, and so the reader) */
+   if (f.nu && !vsum_has_terms(&f)) {
+      pl->full = true;
+      return;
+   }
    float s = 1.0f;
-   for (unsigned j = 0; j < f.n && s == 1.0f; j++)
+   /* (a texture's coordinate unscaled: the PDS samples with the varying as it is) */
+   for (unsigned j = 0; j < f.n && s == 1.0f && user->type != nir_instr_type_tex; j++)
       if (f.t[j].coef != 0.0f)
          s = f.t[j].coef;
    for (unsigned j = 0; j < f.n; j++)
       f.t[j].coef /= s;
+   for (unsigned j = 0; j < f.nu; j++)
+      f.u[j].coef /= s;
    f.k /= s;
    pl->r[pl->n++] = (struct vsum_root){.user = user, .src = src, .chan = chan, .split = split,
                                        .form = f, .scale = s, .slot = -1};
@@ -489,6 +555,13 @@ unsigned
 sgx_nir_fold_varying_sums_ex(nir_shader *fs, struct sgx_vary_sum *sums, unsigned max,
                              enum sgx_vary_sum_mode mode)
 {
+   return sgx_nir_fold_varying_sums_u(fs, sums, max, mode, false);
+}
+
+unsigned
+sgx_nir_fold_varying_sums_u(nir_shader *fs, struct sgx_vary_sum *sums, unsigned max,
+                            enum sgx_vary_sum_mode mode, bool uniforms)
+{
    struct vsum_ctx *c;
    struct vsum_plan *pl;
    unsigned n_out = 0;
@@ -499,6 +572,7 @@ sgx_nir_fold_varying_sums_ex(nir_shader *fs, struct sgx_vary_sum *sums, unsigned
    c = rzalloc(NULL, struct vsum_ctx);
    pl = rzalloc(c, struct vsum_plan);
    c->fs = fs;
+   c->uniforms = uniforms && mode == SGX_VARY_SUM_LINEAR;
    nir_foreach_shader_in_variable (var, fs) {
       if (vsum_candidate(var) && c->n < VSUM_MAX_VARS)
          c->v[c->n++] = (struct vsum_var){.var = var, .group = -1};
@@ -734,6 +808,17 @@ sgx_nir_fold_varying_sums_ex(nir_shader *fs, struct sgx_vary_sum *sums, unsigned
             .comp = rt->form.t[j].comp,
             .coef = rt->form.t[j].coef};
       }
+      for (unsigned j = 0; j < rt->form.nu; j++) {
+         unsigned comp = 0;
+         const nir_variable *u = vsum_uniform_var(fs, rt->form.u[j].k, &comp);
+
+         if (rt->form.u[j].coef == 0.0f || !u)
+            continue;
+         struct sgx_vary_sum_uniform *ou = &o->uniform[o->n_uniforms++];
+         snprintf(ou->name, sizeof(ou->name), "%s", u->name);
+         ou->comp = comp;
+         ou->coef = rt->form.u[j].coef;
+      }
    }
    /* a root of a constant (vec3(v * 2.0, 2.0).z) is left as it is, and its vector still reads the
     * varying for channels nothing takes: every channel that is taken had a root above. Those reads are of
@@ -764,15 +849,46 @@ out:
    return n_out;
 }
 
-unsigned
-sgx_nir_fold_varying_sums(nir_shader *fs, struct sgx_vary_sum *sums, unsigned max)
+enum sgx_vary_sum_mode
+sgx_vary_sum_mode_env(void)
 {
    const uint64_t d2 = sgx_debug2_env();
 
-   return sgx_nir_fold_varying_sums_ex(fs, sums, max,
-                                       (d2 & SGX_DBG2_NO_VARY_SUM)   ? SGX_VARY_SUM_OFF
-                                       : (d2 & SGX_DBG2_NO_VARY_LIN) ? SGX_VARY_SUM_PAIRS
-                                                                     : SGX_VARY_SUM_LINEAR);
+   return (d2 & SGX_DBG2_NO_VARY_SUM)   ? SGX_VARY_SUM_OFF
+          : (d2 & SGX_DBG2_NO_VARY_LIN) ? SGX_VARY_SUM_PAIRS
+                                        : SGX_VARY_SUM_LINEAR;
+}
+
+unsigned
+sgx_nir_fold_varying_sums(nir_shader *fs, struct sgx_vary_sum *sums, unsigned max)
+{
+   return sgx_nir_fold_varying_sums_ex(fs, sums, max, sgx_vary_sum_mode_env());
+}
+
+/* the vertex shader's float uniform of a name, NULL none */
+static const nir_variable *
+vsum_vs_uniform(const nir_shader *vs, const char *name, const struct glsl_type *type)
+{
+   nir_foreach_variable_with_modes (var, vs, nir_var_uniform)
+      if (var->name && !strcmp(var->name, name) && (!type || var->type == type))
+         return var;
+   return NULL;
+}
+
+bool
+sgx_nir_vs_has_fs_uniforms(const nir_shader *vs, const nir_shader *fs)
+{
+   if (!vs || !fs)
+      return false;
+   nir_foreach_variable_with_modes (var, fs, nir_var_uniform) {
+      const struct glsl_type *t = var->type;
+
+      if (!glsl_type_is_vector_or_scalar(t) || glsl_get_base_type(t) != GLSL_TYPE_FLOAT)
+         continue;
+      if (!var->name || !vsum_vs_uniform(vs, var->name, t))
+         return false;
+   }
+   return true;
 }
 
 static nir_variable *
@@ -918,6 +1034,23 @@ sgx_nir_apply_varying_sums(nir_shader *vs, const struct sgx_varyings *fs_vary)
                continue;
             v = nir_ffma(&b, nir_channel(&b, val[i], f->term[j].comp),
                          nir_imm_float(&b, f->term[j].coef), v);
+         }
+         for (unsigned j = 0; j < f->n_uniforms; j++) {
+            const struct sgx_vary_sum_uniform *fu = &f->uniform[j];
+            const nir_variable *u = vsum_vs_uniform(vs, fu->name, NULL);
+
+            /* (the fragment shader folds them only for a vertex shader that has them all) */
+            if (!u || fu->comp >= glsl_get_vector_elements(u->type)) {
+               fprintf(stderr, "sgx: varying sum: the vertex shader has no uniform %s\n",
+                       fu->name);
+               continue;
+            }
+            nir_def *w = nir_load_uniform(&b, 1, 32, nir_imm_int(&b, 0),
+                                          .base = u->data.driver_location *
+                                                     VSUM_UNIFORM_SLOT_COMPS + fu->comp,
+                                          .range = VSUM_UNIFORM_SLOT_COMPS,
+                                          .dest_type = nir_type_float32);
+            v = nir_ffma(&b, w, nir_imm_float(&b, fu->coef), v);
          }
          ch[f->comp] = v;
       }

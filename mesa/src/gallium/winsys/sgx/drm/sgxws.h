@@ -518,6 +518,11 @@ struct sgxws_draw {
     * copied once a frame; key 0: copied every draw */
    const struct sgxws_ubo *ubos;
    unsigned n_ubos;
+   /* SGX_TSKIP (sgx_tskip.h): the draw's change-tracking signature (NULL: none), and the
+    * driver's ns making it */
+   const uint32_t *tskip_sig;
+   unsigned tskip_words;
+   uint64_t tskip_ns;
 };
 
 struct sgxws_ubo {

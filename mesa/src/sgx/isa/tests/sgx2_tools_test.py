@@ -126,13 +126,17 @@ def check_errors(asm, dis):
     r = run([dis, '-x'], '00000000 f9200400\n')
     if r.returncode != 1:
         fails.append('sgx2-disasm on a special-class word with no form: status 0')
-    r = run([dis, '-x'], '00000000 70000000\n')
-    if r.returncode or r.stdout.strip() != 'unknown 0x00000000, 0x70000000':
-        fails.append(f'sgx2-disasm on class 0x0e: {r.stdout.strip()!r}')
-    # the vector move decodes as itself, not as unknown
-    r = run([dis, '-x'], '83000000 38801521\n')
-    if r.returncode or r.stdout.strip() != 'move':
-        fails.append(f'sgx2-disasm on the vector move: {r.stdout.strip()!r}')
+    r = run([dis, '-x'], '00000000 b0300000\n')
+    if r.returncode or r.stdout.strip() != 'unknown 0x00000000, 0xb0300000':
+        fails.append(f'sgx2-disasm on class 0x16 h20-21 = 3: {r.stdout.strip()!r}')
+    # the lane move decodes in both forms, not as unknown (gl_Position = a; the
+    # compilers' coefficient load)
+    for words, text in (('83000000 38801521',
+                         'move.xy [db=1 d=0 sb=2 sv=0 c=0 rpt=1 h5=1 h11=0]'),
+                        ('f3f7c2cc 38c04da0', 'movp.xy [db=0 d=61 sb=3 s=12 rpt=0]')):
+        r = run([dis, '-x'], words + '\n')
+        if r.returncode or ' '.join(r.stdout.split()) != text:
+            fails.append(f'sgx2-disasm on the lane move: {r.stdout.strip()!r}')
     return fails
 
 

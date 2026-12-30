@@ -106,6 +106,7 @@
 #define SGX_DEBUG2_NO_DISK_CACHE     (1ull << 21)
 #define SGX_DEBUG2_NO_RING_CAP       (1ull << 22)
 #define SGX_DEBUG2_NO_BEGIN_SAME     (1ull << 23)
+#define SGX_DEBUG2_NO_ES3            (1ull << 24)
 #define SGX_DEBUG2_NO_SEC_REUSE      (1ull << 25)
 
 extern uint64_t sgx_drv_debug;
@@ -162,7 +163,7 @@ sgx_norm16(void)
 }
 bool sgx_vtf(void);
 struct sgx_core;
-/* a USSE2 core's OpenGL ES 3.0 pieces, off unless SGX_ES3=1 */
+/* a USSE2 core's OpenGL ES 3.0 pieces, on by default (SGX_ES3=0 or SGX_DEBUG=noes3: off) */
 bool sgx_es3_544(const struct sgx_core *f);
 bool sgx_tbo(void);
 bool sgx_gs(void);

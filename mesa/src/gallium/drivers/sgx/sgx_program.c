@@ -2135,12 +2135,32 @@ cmp_varying(const void *a, const void *b)
 /* Whether a varying keeps two rows: at full width every integer does (all
  * highp there); a narrowing layout goes by a packed slot's own precision
  * (sgx_split_integer_varying_narrowing).  A highp flat float does in
- * both (sgx_split_flat_float). On a USSE2 core (usse2) the compiler makes and joins the halves
+ * both (sgx_split_flat_float), and on a USSE2 core a lowp/mediump one narrower than a vec4
+ * too (usse2_split_narrow_flat_float). On a USSE2 core (usse2) the compiler makes and joins the halves
  * with integer ops (sgx_nir.c int_varying_halves), so a flat float splits there only when its
  * programs have the native integers: every program (SGX_NATIVE_INTS=1 or SGX_DEBUG=nativeints),
  * or a GLSL ES 3.00 one, which has them by default (float_ints) and whose other stage is 3.00 as
  * well; otherwise it keeps one F32 row, as before. */
 #define SGX_GLSL_ES3_VERSION 300 /* GLSL ES 3.00's nir info.glsl_version */
+#define SGX_FLAT_VEC4_COMPS  4   /* a vec4's components: the GLSL linker never packs one */
+
+/* A lowp/mediump flat float of fewer than four components on a USSE2 core. Packed, the GLSL
+ * linker put it in an integer slot, split already. The SGX544 keeps its varyings unpacked beside
+ * transform feedback (max_unpacked_varyings, mesa/patches/0028), so it is alone in its slot,
+ * where one F32 row is not the same word at every pixel (dEQP-GLES3
+ * shaders.precision.float.mediump_*: "Inconsistent values"), so it travels as two exact 16-bit
+ * rows as a highp one does. A lowp/mediump vec4 or matrix column keeps one row, as the linker
+ * leaves it unpacked either way. The other cores keep sgx_split_flat_float's rule as it is */
+static bool
+usse2_split_narrow_flat_float(const nir_variable *var)
+{
+   const struct glsl_type *t = glsl_without_array(var->type);
+
+   return glsl_get_base_type(t) == GLSL_TYPE_FLOAT &&
+          var->data.interpolation == INTERP_MODE_FLAT &&
+          sgx_narrow_precision(var->data.precision) && !glsl_type_is_matrix(t) &&
+          glsl_get_vector_elements(t) < SGX_FLAT_VEC4_COMPS;
+}
 
 /* flat_floats: a highp flat float splits too (sgx_split_flat_float); not
  * on a host-tiled core, whose draw gives each corner the provoking vertex's
@@ -2154,7 +2174,8 @@ split_integer(const nir_shader *nir, const nir_variable *var, bool narrow, bool 
 
    return (narrow ? sgx_split_integer_varying_narrowing(var)
                   : sgx_split_integer_varying(var)) ||
-          (ints && flat_floats && sgx_split_flat_float(var));
+          (ints && flat_floats && (sgx_split_flat_float(var) ||
+                                   (usse2 && usse2_split_narrow_flat_float(var))));
 }
 
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
@@ -8159,7 +8180,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_tex_3d,
                   nir_metadata_control_flow, NULL);
       if (opts.usse2 && !vertex)
-         NIR_PASS(_, nir, sgx_lower_slices_fs, ctx->usse2_spec.slices, SGX_SPEC_TEX_UNITS);
+         NIR_PASS(_, nir, sgx_lower_slices, ctx->usse2_spec.slices, SGX_SPEC_TEX_UNITS);
       NIR_PASS(_, nir, nir_lower_tex, &tex);
       /* after it: the swizzle's uses of the texel become the decoded one's,
        * its 0 and 1 stay GL's */

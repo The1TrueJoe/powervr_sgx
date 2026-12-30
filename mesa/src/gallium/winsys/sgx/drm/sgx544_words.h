@@ -976,6 +976,11 @@
 /* the products' DS1 words, reused in turn: stream k writes word
  * TMP_FIRST + TMP_STRIDE * (k % TMPS), its DOUTD reading it at once */
 #define SGX544_PDS_VTX_DS1_TMPS            4u
+/* A masked stream's index (sgx544_vertex_stream index_mask): LOGIC AND of in0 (S1, as the
+ * pixel-event program reads it) with the mask's DS1 word into DS0 word 0x30, which the MUL16
+ * then reads as S1 0x60 (its low half): the pixel-event program's operand forms. */
+#define SGX544_PDS_VTX_INDEX_TMP_DST       0x30u /* U: ds0[0x30] */
+#define SGX544_PDS_VTX_INDEX_TMP_S1        0x60u /* S1: ds0[0x30]'s low half */
 #define SGX544_PDS_MOVS_DEST_VAL_DOUTD     3u
 /* The .x2 MOVS: b24-27 set and op 2. */
 #define SGX544_PDS_MOVS_OPCC_MASK          GENMASK(31, 24)

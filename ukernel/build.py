@@ -72,6 +72,14 @@ def defines(env=None):
         if v not in UK530_VARS:
             raise UsseError(f"UK530_VAR: unknown variant {v!r} (one of {', '.join(UK530_VARS)})")
         d["UK530_" + v.upper()] = 1
+    # UK_USSE2_GUESS, from the recorded build lines: idf, setl and savl are
+    # settled forms, so naming them changes nothing; idf=drop leaves idf out
+    for g in filter(None, env.get("UK_USSE2_GUESS", "").split(",")):
+        if g == "idf=drop":
+            d["LOWER_IDF_DROP"] = 1
+        elif g not in ("idf", "setl", "savl", "all"):
+            raise UsseError(f"UK_USSE2_GUESS: {g!r} is not a former gap (idf, setl, savl, "
+                            "idf=drop)")
     pokes = [tuple(int(x, 0) for x in pk.split(":"))
              for pk in filter(None, env.get("UK530_POKE", "").split(","))]
     if pokes:

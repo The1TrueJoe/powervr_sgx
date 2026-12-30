@@ -1027,7 +1027,7 @@ TEST_F(sgx_compile_test, fragment_flat_varyings)
       nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(),
                               "gl_FragColor", FRAG_RESULT_COLOR);
       a->data.interpolation = INTERP_MODE_FLAT;
-      /* (mediump: a highp flat float is split) */
+      /* (mediump: a highp flat float is split, and so is a mediump one narrower than a vec4) */
       a->data.precision = GLSL_PRECISION_MEDIUM;
       if (mixed) {
          a->type = glsl_vec2_type();
@@ -1045,7 +1045,7 @@ TEST_F(sgx_compile_test, fragment_flat_varyings)
       struct sgx_varyings vary = {};
       sgx_assign_varyings(b.shader, false, &vary);
       if (mixed) {
-         /* both in set 0, as packing past ten sets would place them */
+         /* b beside a's first row in set 0, as packing past ten sets would place them */
          ASSERT_EQ(vary.n, 2u);
          vary.v[1].set = vary.v[0].set;
          vary.v[1].comp = 2;
@@ -1056,8 +1056,14 @@ TEST_F(sgx_compile_test, fragment_flat_varyings)
       ASSERT_EQ(sgx_compile(b.shader, &opts, &vary, &out), 0) << out.log;
       expect_decodes();
       if (mixed) {
-         ASSERT_EQ(out.n_iters, 1u);
+         /* the mediump flat vec2 is two exact 16-bit rows (sgx_split_flat_float, since
+          * 8aa4b101f; this expectation predates it): set 0 holds its low row and b, and is
+          * not flat; set 1, its high row alone, is */
+         ASSERT_EQ(out.n_iters, 2u);
+         EXPECT_EQ(out.iters[0].set, 0u);
          EXPECT_FALSE(out.iters[0].flat);
+         EXPECT_EQ(out.iters[1].set, 1u);
+         EXPECT_TRUE(out.iters[1].flat);
       } else {
          ASSERT_EQ(out.n_iters, 2u);
          EXPECT_TRUE(out.iters[0].flat);
@@ -5150,6 +5156,43 @@ TEST_F(sgx_compile_test, varying_sum_takes_the_coordinate_forms)
    EXPECT_EQ(vsum_count_alu(b.shader, nir_op_fneg), 0u);
    nir_validate_shader(b.shader, "varying sum");
    EXPECT_TRUE(compile()) << out.log;
+}
+
+/* and with uniform terms (a vertex shader that declares t too): the whole of each component is
+ * the varying (times the form's scale: a store, not a texture's coordinate, which is read
+ * unscaled so the PDS samples with it), t / 20 and t / 40 the vertex program's */
+TEST_F(sgx_compile_test, varying_sum_takes_uniform_terms)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *w = var(nir_var_shader_in, glsl_vec4_type(), "vWorld", VARYING_SLOT_VAR1);
+   nir_variable *t = var(nir_var_uniform, glsl_float_type(), "uCurrentTime", 0);
+   nir_variable *o = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor", FRAG_RESULT_COLOR);
+   t->data.driver_location = 0;
+   nir_def *lw = nir_load_var(&b, w);
+   nir_def *lt = nir_load_uniform(&b, 1, 32, nir_imm_int(&b, 0), .base = 0, .range = 4,
+                                  .dest_type = nir_type_float32);
+   nir_def *cx = nir_ffma(&b, nir_channel(&b, lw, 0), nir_imm_float(&b, VSUM_X_SCALE),
+                          nir_fmul_imm(&b, lt, 0.05));
+   nir_def *cy = nir_ffma(&b, nir_fsub(&b, nir_channel(&b, lw, 2), nir_channel(&b, lw, 1)),
+                          nir_imm_float(&b, VSUM_ZY_SCALE), nir_fmul_imm(&b, lt, 0.025));
+   nir_store_var(&b, o, nir_vec4(&b, cx, cy, nir_imm_float(&b, 0.0f), nir_imm_float(&b, 1.0f)),
+                 0xf);
+   struct sgx_vary_sum sums[SGX_MAX_VARY_SUMS];
+
+   ASSERT_EQ(sgx_nir_fold_varying_sums_u(b.shader, sums, SGX_MAX_VARY_SUMS, SGX_VARY_SUM_LINEAR,
+                                         true), 2u);
+   for (unsigned c = 0; c < 2; c++) {
+      ASSERT_EQ(sums[c].n_uniforms, 1u) << c;
+      EXPECT_STREQ(sums[c].uniform[0].name, "uCurrentTime");
+      EXPECT_EQ(sums[c].uniform[0].comp, 0u);
+   }
+   EXPECT_FLOAT_EQ(vsum_term(&sums[0], VARYING_SLOT_VAR1, 0)->coef, 1.0f);
+   EXPECT_FLOAT_EQ(sums[0].uniform[0].coef, 0.05f / VSUM_X_SCALE);
+   EXPECT_FLOAT_EQ(vsum_term(&sums[1], VARYING_SLOT_VAR1, 2)->coef, 1.0f);
+   EXPECT_FLOAT_EQ(sums[1].uniform[0].coef, 0.025f / VSUM_ZY_SCALE);
+   /* (no add of the uniform part left) */
+   EXPECT_EQ(vsum_count_alu(b.shader, nir_op_ffma), 0u);
+   nir_validate_shader(b.shader, "varying sum");
 }
 
 /* no fold: two varyings iterated apart, nothing but a varying read as it is, more components

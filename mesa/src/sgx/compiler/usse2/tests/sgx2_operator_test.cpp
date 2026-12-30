@@ -133,10 +133,11 @@ TEST_F(sgx2_operator_test, int_of_float_is_floor_of_magnitude_times_sign)
       "limm r2, #2147483647 [skipinv]\n"
       "and r4, r0, r2 [skipinv]\n"
       "ffrc r2, r4, r4 [h2=0 h9_11=7]\n"
-      /* (fsub and both fmuls write the pair of an operand they read last: s2_inplace_ok; the
+      /* (fsub and the first fmul write the pair of an operand they read last: s2_inplace_ok; the
        * input's register is kept for the sign, sgx_compile_remat) */
       "fsub r2, r4, r2\n"
-      /* (floor(+-inf) is +-inf: x - fract(x) is NaN there, and the fmin gives x) */
+      /* (the floor's min with |x|, which keeps the floor of an infinity: 903ef70b9, after this
+       * expectation was written) */
       "fmin r6, r2, r4\n"
       "limm r2, #1602224128 [skipinv]\n"
       "fmul r0, r0, r2.x\n"
