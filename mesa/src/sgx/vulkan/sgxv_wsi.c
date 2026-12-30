@@ -300,7 +300,7 @@ frame_save(const struct sgxv_image *img, uint32_t n)
    fprintf(f, "P6\n%u %u\n%u\n", (x1 - x0 + st - 1) / st, (y1 - y0 + st - 1) / st,
            SGXV_PPM_MAXVAL);
    for (uint32_t y = y0; y < y1; y += st) {
-      const uint8_t *row = base + (size_t)y * img->stride_px * sizeof(uint32_t);
+      const uint8_t *row = base + (size_t)y * img->level[0].stride_px * sizeof(uint32_t);
 
       for (uint32_t x = x0; x < x1; x += st) {
          const uint8_t *p = row + x * sizeof(uint32_t);
@@ -355,26 +355,33 @@ frame_time_line(struct sgxv_queue *q, uint64_t present_ns, uint32_t image, bool 
    simple_mtx_lock(&dev->pdev->ws_lock);
    sgxws_get_stats(q->ctx, &s, true);
    simple_mtx_unlock(&dev->pdev->ws_lock);
-   fprintf(stderr,
-           "sgxv frametime: frame %u: %.2f since the last; acquire %.2f; submits %u %.2f (CPU "
-           "waits %.2f, replay %.2f, CPU commands waiting %.2f); present %.2f; winsys flush "
-           "%.2f (kick %.2f), slot wait %.2f, sync wait %.2f, fence wait %.2f, latency "
-           "%.2f (%u renders, %u to scanout %.2f); image %u stamp %u render %s at present\n",
-           q->ft.frames, q->ft.last_present_ns ? (now - q->ft.last_present_ns) / SGXV_NS_PER_MS : 0.0,
-           q->ft.acquire_ns / SGXV_NS_PER_MS, q->ft.submits, q->ft.submit_ns / SGXV_NS_PER_MS,
-           q->ft.wait_ns / SGXV_NS_PER_MS, q->ft.replay_ns / SGXV_NS_PER_MS,
-           q->ft.cpu_wait_ns / SGXV_NS_PER_MS, present_ns / SGXV_NS_PER_MS,
-           s.ns_flush / SGXV_NS_PER_MS, s.ns_kick / SGXV_NS_PER_MS, s.ns_slot_wait / SGXV_NS_PER_MS,
-           s.ns_sync_wait / SGXV_NS_PER_MS, s.ns_fence_wait / SGXV_NS_PER_MS,
-           s.n_latency ? s.ns_latency / SGXV_NS_PER_MS / s.n_latency : 0.0, s.n_latency,
-           s.n_latency_scanout,
-           s.n_latency_scanout ? s.ns_latency_scanout / SGXV_NS_PER_MS / s.n_latency_scanout : 0.0,
-           image, q->ft.stamp, pending ? "pending" : "done");
+   fprintf(
+      stderr,
+      "sgxv frametime: frame %u: %.2f since the last; acquire %.2f; submits %u %.2f (%u waits "
+      "on the GPU, CPU waits %.2f, replay %.2f, CPU commands waiting %.2f); present %.2f; winsys flush "
+      "%.2f (kick %.2f), slot wait %.2f, sync wait %.2f, fence wait %.2f, latency "
+      "%.2f (%u renders, %u to scanout %.2f); image %u stamp %u render %s at present\n",
+      q->ft.frames,
+      q->ft.last_present_ns ? (now - q->ft.last_present_ns) / SGXV_NS_PER_MS
+                            : 0.0,
+      q->ft.acquire_ns / SGXV_NS_PER_MS, q->ft.submits,
+      q->ft.submit_ns / SGXV_NS_PER_MS, q->ft.deps,
+      q->ft.wait_ns / SGXV_NS_PER_MS, q->ft.replay_ns / SGXV_NS_PER_MS,
+      q->ft.cpu_wait_ns / SGXV_NS_PER_MS, present_ns / SGXV_NS_PER_MS,
+      s.ns_flush / SGXV_NS_PER_MS, s.ns_kick / SGXV_NS_PER_MS,
+      s.ns_slot_wait / SGXV_NS_PER_MS, s.ns_sync_wait / SGXV_NS_PER_MS,
+      s.ns_fence_wait / SGXV_NS_PER_MS,
+      s.n_latency ? s.ns_latency / SGXV_NS_PER_MS / s.n_latency : 0.0,
+      s.n_latency, s.n_latency_scanout,
+      s.n_latency_scanout
+         ? s.ns_latency_scanout / SGXV_NS_PER_MS / s.n_latency_scanout
+         : 0.0,
+      image, q->ft.stamp, pending ? "pending" : "done");
    q->ft.frames++;
    q->ft.last_present_ns = now;
    q->ft.submit_ns = q->ft.wait_ns = q->ft.replay_ns = q->ft.cpu_wait_ns = 0;
    q->ft.acquire_ns = 0;
-   q->ft.submits = 0;
+   q->ft.submits = q->ft.deps = 0;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL

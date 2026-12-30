@@ -49,6 +49,8 @@ static const struct debug_named_value sgxv_debug_options[] = {
    {"nodraw", SGXV_DEBUG_NODRAW, "skip every draw: the renders clear and store only"},
    {"nosrgbhalf", SGXV_DEBUG_NO_SRGB_HALF,
     "keep a sampled sRGB image's bytes as they are and decode them in the shader, not as half floats"},
+   {"nomrtclear", SGXV_DEBUG_NO_MRT_CLEAR,
+    "a clear of several color attachments to one color is a render for each, not one with a PBE emit each"},
    DEBUG_NAMED_VALUE_END,
 };
 
@@ -64,6 +66,7 @@ static const struct debug_named_value sgxv_debug_options[] = {
 
 static const struct vk_instance_extension_table instance_extensions = {
    .KHR_get_physical_device_properties2 = true,
+   .KHR_device_group_creation = true,
    .EXT_debug_report = true,
    .EXT_debug_utils = true,
    /* the external memory, semaphore and fence queries (the runtime's for
@@ -91,7 +94,7 @@ static const struct vk_instance_extension_table instance_extensions = {
 VKAPI_ATTR VkResult VKAPI_CALL
 sgxv_EnumerateInstanceVersion(uint32_t *pApiVersion)
 {
-   *pApiVersion = VK_MAKE_API_VERSION(0, 1, 0, VK_HEADER_VERSION);
+   *pApiVersion = SGXV_API_VERSION;
    return VK_SUCCESS;
 }
 
@@ -151,6 +154,51 @@ try_create_for_drm(struct vk_instance *vk_instance, struct _drmDevice *drm,
       .KHR_bind_memory2 = true,
       .KHR_get_memory_requirements2 = true,
       .KHR_dedicated_allocation = true,
+      /* the "2" forms the driver has, the 1.0 ones the runtime's over them (sgxv_transfer.c, sgxv_device.c),
+       * and VkFormatProperties3 (sgxv_formats.c). (Not VK_KHR_separate_depth_stencil_layouts, though the
+       * driver uses no layouts: it needs VK_KHR_create_renderpass2, which needs VK_KHR_multiview.) */
+      /* VK_KHR_maintenance1: negative viewport heights (the viewport's scale as it is), trimming a pool
+       * (the runtime's), the transfer feature bits; VK_KHR_maintenance2: view usage, input attachment
+       * aspects and the read-only depth/stencil layouts, which the driver doesn't read (it keeps no
+       * layouts), and point clipping by every plane (the TA's, a point's position) */
+      .KHR_maintenance1 = true,
+      .KHR_maintenance2 = true,
+      /* views: a render replayed for each (sgxv_cmd.c "Views"); render passes 2, the runtime's over
+       * dynamic rendering, which needs it */
+      .KHR_multiview = true,
+      .KHR_create_renderpass2 = true,
+      /* a depth/stencil attachment's samples resolved by the CPU at the render's end (sgxv_transfer.c) */
+      .KHR_depth_stencil_resolve = true,
+      /* rendering without render passes: the driver's renders are the runtime's dynamic ones already, and a
+       * suspended render is ended and resumed with its attachments stored and loaded (sgxv_cmd.c) */
+      .KHR_dynamic_rendering = true,
+      /* (Vulkan 1.1's: one device in the group, the runtime's entry points and sgxv_CmdDispatchBase;
+       * any block layout SPIR-V gives, offsets explicit) */
+      .KHR_maintenance3 = true,
+      .KHR_device_group = true,
+      .KHR_relaxed_block_layout = true,
+      /* VK_KHR_maintenance6: the "2" binds and pushes (a stage mask in place of a bind point, sgxv_cmd.c),
+       * a bind's own result (VkBindMemoryStatus), and no index buffer (its indices read 0) */
+      .KHR_maintenance6 = true,
+      /* VK_KHR_maintenance5: an index buffer's size, an image's layout from its create info, the "2" usage
+       * and pipeline flags (the runtime's), a pipeline's inline shader modules (the runtime's) */
+      .KHR_maintenance5 = true,
+      /* VK_KHR_maintenance8: copies between depth or stencil and color (the CPU's), a texture offset
+       * that isn't constant (the coordinate's add, sgxv_tex.c) */
+      .KHR_maintenance8 = true,
+      .KHR_copy_commands2 = true,
+      .KHR_map_memory2 = true,
+      .KHR_format_feature_flags2 = true,
+      /* sets the command buffer owns and templates (sgxv_descriptor.c) */
+      .KHR_push_descriptor = true,
+      .KHR_descriptor_update_template = true,
+      /* OpTerminateInvocation: the compiler's discard */
+      .KHR_shader_terminate_invocation = true,
+      /* buffer blocks laid out as std430 or scalar: the programs load and store at the offsets NIR gives */
+      .KHR_uniform_buffer_standard_layout = true,
+      .EXT_scalar_block_layout = true,
+      /* the state draws take from the runtime's dynamic state (sgxv_cmd.c) */
+      .EXT_extended_dynamic_state = true,
       /* dma-bufs (the winsys's import and export) and syncobjs */
       .KHR_external_memory = true,
       .KHR_external_memory_fd = true,
@@ -159,6 +207,12 @@ try_create_for_drm(struct vk_instance *vk_instance, struct _drmDevice *drm,
       .KHR_external_semaphore_fd = true,
       .KHR_external_fence = true,
       .KHR_external_fence_fd = true,
+      .EXT_host_query_reset = true,
+      /* 8- and 16-bit values in buffers and push constants (sgxv_narrow.c); SPIR-V's StorageBuffer class,
+       * which they need, is nir_lower_explicit_io's ssbo */
+      .KHR_storage_buffer_storage_class = true,
+      .KHR_8bit_storage = true,
+      .KHR_16bit_storage = true,
       /* presentation (sgxv_wsi.c) */
       .KHR_swapchain = true,
       .KHR_incremental_present = true,
@@ -341,7 +395,7 @@ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
 /* one graphics queue: the render context's TA and 3D (transfers are graphics
  * work) */
 static const VkQueueFamilyProperties queue_family = {
-   .queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT,
+   .queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
    .queueCount = 1,
    .timestampValidBits = 0,
    .minImageTransferGranularity = {1, 1, 1},
@@ -396,10 +450,10 @@ sgxv_GetPhysicalDeviceMemoryProperties2(
 /* ---- the device and its queue ---- */
 
 struct sgxws_rt *
-sgxv_queue_rt(struct sgxv_queue *q, uint32_t w, uint32_t h)
+sgxv_queue_rt(struct sgxv_queue *q, uint32_t w, uint32_t h, uint32_t samples)
 {
    for (unsigned k = 0; k < q->n_rts; k++)
-      if (q->rts[k].w == w && q->rts[k].h == h)
+      if (q->rts[k].w == w && q->rts[k].h == h && q->rts[k].samples == samples)
          return q->rts[k].rt;
    /* a size more than the cache holds: the oldest goes, once the renders in flight are done */
    if (q->n_rts == SGXV_RTS_MAX) {
@@ -408,24 +462,30 @@ sgxv_queue_rt(struct sgxv_queue *q, uint32_t w, uint32_t h)
       memmove(&q->rts[0], &q->rts[1], (SGXV_RTS_MAX - 1) * sizeof(q->rts[0]));
       q->n_rts--;
    }
-   struct sgxws_rt *rt = sgxws_rt_create(q->ctx, w, h);
+   struct sgxws_rt *rt = sgxws_rt_create_samples(q->ctx, w, h, samples);
 
    if (rt)
-      q->rts[q->n_rts++] = (struct sgxv_rt){w, h, rt};
+      q->rts[q->n_rts++] = (struct sgxv_rt){w, h, samples, rt};
    return rt;
 }
 
 /*
- * A submit's order and its signals. The waits are waited for on the CPU (an acquired image's
- * semaphore is signaled already; a render's own fences come from earlier submits), then every
- * command buffer is replayed: its renders are kicked and not waited for (SGXV_DEBUG=sync: each
- * is), a CPU command waiting for the renders before it (sgxv_cmd.c). The signals then follow the
- * queue's last kick: each fence or semaphore gets the kick's point of the winsys's timeline
- * syncobj, so a wait on it is a wait for the GPU, and up to the winsys's slots of frames are in
- * flight. A submit with no command buffers (a present's) waits for nothing on the CPU: its
- * signals get the merge of its waits' fences and the last kick's. Anything that can't be
- * followed that way (no kick outstanding, a sync that is no syncobj) is waited for and
- * signaled on the CPU, as before.
+ * A submit's order and its signals. The waits become dependencies of the
+ * submit's first kick in the kernel (sgxws_ctx_wait_fence), so the CPU goes on
+ * to the replay and the GPU's queue keeps its TA beside the 3D before it; a CPU
+ * command in the replay, or a submit that kicks nothing, waits for them on the
+ * CPU first. A wait that is no syncobj with a fence (an acquired image's
+ * semaphore, signaled already) is waited for on the CPU, as with
+ * SGXV_DEBUG=sync. Then every command buffer is replayed: its renders are
+ * kicked and not waited for (SGXV_DEBUG=sync: each is), a CPU command waiting
+ * for the renders before it (sgxv_cmd.c). The signals then follow the queue's
+ * last kick: each fence or semaphore gets the kick's point of the winsys's
+ * timeline syncobj, so a wait on it is a wait for the GPU, and up to the
+ * winsys's slots of frames are in flight. A submit with no command buffers (a
+ * present's) waits for nothing on the CPU: its signals get the merge of its
+ * waits' fences and the last kick's. Anything that can't be followed that way
+ * (no kick outstanding, a sync that is no syncobj) is waited for and signaled
+ * on the CPU, as before.
  */
 static inline uint64_t
 now_ns(void)
@@ -465,6 +525,59 @@ signal_from_sync_file(struct sgxv_queue *q, int fd, const struct vk_sync_signal 
       return false;
    return !drmSyncobjImportSyncFile(fd, q->tmp_syncobj, sf) &&
           !drmSyncobjTransfer(fd, so->syncobj, s->signal_value, q->tmp_syncobj, 0, 0);
+}
+
+/* a wait's fence as a sync file (-1: no syncobj, or no fence yet: the caller
+ * waits on the CPU) */
+static int
+wait_sync_file(struct sgxv_queue *q, int fd, const struct vk_sync_wait *w)
+{
+   struct vk_drm_syncobj *so = vk_sync_as_drm_syncobj(w->sync);
+   int sf = -1;
+
+   if (!so)
+      return -1;
+   if (!(w->sync->flags & VK_SYNC_IS_TIMELINE))
+      return drmSyncobjExportSyncFile(fd, so->syncobj, &sf) ? -1 : sf;
+   if (!q->tmp_syncobj && drmSyncobjCreate(fd, 0, &q->tmp_syncobj))
+      return -1;
+   if (drmSyncobjTransfer(fd, q->tmp_syncobj, 0, so->syncobj, w->wait_value,
+                          0) ||
+       drmSyncobjExportSyncFile(fd, q->tmp_syncobj, &sf))
+      return -1;
+   return sf;
+}
+
+/* the submit's waits: as dependencies of the next kick (async), else on the CPU
+ */
+static VkResult
+queue_waits(struct sgxv_queue *q, struct sgxv_device *dev,
+            struct vk_queue_submit *submit, bool async)
+{
+   const int fd = dev->pdev->fd;
+
+   for (uint32_t i = 0; i < submit->wait_count; i++) {
+      const struct vk_sync_wait *w = &submit->waits[i];
+      int sf = async ? wait_sync_file(q, fd, w) : -1;
+      int e = -1;
+
+      if (sf >= 0) {
+         simple_mtx_lock(&dev->pdev->ws_lock);
+         e = sgxws_ctx_wait_fence(q->ctx, sf);
+         simple_mtx_unlock(&dev->pdev->ws_lock);
+         close(sf);
+         if (!e)
+            q->ft.deps++;
+      }
+      if (e) {
+         VkResult r = vk_sync_wait(&dev->vk, w->sync, w->wait_value,
+                                   VK_SYNC_WAIT_COMPLETE, UINT64_MAX);
+
+         if (r != VK_SUCCESS)
+            return r;
+      }
+   }
+   return VK_SUCCESS;
 }
 
 /* a submit with no command buffers: its signals follow its waits and the last kick, nothing
@@ -548,8 +661,7 @@ queue_submit(struct vk_queue *vk, struct vk_queue_submit *submit)
       }
    }
    if (submit->wait_count) {
-      r = vk_sync_wait_many(&dev->vk, submit->wait_count, submit->waits,
-                            VK_SYNC_WAIT_COMPLETE, UINT64_MAX);
+      r = queue_waits(q, dev, submit, async);
       if (r != VK_SUCCESS)
          return r;
    }
@@ -560,10 +672,19 @@ queue_submit(struct vk_queue *vk, struct vk_queue_submit *submit)
         i++)
       r = sgxv_cmd_buffer_replay(q, container_of(submit->command_buffers[i],
                                                  struct sgxv_cmd_buffer, vk));
+   if (r == VK_SUCCESS)
+      r = sgxv_stores_flush(q);
+   /* waits no kick took (nothing to kick): on the CPU, before the signals */
+   if (r == VK_SUCCESS && sgxws_ctx_fence_wait(q->ctx))
+      r = VK_ERROR_DEVICE_LOST;
    if (r == VK_SUCCESS && async)
       followed = signal_follow(q, dev, submit);
    if (r == VK_SUCCESS && !followed && submit->signal_count)
       r = sgxws_wait_idle(q->ctx, SGXV_RENDER_WAIT_MS) ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+   /* (a replay that failed part way leaves a frame that is never kicked: the code freed after it
+    * would wait for it for good) */
+   if (r != VK_SUCCESS)
+      sgxws_drop_frame(q->ctx);
    simple_mtx_unlock(&dev->pdev->ws_lock);
    q->ft.replay_ns += now_ns() - t1;
    q->ft.submits++;
@@ -608,6 +729,8 @@ sgxv_CreateDevice(VkPhysicalDevice physicalDevice,
    dev->pdev = pdev;
    dev->vk.command_buffer_ops = &sgxv_cmd_buffer_ops;
    vk_device_set_drm_fd(&dev->vk, pdev->fd);
+   /* (submits are the caller's until there is an event: sgxv_query.c) */
+   vk_device_enable_threaded_submit(&dev->vk);
 
    /* the one queue (vk_queue_init checks its family and index) */
    for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
@@ -621,6 +744,7 @@ sgxv_CreateDevice(VkPhysicalDevice physicalDevice,
       if (r != VK_SUCCESS)
          goto fail_device;
       dev->queue.vk.driver_submit = queue_submit;
+      util_dynarray_init(&dev->queue.query.pending, NULL);
       simple_mtx_lock(&pdev->ws_lock);
       dev->queue.ctx = sgxws_ctx_create(pdev->ws, 0);
       simple_mtx_unlock(&pdev->ws_lock);
@@ -673,6 +797,48 @@ fail_device:
    return r;
 }
 
+/* SGXV_VERTEX_SPILL_SCAN (sgxv_device.vertex_spill_scan): each region of the scratch whose words are not
+ * all the guard, its written dwords and slots (S bytes each), on stderr */
+static void
+vertex_spill_scan_print(const struct sgxv_device *dev)
+{
+   const uint32_t bytes = sgxv_vertex_spill_bytes(dev) * dev->vertex_spill_scan;
+   const uint32_t s = dev->vertex_spill_s ? dev->vertex_spill_s : SGX_VERTEX_SPILL_SLOT_BYTES_MAX;
+   const uint32_t region = SGX_SPILL_LOCAL_REGION_SLOTS * s;
+   const uint32_t *w = dev->vertex_spill.map;
+
+   fprintf(stderr, "sgxv: vertex spill scan: %u bytes, S %u, %u regions of %u bytes (%u keyed)\n", bytes, s,
+           bytes / region, region, sgx_core_spill_local_regions(dev->pdev->core));
+   for (uint32_t r = 0; r < bytes / region; r++) {
+      uint32_t dwords = 0, slots = 0;
+
+      for (uint32_t k = 0; k < SGX_SPILL_LOCAL_REGION_SLOTS; k++) {
+         uint32_t n = 0;
+
+         for (uint32_t d = 0; d < s / sizeof(uint32_t); d++)
+            n += w[(r * region + k * s) / sizeof(uint32_t) + d] != SGXV_VERTEX_SPILL_GUARD;
+         dwords += n;
+         slots += n != 0;
+      }
+      if (dwords)
+         fprintf(stderr, "sgxv: vertex spill scan: region %u: %u dwords in %u slots\n", r, dwords, slots);
+   }
+   if (!getenv(SGXV_VS_SLOT_PROBE_ENV))
+      return;
+   /* the slot probe's: each slot written, its ldr value and g registers (SGX_VS_PROBE_SLOT) */
+   const uint32_t *pw = w + sgxv_vs_slot_probe_offset(dev) / sizeof(uint32_t);
+   const uint32_t dw = SGX_VS_PROBE_SLOT_BYTES / sizeof(uint32_t);
+
+   for (uint32_t r = 0; r < sgx_core_spill_local_regions(dev->pdev->core); r++)
+      for (uint32_t k = 0; k < SGX_SPILL_LOCAL_REGION_SLOTS; k++) {
+         const uint32_t *v = pw + (r * SGX_SPILL_LOCAL_REGION_SLOTS + k) * dw;
+
+         if (v[0] != SGXV_VERTEX_SPILL_GUARD || v[1] != SGXV_VERTEX_SPILL_GUARD)
+            fprintf(stderr, "sgxv: vs slot probe: region %u slot %u: ldr 0x%08x g21 0x%x g22 0x%x g24 0x%x\n",
+                    r, k, v[0], v[1], v[2], v[3]);
+      }
+}
+
 VKAPI_ATTR void VKAPI_CALL
 sgxv_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
 {
@@ -681,6 +847,9 @@ sgxv_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    if (!dev)
       return;
    sgxv_meta_finish(dev);
+   /* (its thread, if it has one, first: it takes the lock) */
+   if (dev->queue.ctx)
+      vk_queue_finish(&dev->queue.vk);
    simple_mtx_lock(&dev->pdev->ws_lock);
    if (dev->queue.ctx) {
       sgxws_wait_idle(dev->queue.ctx, SGXV_RENDER_WAIT_MS);
@@ -689,12 +858,27 @@ sgxv_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
       if (dev->queue.tmp_syncobj)
          drmSyncobjDestroy(dev->pdev->fd, dev->queue.tmp_syncobj);
       sgxws_ctx_destroy(dev->queue.ctx);
-      vk_queue_finish(&dev->queue.vk);
+      if (sgxws_bo_valid(&dev->queue.no_color))
+         sgxws_bo_free(dev->pdev->ws, &dev->queue.no_color);
+      if (sgxws_bo_valid(&dev->queue.mrt_zls))
+         sgxws_bo_free(dev->pdev->ws, &dev->queue.mrt_zls);
+      util_dynarray_fini(&dev->queue.query.pending);
    } else if (dev->code_ctx) {
       sgxws_ctx_destroy(dev->code_ctx);
    }
    /* (after the renders that read it) */
    sgxws_bo_free(dev->pdev->ws, &dev->vertex_id);
+   if (sgxws_bo_valid(&dev->scratch))
+      sgxws_bo_free(dev->pdev->ws, &dev->scratch);
+   if (sgxws_bo_valid(&dev->vertex_spill)) {
+      if (dev->vertex_spill_scan)
+         vertex_spill_scan_print(dev);
+      sgxws_bo_free(dev->pdev->ws, &dev->vertex_spill);
+   }
+   if (sgxws_bo_valid(&dev->sink))
+      sgxws_bo_free(dev->pdev->ws, &dev->sink);
+   if (sgxws_bo_valid(&dev->unwritten))
+      sgxws_bo_free(dev->pdev->ws, &dev->unwritten);
    for (unsigned s = 0; s < SGXV_BATCH_INDEX_BITS; s++)
       if (sgxws_bo_valid(&dev->vertex_id_shifted[s]))
          sgxws_bo_free(dev->pdev->ws, &dev->vertex_id_shifted[s]);
@@ -703,6 +887,7 @@ sgxv_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    vk_free(&dev->vk.alloc, dev);
 }
 
+/* (the replay's: the winsys is locked) */
 uint32_t
 sgxv_vertex_id_shifted(struct sgxv_device *dev, unsigned shift)
 {
@@ -711,7 +896,6 @@ sgxv_vertex_id_shifted(struct sgxv_device *dev, unsigned shift)
 
    if (shift >= SGXV_BATCH_INDEX_BITS)
       return 0;
-   simple_mtx_lock(&dev->pdev->ws_lock);
    if (!sgxws_bo_valid(bo) &&
        !sgxws_bo_alloc(dev->pdev->ws, bo, SGXWS_MEM_RENDER_TARGET,
                        SGXV_BATCH_INDICES * sizeof(uint32_t), SGXV_IMAGE_ALIGN_BYTES)) {
@@ -720,7 +904,6 @@ sgxv_vertex_id_shifted(struct sgxv_device *dev, unsigned shift)
    }
    if (sgxws_bo_valid(bo))
       va = bo->va;
-   simple_mtx_unlock(&dev->pdev->ws_lock);
    return va;
 }
 
@@ -983,30 +1166,12 @@ sgxv_BindBufferMemory2(VkDevice _device, uint32_t count,
       VK_FROM_HANDLE(sgxv_buffer, buf, infos[i].buffer);
       VK_FROM_HANDLE(sgxv_device_memory, mem, infos[i].memory);
 
+      const VkBindMemoryStatus *status = vk_find_struct_const(infos[i].pNext, BIND_MEMORY_STATUS);
+
       buf->mem = mem;
       buf->offset = infos[i].memoryOffset;
+      if (status)
+         *status->pResult = VK_SUCCESS;
    }
    return VK_SUCCESS;
-}
-
-/* ---- query pools ---- */
-
-/* None yet (no occlusion queries, no timestamps: docs/porting/vulkan-sgx544.md);
- * the entry points are there for the common WSI, which destroys a null pool */
-VKAPI_ATTR VkResult VKAPI_CALL
-sgxv_CreateQueryPool(VkDevice _device, const VkQueryPoolCreateInfo *pCreateInfo,
-                     const VkAllocationCallbacks *pAllocator, VkQueryPool *pQueryPool)
-{
-   VK_FROM_HANDLE(sgxv_device, dev, _device);
-
-   return vk_errorf(dev, VK_ERROR_FEATURE_NOT_PRESENT,
-                    "sgxv: no query pools yet (query type %d)",
-                    pCreateInfo->queryType);
-}
-
-VKAPI_ATTR void VKAPI_CALL
-sgxv_DestroyQueryPool(VkDevice _device, VkQueryPool queryPool,
-                      const VkAllocationCallbacks *pAllocator)
-{
-   /* (only a null pool: none is ever made) */
 }

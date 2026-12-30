@@ -17,6 +17,7 @@
 
 #include "util/macros.h"
 #include "util/u_math.h"
+#include "util/u_debug.h"
 
 #include "vk_format.h"
 
@@ -99,12 +100,10 @@ static const char *
 usse2_unsupported(const struct sgx_shader *out, bool vertex)
 {
    if (out->n_consts || (out->sa_slots && !out->spill_sa) || out->mem_dwords ||
-       out->n_dep_states || out->uses_front_face)
+       out->n_dep_states)
       return "it reads constants through SA or memory (uniforms are immediates)";
-   if (out->code1 || out->n_code1 || out->discards)
-      return "it runs in two phases (discard)";
-   if (out->spill_dwords)
-      return "it spills";
+   if (out->code1 || out->n_code1)
+      return "it runs in two phases";
    if (vertex) {
       if (out->n_clip)
          return "it writes clip distances";
@@ -117,8 +116,8 @@ usse2_unsupported(const struct sgx_shader *out, bool vertex)
             return "it writes a one-component set";
       return NULL;
    }
-   if (out->writes_depth)
-      return "it writes depth";
+   if (out->discards && !out->phase1)
+      return "it discards without the two-phase kill";
    if (out->n_iters &&
        (out->iters[0].sample || out->iters[out->n_iters - 1].sample))
       return usse2_samples_unsupported(out);
@@ -147,7 +146,7 @@ usse2_dep_reads(const struct sgx_shader *out, struct sgxws_prog *prog)
    prog->pa544 = out->n_pa;
    prog->n_sa544 = MIN2(out->n_dep_sa, SGXWS_544_SA_MAX);
    prog->sa544_base = out->dep_sa_base;
-   memcpy(prog->sa544, out->dep_sa, sizeof(prog->sa544));
+   memcpy(prog->sa544, out->dep_sa, MIN2(sizeof(prog->sa544), sizeof(out->dep_sa)));
    memcpy(prog->sa544_unit, out->dep_read_unit, sizeof(prog->sa544_unit));
 }
 
@@ -156,6 +155,9 @@ usse2_finish(struct sgxv_device *dev, const struct sgx_shader *out, bool vertex,
              const uint32_t *values, unsigned n_values, struct sgxws_prog *prog,
              const char **why)
 {
+   /* (the compiler's two-phase program: the kill at the first's end) */
+   const bool kills = !vertex && out->discards;
+
    *why = usse2_unsupported(out, vertex);
    if (*why)
       return false;
@@ -163,7 +165,7 @@ usse2_finish(struct sgxv_device *dev, const struct sgx_shader *out, bool vertex,
    simple_mtx_lock(&dev->pdev->ws_lock);
    prog->code =
       sgxws_upload_usse2(dev->code_ctx, vertex, out->code, out->n_code,
-                         out->n_out_regs, 0, &prog->code_fprint);
+                         out->n_out_regs, kills ? out->phase1 : 0, &prog->code_fprint);
    simple_mtx_unlock(&dev->pdev->ws_lock);
    if (!prog->code) {
       *why = "its code doesn't fit the code heap";
@@ -216,6 +218,31 @@ usse2_finish(struct sgxv_device *dev, const struct sgx_shader *out, bool vertex,
             (struct sgxws_iter544){out->iters[k].set, out->iters[k].comps};
    }
    usse2_dep_reads(out, prog);
+   prog->kill544 = kills;
+   prog->kill_sa544 = kills ? out->kill_sa : 0;
+   /* FragDepth: depthf in the kill's place, the draw in the depth feedback pass type */
+   prog->depth544 = !vertex && out->writes_depth;
+   /* a spilling program's scratch base and size, for the draw's secondary; its slot key's base is a
+    * pa register past the rest, which the window covers */
+   if (vertex) {
+      /* a spilling vertex program's scratch is the device's, its address in the words
+       * (sgx_compile_options.vertex_spill_base) */
+      if (out->spill_dwords &&
+          (uint64_t)out->spill_slot_bytes * sgx_core_spill_local_slots(dev->pdev->core) >
+             sgxv_vertex_spill_bytes(dev)) {
+         *why = "its spill slots are past the vertex scratch";
+         return false;
+      }
+   } else {
+      prog->spill_sa544 = out->spill_sa;
+      prog->spill_dwords544 = out->spill_dwords;
+      prog->spill_slot_bytes544 = out->spill_slot_bytes;
+   }
+   if (!vertex && out->spill_slot_bytes) {
+      /* the scratch's slots (sgx_core_spill_local_slots(), as the gallium driver's) */
+      prog->spill_keys544 = sgx_core_spill_local_slots(dev->pdev->core);
+      prog->pa544 = MAX2(prog->pa544, out->n_pa);
+   }
    /* the program's own sa values (its literals), for the draw's secondary, and
     * its hoisted uniform expressions evaluated with the values it was made for */
    prog->n_xsa544 = MIN2(out->n_sec_sa, SGXWS_544_SA_MAX);
@@ -238,11 +265,39 @@ usse2_finish(struct sgxv_device *dev, const struct sgx_shader *out, bool vertex,
    return true;
 }
 
+/* a spilling vertex program's scratch: every slot of the largest size */
+uint32_t
+sgxv_vertex_spill_bytes(const struct sgxv_device *dev)
+{
+   return sgx_core_spill_local_slots(dev->pdev->core) * SGX_VERTEX_SPILL_SLOT_BYTES_MAX;
+}
+
+/*
+ * Whether a vertex program past its window spills (sgx_compile_options.vertex_spill_base): only with
+ * SGXV_VERTEX_SPILL=1, and then on a part of one core (also on MP parts with SGXV_VERTEX_SPILL_MP=1).
+ * On the Fire's single-core SGX544 the pcoffset and constant-offset clamp_to_border vertex cases drew
+ * right spilled, but a spilled vertex_input program (out_of_order binding_one_to_many uvec3.mat3.mat4)
+ * hung the TA there and the microkernel did not restart; on the A31 (MP2) and the S4 (MP3) the
+ * pcoffset programs drew wrong (vk9g README). Those were TA hangs too, which the kernel reset there
+ * ("TA finish timed out on every core", the frame lost), also with g21 (the task's slot) in the
+ * region key; every region and 32 slots in each were written (vk10g README). Off, such a program is
+ * refused at compile time. A
+ * kernel that reports no core count is taken as the winsys does (sgx544_dev_cores: two)
+ */
+bool
+sgxv_vertex_spills(const struct sgxv_device *dev)
+{
+   const uint32_t cores = dev->pdev->info.num_cores;
+
+   if (!dev->pdev->sgx_path->usse2 || !debug_get_bool_option("SGXV_VERTEX_SPILL", false))
+      return false;
+   return cores == SGXV_VERTEX_SPILL_CORES_MAX || debug_get_bool_option("SGXV_VERTEX_SPILL_MP", false);
+}
+
 /* the gallium driver's defaults for a USSE2 core (sgx_program.c): uniforms as
  * immediates, a constant color packed by the compiler, the PDS sample merged
- * into the last iteration, and the pixel program's literals and uniform
- * expressions in the secondary's sa. Not its spilling, whose scratch base this
- * driver doesn't load yet (sgx2-spilling.md) */
+ * into the last iteration, the pixel program's literals and uniform
+ * expressions in the secondary's sa, and its spilling (sgx2-spilling.md) */
 static void
 usse2_compile_options(struct sgx_compile_options *o, bool vertex)
 {
@@ -250,6 +305,10 @@ usse2_compile_options(struct sgx_compile_options *o, bool vertex)
    o->cheap_color = true;
    o->pds_sample_merge = !vertex;
    o->sec_sa = o->hoist_uniforms = !vertex;
+   /* (a buffer's address too, so a draw with another buffer bound draws with the same program:
+    * sgxv_pipeline.c learn_hoisted) */
+   o->hoist_int_uniforms = !vertex;
+   o->spill = !vertex;
 }
 
 /* a render's background load of its own target (sgx_tex544.c, the gallium
@@ -269,6 +328,7 @@ static const struct sgxv_path path_usse2 = {
    .compile_options = usse2_compile_options,
    .finish_shader = usse2_finish,
    .target_load_words = usse2_target_load_words,
+   .render_targets = 1u + SGXWS_TARGETS_ALSO_MAX,
 };
 
 /* ---- the hooks for the others ---- */

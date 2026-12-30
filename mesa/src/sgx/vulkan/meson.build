@@ -22,15 +22,23 @@ sgxv_entrypoints = custom_target(
 
 libsgxv_files = files(
   'sgxv_cmd.c',
+  'sgxv_compute.c',
   'sgxv_descriptor.c',
   'sgxv_device.c',
+  'sgxv_draw.c',
+  'sgxv_flow.c',
   'sgxv_formats.c',
   'sgxv_image.c',
   'sgxv_meta.c',
+  'sgxv_narrow.c',
+  'sgxv_nir.c',
   'sgxv_path.c',
   'sgxv_pipeline.c',
   'sgxv_private.h',
   'sgxv_props.c',
+  'sgxv_query.c',
+  'sgxv_tex.c',
+  'sgxv_transfer.c',
   'sgxv_wsi.c',
   # the SGX544's texture words (a render's background load), the gallium driver's
   '../../gallium/drivers/sgx/sgx_tex544.c',

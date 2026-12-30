@@ -25,9 +25,6 @@
 
 #include "sgxv_private.h"
 
-/* the DMAs an attribute takes at most: one, and the defaults' for fewer than
- * four components */
-#define SGXV_ATTR_DMAS_MAX 2u
 /* two queue priorities, low and high (Vulkan's floor) */
 #define SGXV_QUEUE_PRIORITIES 2u
 /* the floors the driver reports where nothing is measured (Vulkan's minimums) */
@@ -48,12 +45,44 @@
 /* the attribute offset and binding stride the vertex DMA multiplies by: 16 bits
  */
 #define SGXV_VERTEX_STRIDE_MAX 0xffffu
-/* a draw's vertices and indices: the VDM's 16-bit index (sgxws.h) */
-#define SGXV_DRAW_INDEX_MAX  SGXWS_MAX_INDICES
+/* an index of a draw (Vulkan's floor): past the VDM's 16 bits the CPU gathers the vertices
+ * (sgxv_draw.c) */
+#define SGXV_DRAW_INDEX_MAX  ((1u << 24) - 1u)
+/* texel buffers and storage buffers are loads from memory at any index; texel offsets are added to the
+ * coordinate in floats: Vulkan's floors */
+#define SGXV_TEXEL_BUFFER_MAX       65536u
+#define SGXV_STORAGE_BUFFER_MAX     (1u << 27)
+#define SGXV_TEXEL_OFFSET_MIN       (-8)
+#define SGXV_TEXEL_OFFSET_MAX       7u
+/* a gather's offsets: its four reads are the program's (sgxv_tex.c), any offset works; the
+ * widest that the CTS's implementation-offset cases ask for */
+#define SGXV_GATHER_OFFSET_MIN      (-32)
+#define SGXV_GATHER_OFFSET_MAX      31u
+#define SGXV_LOD_BIAS_MAX           2.0f
+#define SGXV_STAGE_INPUTS           4u
+#define SGXV_STAGE_RESOURCES        128u
+/* what a set may hold: any number (sgxv_pipeline.c numbers those a pipeline reads); Vulkan's floors */
+#define SGXV_SET_SAMPLERS           96u
+#define SGXV_SET_UNIFORM_BUFFERS    72u
+#define SGXV_SET_STORAGE_BUFFERS    24u
+#define SGXV_SET_STORAGE_DYNAMIC    4u
+#define SGXV_SET_STORAGE_IMAGES     24u
+/* a compute program's workgroups, run by pixels (sgxv_compute.c): Vulkan's floors */
+#define SGXV_SHARED_BYTES           16384u
+#define SGXV_GROUPS_MAX             65535u
+#define SGXV_GROUP_INVOCATIONS      128u
+#define SGXV_GROUP_SIZE_Z           64u
 #define SGXV_VEC4_COMPONENTS 4u
 /* the viewport bounds: twice the largest target either side, the guard band
  * the hardware clips to (Vulkan's floor) */
 #define SGXV_VIEWPORT_BOUNDS_SCALE 2u
+/* maxPerSetDescriptors and maxMemoryAllocationSize: Vulkan 1.1's floors */
+#define SGXV_SET_DESCRIPTORS_MAX 1024u
+#define SGXV_MEMORY_ALLOCATION_MAX (1ull << 30)
+/* maxCombinedImageSamplerDescriptorCount: a combined image sampler's descriptors (one: no multi-planar formats) */
+#define SGXV_COMBINED_SAMPLER_DESCRIPTORS 1u
+/* maxMultiviewInstanceIndex: Vulkan's floor */
+#define SGXV_MULTIVIEW_INSTANCE_INDEX_MAX ((1u << 27) - 1u)
 /* the device's UUIDs: the driver's build and the core */
 #define SGXV_UUID_DRIVER_TAG "sgxv"
 
@@ -71,13 +100,14 @@ sgxv_props_fill(const struct sgx_core *core,
                             ? MIN2(info->rt_max_height, core->rt_max_height)
                             : core->rt_max_height;
    const uint32_t rt_max = MAX2(rt_w, rt_h);
-   /* the vertex attributes a pipeline may fetch: each takes one DMA, or two
-    * when it has fewer than four components (the defaults' DMA) */
-   const unsigned attrs = MIN2(
-      core->vs_inputs, path ? path->vertex_fetches / SGXV_ATTR_DMAS_MAX : 0);
+   /* the vertex attributes a pipeline may have (more than the vertex DMAs are gathered into one:
+    * sgxv_draw.c) */
+   const unsigned attrs = path && path->vertex_fetches ? SGXV_VERTEX_ATTRS_MAX : 0;
 
    memset(p, 0, sizeof(*p));
-   p->apiVersion = VK_MAKE_API_VERSION(0, 1, 0, VK_HEADER_VERSION);
+   p->apiVersion = SGXV_API_VERSION;
+   /* (VK_KHR_maintenance2: a point is clipped by its position, as any primitive's vertex) */
+   p->pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES;
    p->driverVersion = vk_get_driver_version();
    p->vendorID = info && info->pci_vendor ? info->pci_vendor : SGXV_VENDOR_ID;
    p->deviceID = info && info->pci_device ? info->pci_device : core->id;
@@ -89,29 +119,36 @@ sgxv_props_fill(const struct sgx_core *core,
     * texture size */
    p->maxImageDimension1D = MIN2(core->max_texture_size, rt_max);
    p->maxImageDimension2D = MIN2(core->max_texture_size, rt_max);
-   p->maxImageDimension3D = 0;   /* no 3D images yet */
-   p->maxImageDimensionCube = 0; /* no cube images yet */
-   p->maxImageArrayLayers = 1;
-   p->maxTexelBufferElements = 0;
-   /* descriptors: uniform buffers, combined image samplers and push constants
-    * (sgxv_descriptor.c), no storage buffers or images yet */
+   /* (3D: slices in a 2D image, short of Vulkan's floor of 256: sgxv_private.h) */
+   p->maxImageDimension3D = SGXV_IMAGE_3D_MAX;
+   p->maxImageDimensionCube = MIN2(core->max_texture_size, MIN2(rt_w, rt_h));
+   p->maxImageArrayLayers = SGXV_IMAGE_LAYERS_MAX;
+   p->maxTexelBufferElements = SGXV_TEXEL_BUFFER_MAX;
    p->maxUniformBufferRange = SGXV_UBO_RANGE_MAX;
-   p->maxStorageBufferRange = 0;
+   p->maxStorageBufferRange = SGXV_STORAGE_BUFFER_MAX;
    p->maxPushConstantsSize = SGXV_PUSH_BYTES_MAX;
    p->maxMemoryAllocationCount = SGXV_MEMORY_ALLOCATIONS_MAX;
    p->maxSamplerAllocationCount = SGXV_SAMPLER_ALLOCATIONS_MAX;
    p->bufferImageGranularity = SGXV_BUFFER_GRANULARITY_BYTES;
    p->sparseAddressSpaceSize = 0;
    p->maxBoundDescriptorSets = SGXV_SETS_MAX;
-   /* a pipeline's, both stages together (the programs number them all) */
+   p->maxPushDescriptors = SGXV_PUSH_DESCRIPTORS_MAX;
+   /* (those a pipeline reads are numbered over both stages together) */
    p->maxPerStageDescriptorSamplers = SGXV_TEX_UNITS_MAX;
-   p->maxPerStageDescriptorUniformBuffers = SGXV_UBOS_MAX;
+   p->maxPerStageDescriptorUniformBuffers = SGXV_STAGE_UBOS;
+   p->maxPerStageDescriptorStorageBuffers = SGXV_STAGE_SSBOS;
    p->maxPerStageDescriptorSampledImages = SGXV_TEX_UNITS_MAX;
-   p->maxPerStageResources = SGXV_UBOS_MAX + SGXV_TEX_UNITS_MAX + 1;
-   p->maxDescriptorSetSamplers = SGXV_TEX_UNITS_MAX;
-   p->maxDescriptorSetUniformBuffers = SGXV_UBOS_MAX;
-   p->maxDescriptorSetUniformBuffersDynamic = SGXV_DYNAMIC_BUFFERS_MAX;
-   p->maxDescriptorSetSampledImages = SGXV_TEX_UNITS_MAX;
+   p->maxPerStageDescriptorStorageImages = SGXV_IMAGES_MAX;
+   p->maxPerStageDescriptorInputAttachments = SGXV_STAGE_INPUTS;
+   p->maxPerStageResources = SGXV_STAGE_RESOURCES;
+   p->maxDescriptorSetSamplers = SGXV_SET_SAMPLERS;
+   p->maxDescriptorSetUniformBuffers = SGXV_SET_UNIFORM_BUFFERS;
+   p->maxDescriptorSetUniformBuffersDynamic = SGXV_DYNAMIC_BUFFERS_MAX - SGXV_SET_STORAGE_DYNAMIC;
+   p->maxDescriptorSetStorageBuffers = SGXV_SET_STORAGE_BUFFERS;
+   p->maxDescriptorSetStorageBuffersDynamic = SGXV_SET_STORAGE_DYNAMIC;
+   p->maxDescriptorSetSampledImages = SGXV_SET_SAMPLERS;
+   p->maxDescriptorSetStorageImages = SGXV_SET_STORAGE_IMAGES;
+   p->maxDescriptorSetInputAttachments = SGXV_STAGE_INPUTS;
 
    p->maxVertexInputAttributes = attrs;
    p->maxVertexInputBindings = attrs;
@@ -120,18 +157,25 @@ sgxv_props_fill(const struct sgx_core *core,
    /* the coordinate sets a pixel task iterates, four components each */
    p->maxVertexOutputComponents = core->fs_inputs * SGXV_VEC4_COMPONENTS;
    p->maxFragmentInputComponents = core->fs_inputs * SGXV_VEC4_COMPONENTS;
-   /* one 32-bit output per pixel (docs/VULKAN.md, blocker 3) */
-   p->maxFragmentOutputAttachments = 1;
-   p->maxFragmentDualSrcAttachments = 0;
-   p->maxFragmentCombinedOutputResources = 1;
-   /* no compute unit (blocker 1), no geometry or tessellation (blocker 2) */
+   /* one 32-bit output per pixel: a render for each color attachment (SGXV_COLOR_ATTACHMENTS_MAX) */
+   p->maxFragmentOutputAttachments = SGXV_COLOR_ATTACHMENTS_MAX;
+   /* (the second color is blended by the program: sgxv_lower_color) */
+   p->maxFragmentDualSrcAttachments = SGXV_DUAL_SRC_ATTACHMENTS_MAX;
+   p->maxFragmentCombinedOutputResources = SGXV_COLOR_ATTACHMENTS_MAX;
+   /* no geometry or tessellation (blocker 2) */
+   p->maxComputeSharedMemorySize = SGXV_SHARED_BYTES;
+   for (unsigned k = 0; k < 3; k++)
+      p->maxComputeWorkGroupCount[k] = SGXV_GROUPS_MAX;
+   p->maxComputeWorkGroupInvocations = SGXV_GROUP_INVOCATIONS;
+   p->maxComputeWorkGroupSize[0] = p->maxComputeWorkGroupSize[1] = SGXV_GROUP_INVOCATIONS;
+   p->maxComputeWorkGroupSize[2] = SGXV_GROUP_SIZE_Z;
 
    p->subPixelPrecisionBits = SGXV_SUBPIXEL_BITS;
    p->subTexelPrecisionBits = SGXV_SUBTEXEL_BITS;
    p->mipmapPrecisionBits = SGXV_MIPMAP_BITS;
    p->maxDrawIndexedIndexValue = SGXV_DRAW_INDEX_MAX;
-   p->maxDrawIndirectCount = 0;
-   p->maxSamplerLodBias = 0.0f;
+   p->maxDrawIndirectCount = UINT32_MAX;
+   p->maxSamplerLodBias = SGXV_LOD_BIAS_MAX;
    p->maxSamplerAnisotropy = 1.0f;
    p->maxViewports = 1;
    p->maxViewportDimensions[0] = rt_w;
@@ -144,17 +188,26 @@ sgxv_props_fill(const struct sgx_core *core,
    p->minUniformBufferOffsetAlignment = SGXV_UBO_OFFSET_ALIGN;
    p->minStorageBufferOffsetAlignment = SGXV_SSBO_OFFSET_ALIGN;
 
+   p->minTexelOffset = SGXV_TEXEL_OFFSET_MIN;
+   p->maxTexelOffset = SGXV_TEXEL_OFFSET_MAX;
+   p->minTexelGatherOffset = SGXV_GATHER_OFFSET_MIN;
+   p->maxTexelGatherOffset = SGXV_GATHER_OFFSET_MAX;
+
    p->maxFramebufferWidth = rt_w;
    p->maxFramebufferHeight = rt_h;
-   p->maxFramebufferLayers = 1;
-   p->framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-   p->framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-   p->framebufferStencilSampleCounts = 0;
-   p->framebufferNoAttachmentsSampleCounts = 0;
-   p->maxColorAttachments = 1;
-   p->sampledImageColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-   p->sampledImageIntegerSampleCounts = 0;
-   p->sampledImageDepthSampleCounts = 0;
+   p->maxFramebufferLayers = SGXV_IMAGE_LAYERS_MAX;
+   /* (of every color format, sgxv_image_samples: a word format's 4x render is drawn one sample a pixel) */
+   const VkSampleCountFlags samples =
+      VK_SAMPLE_COUNT_1_BIT | (info->rt_max_samples >= SGXV_SAMPLES ? VK_SAMPLE_COUNT_4_BIT : 0);
+
+   p->framebufferColorSampleCounts = samples;
+   p->framebufferDepthSampleCounts = samples;
+   p->framebufferStencilSampleCounts = samples;
+   p->framebufferNoAttachmentsSampleCounts = samples;
+   p->maxColorAttachments = SGXV_COLOR_ATTACHMENTS_MAX;
+   p->sampledImageColorSampleCounts = samples;
+   p->sampledImageIntegerSampleCounts = samples;
+   p->sampledImageDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
    p->sampledImageStencilSampleCounts = 0;
    p->storageImageSampleCounts = 0;
    p->maxSampleMaskWords = 1;
@@ -179,6 +232,46 @@ sgxv_props_fill(const struct sgx_core *core,
    /* sparse: none (docs/VULKAN.md) */
    p->sparseResidencyStandard2DBlockShape = false;
 
+   /* views: a replay of the render each (sgxv_cmd.c "Views"); an instance's index is the draw's own count
+    * (Vulkan's floor of 2^27 - 1) */
+   p->maxMultiviewViewCount = SGXV_VIEWS_MAX;
+   p->maxMultiviewInstanceIndex = SGXV_MULTIVIEW_INSTANCE_INDEX_MAX;
+
+   /* subgroups (Vulkan 1.1's floor): of one invocation, the basic operations, in compute programs
+    * (sgxv_pipeline.c lower_subgroup) */
+   p->subgroupSize = SGXV_SUBGROUP_SIZE;
+   p->subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
+   p->subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
+   p->subgroupQuadOperationsInAllStages = false;
+
+   /* VK_KHR_maintenance3: a set's descriptors are host memory (sgxv_descriptor.c), and an allocation
+    * is pages in the GPU's general heap (about 2.8 GiB of addresses), so Vulkan's floors; a larger one
+    * may still fail for want of memory */
+   p->maxPerSetDescriptors = SGXV_SET_DESCRIPTORS_MAX;
+   p->maxMemoryAllocationSize = SGXV_MEMORY_ALLOCATION_MAX;
+   p->protectedNoFault = false;
+   /* VK_KHR_depth_stencil_resolve: the CPU's, any mode of each aspect, either aspect alone */
+   p->supportedDepthResolveModes = SGXV_DEPTH_RESOLVE_MODES;
+   p->supportedStencilResolveModes = SGXV_STENCIL_RESOLVE_MODES;
+   p->independentResolveNone = true;
+   p->independentResolve = true;
+
+   /* VK_KHR_maintenance5: lines of any width are the ISP's x- or y-major parallelograms (sgx544-a31.md
+    * "Wide lines"); a point's size is its program's; the early tests' sample counting not claimed either
+    * way, nor a depth view's swizzle to one */
+   p->earlyFragmentMultisampleCoverageAfterSampleCounting = false;
+   p->earlyFragmentSampleMaskTestBeforeSampleCounting = false;
+   p->depthStencilSwizzleOneSupport = false;
+   p->polygonModePointSize = true;
+   p->nonStrictSinglePixelWideLinesUseParallelogram = true;
+   p->nonStrictWideLinesUseParallelogram = true;
+
+   /* VK_KHR_maintenance6: no block-compressed views of several layers, a combined image sampler is one
+    * descriptor (no multi-planar sampling), no fragment shading rate */
+   p->blockTexelViewCompatibleMultipleLayers = false;
+   p->maxCombinedImageSamplerDescriptorCount = SGXV_COMBINED_SAMPLER_DESCRIPTORS;
+   p->fragmentShadingRateClampCombinerInputs = false;
+
    /* the UUIDs: this build of the driver, and this core */
    static_assert(VK_UUID_SIZE >= sizeof(SGXV_UUID_DRIVER_TAG), "uuid");
    memcpy(p->driverUUID, SGXV_UUID_DRIVER_TAG, sizeof(SGXV_UUID_DRIVER_TAG));
@@ -193,12 +286,63 @@ sgxv_props_fill(const struct sgx_core *core,
 void
 sgxv_features_fill(const struct sgx_core *core, struct vk_features *f)
 {
-   /* Everything Vulkan 1.0 leaves optional is off, and so is the one feature it
-    * requires: robustBufferAccess, since the MMU faults where the spec wants a
-    * discarded access (docs/VULKAN.md, blocker 7). The driver is not
+   /* Most of what Vulkan 1.0 leaves optional is off. The driver is not
     * conformant. */
-   (void)core;
    memset(f, 0, sizeof(*f));
-   /* VK_EXT_swapchain_maintenance1: the common WSI's */
+   /* a line's width in whole pixels, 1 to the core's line_width_max (the SGX544's ISP A b28-31: the
+    * winsys's s544_prim_isp), as lineWidthRange says */
+   f->wideLines = core->line_width_max > 1;
+   /* (the MMU faults past a buffer: the programs keep inside a range, sgxv_pipeline.c lower_buffer, and the
+    * replay a draw's vertices, sgxv_draw.c steps_in_buffers) */
+   f->robustBufferAccess = true;
+   f->hostQueryReset = true;
+   /* the options that are the driver's own code */
+   f->imageCubeArray = true;
+   /* (a gather is the program's own four reads, sgxv_tex.c: any offset, four of them too) */
+   f->shaderImageGatherExtended = true;
+   /* each color attachment's render has its own epilogue (sgxv_cmd.c "Several color attachments") */
+   f->independentBlend = true;
+   /* dual-source blends and logic ops: the program's, after its color (sgxv_lower_color), or the
+    * epilogue's for a logic op on four unorm bytes */
+   f->dualSrcBlend = true;
+   f->logicOp = true;
+   f->multiDrawIndirect = true;
+   f->drawIndirectFirstInstance = true;
+   f->shaderUniformBufferArrayDynamicIndexing = true;
+   f->shaderSampledImageArrayDynamicIndexing = true;
+   f->shaderStorageBufferArrayDynamicIndexing = true;
+   f->shaderStorageImageArrayDynamicIndexing = true;
+   /* a storage image's format is its view's, known when its program is made (sgxv_compute.c) */
+   f->shaderStorageImageExtendedFormats = true;
+   f->shaderStorageImageReadWithoutFormat = true;
+   f->shaderStorageImageWriteWithoutFormat = true;
+   /* narrow values in buffers and push constants on 32 bits, stored by the byte and halfword st
+    * (sgxv_narrow.c) */
+   f->storageBuffer8BitAccess = true;
+   f->uniformAndStorageBuffer8BitAccess = true;
+   f->storagePushConstant8 = true;
+   f->storageBuffer16BitAccess = true;
+   f->uniformAndStorageBuffer16BitAccess = true;
+   f->storagePushConstant16 = true;
+   /* (16-bit inputs and outputs are 32-bit ones: sgxv_narrow.c sgxv_widen_io) */
+   f->storageInputOutput16 = true;
+   f->shaderTerminateInvocation = true;
+   f->uniformBufferStandardLayout = true;
+   f->scalarBlockLayout = true;
+   /* stores and atomics from the fragment program: its draw and the render's later ones translucent, so
+    * no later triangle hides its pixels (sgxv_cmd.c render_stores), and an atomic under the GPU's lock, the pixels of a 2 x 2 in turn
+    * (sgxv_locked_atomic). (Not the vertex program's: which of its task's four instances a vertex is has
+    * no input to take turns by) */
+   f->fragmentStoresAndAtomics = true;
+   /* a sample's MinLod: its level of detail worked out in the program (sgxv_tex.c) */
+   f->shaderResourceMinLod = true;
+   f->extendedDynamicState = true;
+   /* a render of views replayed once a view (sgxv_cmd.c "Views"); no geometry or tessellation programs */
+   f->multiview = true;
+   f->maintenance5 = true;
+   f->maintenance6 = true;
+   f->maintenance8 = true;
+   f->dynamicRendering = true;
+      /* VK_EXT_swapchain_maintenance1: the common WSI's */
    f->swapchainMaintenance1 = true;
 }
