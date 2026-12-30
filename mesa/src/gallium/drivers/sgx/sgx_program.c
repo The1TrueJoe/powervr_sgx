@@ -2787,6 +2787,9 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          slot = SGX_HT_SLOT_BUILTIN | legacy_slots[b];
       } else if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
          why = "a built-in varying";
+         if (sgx_drv_debug & SGX_DEBUG_NIR)
+            fprintf(stderr, "sgx: host-tiled program: varying %s%s not run\n", v->name,
+                    v->split ? " (split)" : "");
          break;
       }
       for (unsigned r = 0; r < v->rows && v->set + r < SGX_MAX_SETS; r++)
