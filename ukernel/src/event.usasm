@@ -124,7 +124,9 @@ worker:
             dispatch 0x2000, ta_finished         ; a TA finished
         .endif
         dispatch 0x40000, pixel_done             ; pixel back-end: rendezvous half 1 (3D writeout)
-        dispatch 0x800000, pixel_done            ; ISP end of tile (same handler)
+        .if ISP_END_COMPLETES
+            dispatch 0x800000, pixel_done        ; ISP end of tile (same handler)
+        .endif
         .if !HOST_EVENTS
             dispatch 0x1, free_done              ; DPM 3D memory free: rendezvous half 2
         .endif
@@ -193,6 +195,7 @@ not_timer_evt:
 tmr_tick_check:
         ; (Escape (b), the OOM terminate watchdog, was dropped: not DDK behavior. The next-OOM grant
         ; is the real scene-finish mechanism, and the teardown + 0x658 fixes removed the hang it guarded.)
+        kccb_dc_inval
         ld.a.d r5, r17, #SA_KCCBCTL [moe]
         wdf
         ld.a.d r6, r5, #0 [moe]                  ; kernel CCB write offset

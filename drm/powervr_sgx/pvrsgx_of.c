@@ -27,6 +27,7 @@
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
@@ -67,6 +68,8 @@ static void probe_heaps(struct pvrsgx_device *sdev)
 
 struct pvrsgx_of_soc {
 	unsigned int core;
+	/* The core's single-core variant, where it also comes as an MP part. */
+	bool single;
 	int (*probe)(struct platform_device *pdev, const struct pvrsgx_of_soc *soc);
 };
 
@@ -112,7 +115,7 @@ int pvrsgx_of_power_on(struct pvrsgx_device *sdev)
 	struct pvrsgx_soc_power *p = &sdev->soc;
 	int err;
 
-	if (!p->rst || p->on)
+	if (!p->num_clks || p->on)
 		return 0;
 	fsleep(p->settle_us);
 	err = reset_control_deassert(p->rst);
@@ -419,13 +422,40 @@ out_power:
 	return err ?: -ENODEV;
 }
 
+/* The interrupt, the DMA limits and the device, for a probe to map registers into. */
+static struct pvrsgx_device *pvrsgx_of_alloc(struct platform_device *pdev,
+					     const struct pvrsgx_of_soc *soc)
+{
+	struct device *dev = &pdev->dev;
+	struct pvrsgx_device *sdev;
+	int err, irq;
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return ERR_PTR(irq);
+	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (err)
+		return ERR_PTR(err);
+	dma_set_max_seg_size(dev, UINT_MAX);
+
+	sdev = soc->single && sgx544_bringup != SGX544_BRINGUP_FULL ? pvrsgx_alloc_hw_only(dev) :
+								      pvrsgx_alloc(dev);
+	if (IS_ERR(sdev))
+		return sdev;
+	sdev->family = soc->single ? pvrsgx_core_family_get_single(soc->core) :
+				     pvrsgx_core_family_get(soc->core);
+	sdev->irq = irq;
+	platform_set_drvdata(pdev, sdev);
+	return sdev;
+}
+
 static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 			      const struct pvrsgx_of_soc *soc)
 {
 	struct device *dev = &pdev->dev;
 	struct pvrsgx_device *sdev;
 	struct resource *res, win;
-	int err, irq;
+	int err;
 
 	/* Clocks and resets on the GPU node itself (non-TI parts) aren't handled yet. */
 	if (of_property_present(dev->of_node, "clocks") ||
@@ -439,28 +469,17 @@ static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 	}
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (!res || resource_size(res) < PVRSGX_REGS_MIN)
+	if (!res || resource_size(res) < (soc->single ? SGX544MP_WINDOW_SIZE : PVRSGX_REGS_MIN))
 		return -ENODEV;
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
-
-	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
-	if (err)
-		return err;
-	dma_set_max_seg_size(dev, UINT_MAX);
-
-	sdev = pvrsgx_alloc(dev);
+	sdev = pvrsgx_of_alloc(pdev, soc);
 	if (IS_ERR(sdev))
 		return PTR_ERR(sdev);
-	sdev->family = pvrsgx_core_family_get(soc->core);
 	if (sdev->family)
 		probe_heaps(sdev);
-	sdev->irq = irq;
-	platform_set_drvdata(pdev, sdev);
 
 	/* Map only the registers: nothing past them is named (OMAP3 maps 32 MiB). */
-	win = DEFINE_RES_MEM_NAMED(res->start, PVRSGX_REGS_MIN,
+	win = DEFINE_RES_MEM_NAMED(res->start,
+				   soc->single ? SGX544MP_WINDOW_SIZE : PVRSGX_REGS_MIN,
 				   PVRSGX_DRIVER_NAME);
 	sdev->regs = devm_ioremap_resource(dev, &win);
 	if (IS_ERR(sdev->regs))
@@ -472,6 +491,66 @@ static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 		return err;
 	err = pvrsgx_probe_common(sdev);
 	pm_runtime_put(dev->parent);
+	return err;
+}
+
+/*
+ * MediaTek MT8377: the GPU node has its own clocks and power domain, and its
+ * fetches cross a local arbiter (mediatek,larb) that has to be up with it. The
+ * node's reset is the whole MFG block's: left alone, as nothing here needs it.
+ */
+static int pvrsgx_of_probe_mt8377(struct platform_device *pdev,
+				  const struct pvrsgx_of_soc *soc)
+{
+	struct device *dev = &pdev->dev;
+	struct platform_device *larb;
+	struct pvrsgx_device *sdev;
+	struct device_node *np;
+	struct resource *res;
+	int err;
+
+	if (!dev->pm_domain)
+		return dev_err_probe(dev, -ENODEV, "no power domain; not touching the GPU\n");
+	np = of_parse_phandle(dev->of_node, "mediatek,larb", 0);
+	if (!np)
+		return dev_err_probe(dev, -EINVAL, "no local arbiter\n");
+	larb = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!larb)
+		return -EPROBE_DEFER;
+	err = 0;
+	if (!device_is_bound(&larb->dev))
+		err = -EPROBE_DEFER;
+	else if (!device_link_add(dev, &larb->dev, DL_FLAG_AUTOREMOVE_CONSUMER |
+				  DL_FLAG_PM_RUNTIME | DL_FLAG_RPM_ACTIVE))
+		err = -EINVAL;
+	put_device(&larb->dev);
+	if (err)
+		return dev_err_probe(dev, err, "linking the local arbiter\n");
+
+	sdev = pvrsgx_of_alloc(pdev, soc);
+	if (IS_ERR(sdev))
+		return PTR_ERR(sdev);
+	sdev->regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+	if (IS_ERR(sdev->regs))
+		return PTR_ERR(sdev->regs);
+	if (resource_size(res) < PVRSGX_REGS_MIN)
+		return -ENODEV;
+
+	err = devm_clk_bulk_get_all(dev, &sdev->soc.clks);
+	if (err <= 0)
+		return dev_err_probe(dev, err ?: -ENODEV, "getting the clocks\n");
+	sdev->soc.num_clks = err;
+	for (int i = 0; i < sdev->soc.num_clks; i++)
+		if (!strcmp(sdev->soc.clks[i].id, "core"))
+			sdev->soc.core_clk = sdev->soc.clks[i].clk;
+
+	err = pvrsgx_of_power_on(sdev);
+	if (err)
+		return dev_err_probe(dev, err, "switching the GPU clocks on\n");
+	err = pvrsgx_probe_common(sdev);
+	if (err)
+		pvrsgx_of_power_off(sdev);
 	return err;
 }
 
@@ -490,7 +569,6 @@ static int pvrsgx_of_probe_emu(struct platform_device *pdev,
 	struct resource *res;
 	void __iomem *regs;
 	u32 cores;
-	int err, irq;
 
 	regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(regs))
@@ -502,21 +580,10 @@ static int pvrsgx_of_probe_emu(struct platform_device *pdev,
 	if (!cores)
 		return dev_err_probe(dev, -ENODEV,
 				     "emulated SGX544 with no master: not handled yet\n");
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
-	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
-	if (err)
-		return err;
-	dma_set_max_seg_size(dev, UINT_MAX);
-
-	sdev = pvrsgx_alloc(dev);
+	sdev = pvrsgx_of_alloc(pdev, soc);
 	if (IS_ERR(sdev))
 		return PTR_ERR(sdev);
-	sdev->family = pvrsgx_core_family_get(soc->core);
-	sdev->irq = irq;
 	sdev->regs = regs;
-	platform_set_drvdata(pdev, sdev);
 	dev_info(dev, "emulated SGX%u\n", soc->core);
 	return pvrsgx_probe_common(sdev);
 }
@@ -576,14 +643,33 @@ static const struct pvrsgx_of_soc pvrsgx_of_ti_sgx530 = {
 	.probe = pvrsgx_of_probe_ti,
 };
 
+/*
+ * The OMAP4470's SGX544, one core. Its node is omap4.dtsi's, which says
+ * omap4430 and SGX540: the core ID register tells them apart, and an SGX540 is
+ * refused there.
+ */
+static const struct pvrsgx_of_soc pvrsgx_of_ti_sgx544 = {
+	.core = PVRSGX_CORE_SGX544,
+	.single = true,
+	.probe = pvrsgx_of_probe_ti,
+};
+
 static const struct pvrsgx_of_soc pvrsgx_of_sun6i_a31 = {
 	.core = PVRSGX_CORE_SGX544,
 	.probe = pvrsgx_of_probe_sun6i,
 };
 
+static const struct pvrsgx_of_soc pvrsgx_of_mt8377 = {
+	.core = PVRSGX_CORE_SGX531,
+	.probe = pvrsgx_of_probe_mt8377,
+};
+
 static const struct of_device_id pvrsgx_of_ids[] = {
 	{ .compatible = "allwinner,sun6i-a31-gpu", .data = &pvrsgx_of_sun6i_a31 },
+	{ .compatible = "ti,omap4470-gpu", .data = &pvrsgx_of_ti_sgx544 },
+	{ .compatible = "ti,omap4430-gpu", .data = &pvrsgx_of_ti_sgx544 },
 	{ .compatible = "img,powervr-sgx530", .data = &pvrsgx_of_ti_sgx530 },
+	{ .compatible = "mediatek,mt8377-gpu", .data = &pvrsgx_of_mt8377 },
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
 	{ .compatible = "img,powervr-sgx544-emu", .data = &pvrsgx_of_emu_sgx544 },
 #endif

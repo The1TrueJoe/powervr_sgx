@@ -261,7 +261,7 @@ Module parameters
     off.
 
 ``sgx544``
-    run the experimental SGX544 (Allwinner A31). Without it the
+    run the experimental SGX544 (Allwinner A31, TI OMAP4470). Without it the
     driver leaves the core alone: no clock, reset or register is touched.
     Its client code is not validated and its clients are not isolated.
     Default off.
@@ -278,7 +278,7 @@ Module parameters
     one. Default none.
 
 ``sgx544_msaa``, ``sgx544_zls``, ``sgx544_vis``
-    the SGX544's 4x multisampled renders (default off), depth and stencil
+    the SGX544's 4x multisampled renders (default on), depth and stencil
     kept across renders (``DRM_POWERVR_SGX_EXT_SGX544_ZLS``, default on) and
     occlusion-query results (``DRM_POWERVR_SGX_EXT_VIS_RESULTS``, default
     on). Off, the extension isn't offered and a render that names it is
@@ -292,8 +292,10 @@ Module parameters
     halves that render scenes take by turns (``sgx544_pb_halves=1``). The
     default, -1, picks by the microkernel image: 2 on the one list with an
     image that leaves the 3D's page release and the TA's events to the host
-    (feature bits 9 and 10), else 0. The halves stay opt-in: their scenes
-    share one page count, which now and then hangs a TA beside a 3D. The
+    (feature bits 9 and 10), else 0. On a one-core SGX544 (TI OMAP4470),
+    where overlap hasn't run, the default is 0. The halves stay opt-in:
+    their scenes share one page count, which now and then hangs a TA beside
+    a 3D. The
     other ``sgx544_ovl_*`` parameters are that work's trial switches; each
     keeps the tested behavior at its default.
 

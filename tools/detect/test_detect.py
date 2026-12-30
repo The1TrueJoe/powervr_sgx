@@ -114,8 +114,8 @@ class Data(unittest.TestCase):
         for ch in d["chips"]:
             self.assertIn(ch["core"], cores, ch["name"])
             self.assertTrue(ch["family"] is None or ch["family"] in fams, ch["name"])
-            # only a wanted core's chip may have no ID mainline Linux knows
-            if {c["id"]: c["tier"] for c in d["cores"]}[ch["core"]] != "wanted":
+            # only a wanted or bring-up core's chip may have no ID mainline Linux knows
+            if {c["id"]: c["tier"] for c in d["cores"]}[ch["core"]] not in ("wanted", "bring-up"):
                 self.assertTrue(ch.get("pci") or ch.get("dt"), ch["name"])
             for p in ch.get("pci", []):
                 self.assertRegex(p, r"^[0-9a-f]{4}:[0-9a-f]{4}(-[0-9a-f]{4})?$")

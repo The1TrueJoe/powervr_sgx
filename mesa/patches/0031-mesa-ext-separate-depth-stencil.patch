@@ -1,0 +1,48 @@
+mesa: GL_EXT_separate_depth_stencil where st combines the pair
+
+EXT_separate_depth_stencil lifts OpenGL ES 3's "depth and stencil
+attachments, if present, are the same image" rule.  A driver that
+advertises depth_stencil_combine already has st bind a depth-only and a
+stencil-only renderbuffer as one Z24_UNORM_S8_UINT resource
+(mesa/patches/0010), and 0018 lets that pair through the completeness
+check; any other pair stays GL_FRAMEBUFFER_UNSUPPORTED, which the
+extension leaves to the implementation.  Advertise it there.
+
+dEQP-GLES3 fbo.blit.depth_stencil.*_stencil_index8_* asks for the
+extension before it runs.
+
+--- a/src/mesa/main/consts_exts.h
++++ b/src/mesa/main/consts_exts.h
+@@ -267,6 +267,7 @@
+    GLboolean MESA_texture_const_bandwidth;
+    GLboolean MESA_pack_invert;
+    GLboolean MESA_tile_raster_order;
++   GLboolean EXT_separate_depth_stencil;
+    GLboolean EXT_shader_framebuffer_fetch;
+    GLboolean EXT_shader_framebuffer_fetch_non_coherent;
+    GLboolean MESA_shader_integer_functions;
+--- a/src/mesa/main/extensions_table.h
++++ b/src/mesa/main/extensions_table.h
+@@ -295,6 +295,7 @@
+ EXT(EXT_semaphore                           , EXT_semaphore                          , GLL, GLC,  x , ES2, 2017)
+ EXT(EXT_semaphore_fd                        , EXT_semaphore_fd                       , GLL, GLC,  x , ES2, 2017)
+ EXT(EXT_semaphore_win32                     , EXT_semaphore_win32                    , GLL, GLC,  x , ES2, 2017)
++EXT(EXT_separate_depth_stencil              , EXT_separate_depth_stencil             ,  x ,  x ,  x , ES2, 2022)
+ EXT(EXT_separate_shader_objects             , dummy_true                             ,  x ,  x ,  x , ES2, 2013)
+ EXT(EXT_separate_specular_color             , dummy_true                             , GLL,  x ,  x ,  x , 1997)
+ EXT(EXT_shader_clock                        , ARB_shader_clock                       , GLL, GLC,  x ,  31, 2025)
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1690,6 +1690,12 @@
+    if (screen->caps.blend_equation_advanced)
+       extensions->KHR_blend_equation_advanced = true;
+ 
++   /* A depth-only and a stencil-only image, which st binds as one combined resource where the
++    * driver asks it to (depth_stencil_combine); a pair it can't combine stays
++    * GL_FRAMEBUFFER_UNSUPPORTED, which the extension allows */
++   if (screen->caps.depth_stencil_combine)
++      extensions->EXT_separate_depth_stencil = true;
++
+    if (max_fb_fetch_rts > 0) {
+       extensions->KHR_blend_equation_advanced = true;
+       extensions->KHR_blend_equation_advanced_coherent = coherent_fb_fetch;

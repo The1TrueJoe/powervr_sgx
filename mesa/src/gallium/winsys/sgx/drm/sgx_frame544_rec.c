@@ -588,6 +588,9 @@ sgxws_544_clear(struct sgxws_ctx *c, uint32_t argb, unsigned wmask, bool write_d
        * the first may have started with a clear of its own and loaded nothing (dEQP's
        * fbo.render.recreate_colorbuffer.no_rebind_*_depth_component16) */
       t.zls_load = t.zls_va != 0 && !write_depth;
+      /* the render this ends keeps its own (an invalidated depth unstored); the next stores
+       * what it holds until it is invalidated in turn (sgx_invalidate_resource) */
+      t.zls_nostore = false;
       if ((e = sgxws_flush(c, 0)) || (e = sgxws_begin(c, rt, &t)))
          return e;
    }

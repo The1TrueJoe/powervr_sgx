@@ -55,6 +55,17 @@
 #define SGX530_CR_EVENT_PDS_DATA0_INIT		0x00000003
 #define SGX530_CR_EVENT_PDS_DATA1_INIT		0x00013d01
 
+/*
+ * The SGX535's data cache control (0x0804, unnamed): the vendor stack's init
+ * value, where b28 starts an invalidate; EVENT_STATUS b26 says it is done.
+ */
+#define SGX535_CR_0804				0x0804
+#define   SGX535_CR_0804_INIT			0x0000ffff
+#define   SGX535_CR_0804_DC_INVAL		BIT(28)
+#define   SGX535_CR_EVENT_STATUS_DC_INVAL_DONE	BIT(26)
+/* BIF_MEM_REQ_STAT's reads field on the SGX535 (sgx535defs.h). */
+#define   SGX535_CR_BIF_MEM_REQ_STAT_READS	GENMASK(7, 0)
+
 /* EVENT_TIMER (SGX544): b24 runs it, b0-23 are its period in core clocks. */
 #define   SGX_CR_EVENT_TIMER_RUN_SHIFT		24
 #define   SGX_CR_EVENT_TIMER_RUN_FLAG		BIT(SGX_CR_EVENT_TIMER_RUN_SHIFT)
@@ -127,6 +138,13 @@
  */
 #define SGX544_CR_0BB4				0x0bb4
 #define   SGX544_CR_0BB4_LIST0			0
+/*
+ * TI's OCP wrapper round a single-core SGX544: with b31 set the core's
+ * interrupt reaches the line without the wrapper's own enable (ti-sysc writes
+ * the same for the OMAP3630's SGX530, but not for the OMAP4470).
+ */
+#define SGX_OCP_DEBUG_CONFIG			0xff08
+#define   SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG	BIT(31)
 /* Directory cache invalidate; SGX544's BIF_CTRL has no INVALDC. */
 #define SGX544_CR_BIF_CTRL_INVAL		0x0c34
 #define   SGX544_CR_BIF_CTRL_INVAL_ALL		BIT(3)

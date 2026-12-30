@@ -1128,15 +1128,22 @@ sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
       doomed_reap(screen, false);
 }
 
+/* rendered into: its contents are the GPU's (or still the importer's) */
+void
+sgx_resource_target_mark(struct sgx_resource *res)
+{
+   res->targeted = true;
+   res->content_fprint = res->shared || res->wrapped ? SGX_FPRINT_TEX_IMPORTED
+                                                     : SGX_FPRINT_TEX_GPU_WRITTEN;
+   res->cube0_fprint = res->content_fprint;
+}
+
 bool
 sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
                     unsigned level, unsigned layer, struct sgxws_target *t)
 {
    memset(t, 0, sizeof(*t));
-   res->targeted = true;
-   res->content_fprint = res->shared || res->wrapped ? SGX_FPRINT_TEX_IMPORTED
-                                                     : SGX_FPRINT_TEX_GPU_WRITTEN;
-   res->cube0_fprint = res->content_fprint;
+   sgx_resource_target_mark(res);
    t->tex_fprint = res->content_fprint;
    t->bo = &res->bo;
    /* an imported video plane is sampled only: a render would store at the

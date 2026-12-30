@@ -14,6 +14,9 @@
 #   --modules DIR       a directory of .ko files: powervr_sgx and the helpers it needs where
 #                       they are modules, loaded in DIR/load.txt's order    [required]
 #   --firmware FILE     the profile core's microkernel, built from ukernel/ [required]
+#   --firmware-also FILE  another image, under its own name (a microkernel built for
+#                       another core count, for the driver to pick); may be given more
+#                       than once
 #   --test FILE         the static powervr_sgx_test for the guest's arch   [required]
 #   --module-args ARGS  powervr_sgx's options [sgx544=1 on an SGX544 profile, else none]
 #   --timeout SECONDS   for the whole run                                  [300]
@@ -40,7 +43,7 @@ set -eu
 
 die() { echo "run-guest.sh: $*" >&2; exit 2; }
 
-ARCH=x86_64 PROFILE=a31-mp2 QEMU='' KERNEL='' MODULES='' FW='' TEST='' MODARGS=- TIMEOUT=300 TRACE=0 KEEP='' EXTRA=''
+ARCH=x86_64 PROFILE=a31-mp2 QEMU='' KERNEL='' MODULES='' FW='' FW_ALSO='' TEST='' MODARGS=- TIMEOUT=300 TRACE=0 KEEP='' EXTRA=''
 DISPLAY_MODE='' HOST_ROOT=0 RUN=''
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -50,6 +53,7 @@ while [ $# -gt 0 ]; do
 	--kernel) KERNEL=$2; shift 2 ;;
 	--modules) MODULES=$2; shift 2 ;;
 	--firmware) FW=$2; shift 2 ;;
+	--firmware-also) FW_ALSO="$FW_ALSO $2"; shift 2 ;;
 	--test) TEST=$2; shift 2 ;;
 	--module-args) MODARGS=$2; shift 2 ;;
 	--timeout) TIMEOUT=$2; shift 2 ;;
@@ -93,6 +97,9 @@ mkdir -p "$WORK/root/host"
 printf '%s\n' "$RUN" > "$WORK/root/run.cmd"
 cp "$FW" "$WORK/root/lib/firmware/powervr_sgx/$FW_NAME"
 [ -z "${FW_NAME2:-}" ] || cp "$FW" "$WORK/root/lib/firmware/powervr_sgx/$FW_NAME2"
+for f in $FW_ALSO; do
+	cp "$f" "$WORK/root/lib/firmware/powervr_sgx/"
+done
 # MODULES/load.txt (guest-ci.sh's): the helpers to load, dependencies first; else the usual four
 cp "$MODULES"/*.ko "$WORK/root/lib/modules/"
 if [ -f "$MODULES/load.txt" ]; then

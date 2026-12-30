@@ -144,6 +144,16 @@
 /* a tile's control stream: its end, and the word of one nothing has written */
 #define STREAM_RAW_TERMINATE		0xc0000000u
 #define STREAM_UNWRITTEN_RAW		0
+/*
+ * The streams the TA lays out. C (2026-12-15, A31, a scene of 2 x 2 tiles): after the draw
+ * kick (state, draw, terminate) each used tile's word 1 holds its stream's offset from the PB
+ * base (0x0c90), 0x1000, 0x1040, 0x1080, 0x10c0 in region-array order: a 64-byte block a
+ * tile, from block 0x40. ASSUMPTION: the first block is always 0x40 (on the tablet the free
+ * list gave the PB's pages 0 and 1, the objects and the streams), and a second core's array
+ * takes the blocks after the first core's. model: they are written at the terminate.
+ */
+#define STREAM_FIRST_OFF_BYTES		0x1000
+#define STREAM_BLOCK_BYTES		0x40
 #define RGN_W0_OUTSIDE_SHIFT		9
 #define RGN_W0_OUTSIDE_FLAG		BIT(RGN_W0_OUTSIDE_SHIFT)
 #define RGN_W0_FIRST_SHIFT		26
@@ -725,13 +735,14 @@ static uint32_t mt_side(uint32_t tiles, uint32_t grid)
 }
 
 /*
- * One core's region headers: their first and last marks, and an end for each tile's
- * control stream that nothing wrote. On the hardware the TA writes the streams of a TA
- * scene; our driver's kernel path leaves them to it, zeroed. model: the triangles stay in
- * the model's scene (the 3D draws them from there), so the TA writes only the streams'
- * ends, and leaves a stream the host wrote as it is.
+ * One core's region headers: their first and last marks, and for each inside tile a stream
+ * from @next (its offset into word 1, the next block taken). On the hardware the TA writes
+ * the streams of a TA scene; our driver's kernel path leaves them to it, zeroed. model: the
+ * triangles stay in the model's scene (the 3D draws them from there), so the TA writes only
+ * the streams' ends, and leaves a stream the host wrote (word 1 at a readable, nonzero first
+ * word) as it is, word 1 included.
  */
-static void mark_regions(struct sgxemu *e, uint32_t rgn, uint32_t entries)
+static void mark_regions(struct sgxemu *e, uint32_t rgn, uint32_t entries, uint32_t *next)
 {
 	uint32_t req = e->core[0].w[SGX_CR_BIF_TA_REQ_BASE / 4];
 	uint32_t w0 = 0, w1 = 0, first = 0, last = 0, head = 0;
@@ -746,8 +757,14 @@ static void mark_regions(struct sgxemu *e, uint32_t rgn, uint32_t entries)
 		if (!(w0 & RGN_W0_OUTSIDE_FLAG)) {
 			lastin = (int)i;
 			last = w0;
-			if (rd32(e, req + w1, &head) && head == STREAM_UNWRITTEN_RAW)
-				wr32(e, req + w1, STREAM_RAW_TERMINATE);
+			if (rd32(e, req + w1, &head) && head != STREAM_UNWRITTEN_RAW)
+				continue;
+			w1 = *next;
+			*next += STREAM_BLOCK_BYTES;
+			if (!wr32(e, rgn + i * RGN_ENTRY_BYTES + RGN_W1_BYTE, w1) ||
+			    !wr32(e, req + w1, STREAM_RAW_TERMINATE))
+				sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG,
+					    "TA: region %u's stream at 0x%08x not written", i, req + w1);
 		}
 	}
 	if (lastin >= 0) {
@@ -771,16 +788,18 @@ static void terminate(struct sgxemu *e, struct sgxemu_ta *ta, unsigned int tiles
 				 TILE_SPLIT_4X : 1;
 	uint32_t grid = tiles_x * tiles_y >= MT_GRID_LARGE_MIN_TILES ? MT_GRID_LARGE : MT_GRID_SMALL;
 	uint32_t entries = grid * mt_side(tiles_x * split, grid) * grid * mt_side(tiles_y * split, grid);
+	uint32_t next = STREAM_FIRST_OFF_BYTES;
 
 	ta->scene.closed = true;
-	for (unsigned int c = 0; c < e->p->cores; c++) {
+	/* the cores MASTER_CORE enables: a core left off has no array */
+	for (unsigned int c = 0; c < e->cores_on; c++) {
 		uint32_t rgn = e->core[c].w[SGX544_CR_TA_RGN / 4];
 		bool seen = false;
 
 		for (unsigned int k = 0; k < c; k++)
 			seen |= e->core[k].w[SGX544_CR_TA_RGN / 4] == rgn;
 		if (!seen) {
-			mark_regions(e, rgn, entries);
+			mark_regions(e, rgn, entries, &next);
 			sgxemu_time_ta_regions(e, entries);
 		}
 	}
@@ -874,4 +893,108 @@ void sgxemu_ta_run(struct sgxemu *e)
 			if (kicked & BIT(c))
 				sgxemu_raise(e, c, SGX_CR_EVENT_STATUS, SGX544_EVENT_STATUS_TA_FINISHED_FLAG);
 	}
+}
+
+/*
+ * ---- The region-header clear (0x0380) ------------------------------------------------------
+ *
+ * Hardware (sgx544-a31.md "The region-header clear"): 0x0380 = 1 writes the array at the
+ * core's 0x021c for the grid the tiling registers give, macrotile by macrotile (0x0214 entries
+ * apart), each macrotile's entries row by row: word 0 the tile's place and marks, word 2 zero,
+ * word 1 left as it was. It is done within a millisecond, reads back 0 and raises EVENT_STATUS2
+ * b5. model: at once; the 4 x 4 grid (not tried) is left as it was, and 4x isn't modeled.
+ */
+#define CLEAR_MT_X			0x0208
+#define CLEAR_MT_Y			0x020c
+#define CLEAR_MT_SIDE_MASK		GENMASK(30, 22)	/* the first macrotile's side, in tiles */
+#define CLEAR_MT_GRID_LARGE_SHIFT	31		/* 0x0208's: the 4 x 4 grid */
+#define CLEAR_MT_GRID_LARGE_FLAG	BIT(CLEAR_MT_GRID_LARGE_SHIFT)
+#define CLEAR_MT_STRIDE			0x0214		/* a macrotile's entries apart */
+#define CLEAR_RGN_W0_Y_MASK		GENMASK(7, 0)	/* 16-pixel units */
+#define CLEAR_RGN_W0_X_MASK		GENMASK(23, 16)
+#define CLEAR_RGN_W0_MT_MASK		GENMASK(15, 12)
+#define CLEAR_RGN_W0_INSIDE_SHIFT	10		/* a tile inside the last tile's bound */
+#define CLEAR_RGN_W0_INSIDE_FLAG	BIT(CLEAR_RGN_W0_INSIDE_SHIFT)
+#define CLEAR_RGN_COORD_PER_TILE	2		/* 32-pixel tiles in 16-pixel units */
+#define CLEAR_RGN_W2_BYTE		8
+#define CLEAR_RGN_W2_RAW		0
+#define CLEAR_BLOCK_TILES		4		/* a macrotile's entries in blocks this wide */
+
+/* entry @j of a macrotile of @sx x @sy tiles: its place in the macrotile */
+static void clear_place(uint32_t j, uint32_t sx, uint32_t *x, uint32_t *y)
+{
+	uint32_t per_block = CLEAR_BLOCK_TILES * CLEAR_BLOCK_TILES;
+	uint32_t blocks_x = sx / CLEAR_BLOCK_TILES ? sx / CLEAR_BLOCK_TILES : 1;
+	uint32_t block = j / per_block, k = j % per_block;
+
+	if (sx < CLEAR_BLOCK_TILES) {
+		*x = j % sx;
+		*y = j / sx;
+		return;
+	}
+	*x = block % blocks_x * CLEAR_BLOCK_TILES + k % CLEAR_BLOCK_TILES;
+	*y = block / blocks_x * CLEAR_BLOCK_TILES + k / CLEAR_BLOCK_TILES;
+}
+
+void sgxemu_ta_region_clear(struct sgxemu *e, unsigned int core)
+{
+	const struct sgxemu_bank *b = &e->core[core];
+	uint32_t rgn = b->w[SGX544_CR_TA_RGN / 4], lt = b->w[SGX544_CR_TA_LAST_TILE / 4];
+	uint32_t mx = b->w[CLEAR_MT_X / 4], my = b->w[CLEAR_MT_Y / 4];
+	uint32_t grid = (mx & CLEAR_MT_GRID_LARGE_FLAG) ? MT_GRID_LARGE : MT_GRID_SMALL;
+	uint32_t sx = FIELD_GET(CLEAR_MT_SIDE_MASK, mx), sy = FIELD_GET(CLEAR_MT_SIDE_MASK, my);
+	uint32_t stride = b->w[CLEAR_MT_STRIDE / 4] ? b->w[CLEAR_MT_STRIDE / 4] : sx * sy;
+	uint32_t last_x = FIELD_GET(SGX544_TA_LAST_TILE_X_MASK, lt);
+	uint32_t last_y = FIELD_GET(SGX544_TA_LAST_TILE_Y_MASK, lt);
+	int64_t last = -1;
+	uint32_t last_w0 = 0;
+
+	if (grid != MT_GRID_SMALL || (b->w[SGX544_CR_TA_SAMPLES / 4] &&
+				       b->w[SGX544_CR_TA_SAMPLES / 4] != SAMPLE_POS_1X_RAW)) {
+		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "region-header clear of a 4 x 4 grid or at 4x: not modeled");
+		return;
+	}
+	for (uint32_t m = 0; sx && sy && m < grid * grid; m++) {
+		/* macrotile m: column by column, each top to bottom (sgx544_words.h) */
+		uint32_t gx = m / grid, gy = m % grid;
+		int64_t mt_last = -1;
+		uint32_t mt_last_w0 = 0;
+		bool first = true;
+
+		for (uint32_t j = 0; j < sx * sy; j++) {
+			uint32_t x, y, w0;
+			uint64_t at = rgn + ((uint64_t)m * stride + j) * RGN_ENTRY_BYTES;
+
+			clear_place(j, sx, &x, &y);
+			x += gx * sx;
+			y += gy * sy;
+			w0 = FIELD_PREP(CLEAR_RGN_W0_X_MASK, x * CLEAR_RGN_COORD_PER_TILE) |
+			     FIELD_PREP(CLEAR_RGN_W0_Y_MASK, y * CLEAR_RGN_COORD_PER_TILE) |
+			     FIELD_PREP(CLEAR_RGN_W0_MT_MASK, m);
+			if (x <= last_x && y <= last_y) {
+				w0 |= CLEAR_RGN_W0_INSIDE_FLAG;
+				if (first)
+					w0 |= RGN_W0_FIRST_FLAG;
+				first = false;
+				mt_last = (int64_t)at;
+				mt_last_w0 = w0;
+			} else {
+				w0 |= RGN_W0_OUTSIDE_FLAG;
+			}
+			if (!wr32(e, (uint32_t)at, w0) ||
+			    !wr32(e, (uint32_t)at + CLEAR_RGN_W2_BYTE, CLEAR_RGN_W2_RAW)) {
+				sgxemu_fail(e, "region-header clear: write at 0x%08x faulted", (uint32_t)at);
+				return;
+			}
+		}
+		/* a macrotile's last tile inside: b28; the array's: b28 and b31 */
+		if (mt_last >= 0) {
+			wr32(e, (uint32_t)mt_last, mt_last_w0 | RGN_W0_B28_FLAG);
+			last = mt_last;
+			last_w0 = mt_last_w0 | RGN_W0_B28_FLAG;
+		}
+	}
+	if (last >= 0)
+		wr32(e, (uint32_t)last, last_w0 | RGN_W0_B31_FLAG);
+	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "core %u: region headers cleared at 0x%08x", core, rgn);
 }
