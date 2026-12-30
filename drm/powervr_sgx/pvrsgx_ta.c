@@ -25,6 +25,7 @@
 #include "pvrsgx_device.h"
 #include "pvrsgx_fw.h"
 #include "pvrsgx_fwif.h"
+#include "pvrsgx_gem.h"
 #include "pvrsgx_job.h"
 #include "pvrsgx_kobj.h"
 #include "pvrsgx_mmu.h"
@@ -85,8 +86,8 @@ static_assert(SGX544_TA_SCENE_DPM_HIGH_OFF +
 #define SGX544_TA_EVENT_STATUS2_HANDOVER_DONE_SHIFT	1
 #define SGX544_TA_EVENT_STATUS2_HANDOVER_DONE_FLAG BIT(SGX544_TA_EVENT_STATUS2_HANDOVER_DONE_SHIFT)
 /* EVENT_STATUS: the TA finished */
-#define SGX544_TA_EVENT_STATUS_TA_FINISHED_SHIFT	13
-#define SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG BIT(SGX544_TA_EVENT_STATUS_TA_FINISHED_SHIFT)
+#define SGX544_TA_EVENT_STATUS_TA_FINISHED_SHIFT	SGX_CR_EVENT_STATUS_TA_FINISHED_SHIFT
+#define SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG	SGX_CR_EVENT_STATUS_TA_FINISHED
 /* EVENT_STATUS: b6 and b9, the state and control cleared (b8 is not part of it) */
 #define SGX544_TA_EVENT_STATUS_CLEARED_SHIFT	6
 #define SGX544_TA_EVENT_STATUS_CTL_CLEARED_SHIFT	9	/* the clear's second bit */
@@ -148,6 +149,86 @@ static_assert(SGX544_TA_SCENE_DPM_HIGH_OFF +
 	}											\
 	__ret;											\
 })
+
+/*
+ * A TA finish wait that sleeps on the TA finish's host interrupt
+ * (ta_irq_wait): it re-reads the registers at least this often, so a finish
+ * that raises no interrupt (a per-core scene's master bit late, an OOM bit)
+ * costs a tick, not the job.
+ */
+#define SGX544_TA_IRQ_SLICE_JIFFIES	1
+
+/*
+ * The default spin of a TA finish wait before it sleeps on the interrupt: 30 us,
+ * the value measured on the A31, S4 and Fire (run_job's CPU per job about 0.2
+ * to 0.75 ms less; an eight-submit frame 0.2 to 0.4 ms slower).
+ */
+#define SGX544_TA_IRQ_WAIT_DEFAULT_US	30
+
+/*
+ * 0: a TA finish wait spins SGX544_TA_SPIN_US, then polls every
+ * SGX544_TA_FINISH_POLL_US. N: it spins N microseconds, then sleeps until the
+ * TA finish interrupt (pvrsgx_ta_irq_arm()). The poll costs the CPU the whole
+ * TA's run; the interrupt one wake-up.
+ */
+static unsigned int ta_irq_wait = SGX544_TA_IRQ_WAIT_DEFAULT_US;
+module_param(ta_irq_wait, uint, 0644);
+MODULE_PARM_DESC(ta_irq_wait,
+		 "TA finish waits: 0 poll; N (default 30) spin N us, then sleep until the TA finish interrupt");
+
+/* What a TA finish wait waits for, in the EVENT_STATUS it read (@st) and the cores' banks. */
+typedef bool (*ta_finish_done_fn)(struct pvrsgx_device *sdev, u32 st, const void *arg);
+
+/*
+ * The TA finish wait: ta_read_poll() of EVENT_STATUS until @done, or with
+ * ta_irq_wait its short spin and then the interrupt's sleep. @stp gets what
+ * was read, with TA_FINISHED set once the interrupt has cleared it.
+ * 0 or -ETIMEDOUT. Process context (pvrsgx_run_job()).
+ */
+static int ta_finish_wait(struct pvrsgx_device *sdev, ta_finish_done_fn done, const void *arg,
+			  u32 *stp, u64 timeout_us)
+{
+	unsigned int spin = READ_ONCE(ta_irq_wait);
+	u64 end;
+	u32 st;
+	int ret;
+
+	if (!spin)
+		ret = ta_read_poll(sgx_rd, st, done(sdev, st, arg), SGX544_TA_FINISH_POLL_US,
+				   timeout_us, false, sdev, SGX_CR_EVENT_STATUS);
+	else
+		ret = read_poll_timeout_atomic(sgx_rd, st, done(sdev, st, arg),
+					       SGX544_TA_SPIN_STEP_US, spin, false, sdev,
+					       SGX_CR_EVENT_STATUS);
+	if (spin && ret) {
+		end = ktime_get_ns() + timeout_us * NSEC_PER_USEC;
+		pvrsgx_ta_irq_arm(sdev, true);
+		for (;;) {
+			st = sgx_rd(sdev, SGX_CR_EVENT_STATUS);
+			if (READ_ONCE(sdev->ta_irq.hit))
+				st |= SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG;
+			if (done(sdev, st, arg)) {
+				ret = 0;
+				break;
+			}
+			if (ktime_get_ns() > end)
+				break;
+			wait_event_timeout(sdev->ta_irq.wq, READ_ONCE(sdev->ta_irq.hit),
+					   SGX544_TA_IRQ_SLICE_JIFFIES);
+		}
+		pvrsgx_ta_irq_arm(sdev, false);
+	}
+	*stp = st;
+	return ret;
+}
+
+/* ta_wait_mask()'s: every bit of the mask at @arg. */
+static bool ta_finish_mask_done(struct pvrsgx_device *sdev, u32 st, const void *arg)
+{
+	u32 mask = *(const u32 *)arg;
+
+	return (st & mask) == mask;
+}
 
 /* The waits' names, for the log when one never arrives. */
 #define SGX544_TA_WAIT_FREE_LIST	"free list load"
@@ -679,24 +760,23 @@ static struct drm_gem_object *ta_client_bo(struct pvrsgx_vm *vm, u64 addr, u64 b
 	return obj;
 }
 
-/* The client's background block into ta->bg, read through its BO's mapping. */
-static int ta_bg_copy(struct pvrsgx_device *sdev, struct pvrsgx_vm *vm, struct pvrsgx_ta_ctx *ta,
-		      u64 addr)
+/*
+ * The client's background block into ta->bg, read through a mapping of only
+ * the page or two of its BO that hold it (pvrsgx_gem_read()).
+ */
+static int ta_bg_copy(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *cache,
+		      struct pvrsgx_vm *vm, struct pvrsgx_ta_ctx *ta, u64 addr)
 {
-	struct iosys_map map;
 	u64 off = 0;
 	struct drm_gem_object *obj = ta_client_bo(vm, addr, SGX544_TA_BG_BYTES, &off);
 	int err;
 
 	if (!obj)
 		return -EINVAL;
-	err = pvrsgx_kobj_new(sdev, &ta->bg, PVRSGX_KRANGE_3DPARAMS, SGX544_TA_BG_BYTES, 0, vm);
+	err = pvrsgx_kobj_new_cached(sdev, cache, &ta->bg, PVRSGX_KRANGE_3DPARAMS,
+				     SGX544_TA_BG_BYTES, vm, true);
 	if (!err)
-		err = drm_gem_vmap(obj, &map);
-	if (!err) {
-		iosys_map_memcpy_from(kobj_cpu(ta->bg), &map, off, SGX544_TA_BG_BYTES);
-		drm_gem_vunmap(obj, &map);
-	}
+		err = pvrsgx_gem_read(obj, off, kobj_cpu(ta->bg), SGX544_TA_BG_BYTES);
 	drm_gem_object_put(obj);
 	return err;
 }
@@ -725,6 +805,7 @@ int pvrsgx_ta_job_init(struct pvrsgx_job *job)
 	struct pvrsgx_transfer_job *tj = &job->transfer;
 	const struct drm_powervr_sgx_ext_sgx544_ta *e = &tj->xfer.sgx544_ta;
 	struct pvrsgx_vm *vm = job->ctx->vm;
+	struct pvrsgx_kobj_cache *cache = &job->ctx->kobjs;
 	struct pvrsgx_ta_ctx *ta;
 	u32 tiles_x, tiles_y, big, m, err, ncores, tail_bytes;
 	struct pvrsgx_sgx544_tiling tiling;
@@ -774,30 +855,29 @@ int pvrsgx_ta_job_init(struct pvrsgx_job *job)
 		ta->frame_off = tail_bytes;
 		tail_bytes += SGX544_TA_FRAME_BUF_BYTES;
 	}
-	err = pvrsgx_kobj_new(sdev, &ta->state, PVRSGX_KRANGE_TADATA, SGX544_TA_STATE_BYTES, 0, vm);
-	err = err ?: pvrsgx_kobj_new(sdev, &ta->tail, PVRSGX_KRANGE_TADATA, tail_bytes, 0, vm);
+	/*
+	 * A transfer's (the last argument): freed or reused after a later
+	 * transfer, not a render, has finished. Counted against renders, which a
+	 * TA transfer never runs, each job's pair would keep its pages and its VM
+	 * until a restart or unbind. The context's idle ones are reused first.
+	 */
+	err = pvrsgx_kobj_new_cached(sdev, cache, &ta->state, PVRSGX_KRANGE_TADATA,
+				     SGX544_TA_STATE_BYTES, vm, true);
+	err = err ?: pvrsgx_kobj_new_cached(sdev, cache, &ta->tail, PVRSGX_KRANGE_TADATA,
+					    tail_bytes, vm, true);
 	if (err)
 		goto fail;
 	if (ta->frame_off)
 		memset((u8 *)kobj_cpu(ta->tail) + ta->frame_off, 0, SGX544_TA_FRAME_BUF_BYTES);
 	/*
-	 * A transfer's: freed after a later transfer, not a render, has
-	 * finished. Counted against renders, which a TA transfer never runs,
-	 * each job's pair would keep its pages and its VM until a restart or
-	 * unbind.
-	 */
-	ta->state->transfer = true;
-	ta->tail->transfer = true;
-	/*
 	 * A render's scene always gives the 3D the PB's base (sgx544-a31-plan.md,
 	 * stage 7), so its background block is always copied into its reach.
 	 */
 	if (scene) {
-		err = pvrsgx_kobj_new(sdev, &ta->areas, PVRSGX_KRANGE_TADATA, SGX544_TA_SCENE_BYTES,
-				      0, vm);
+		err = pvrsgx_kobj_new_cached(sdev, cache, &ta->areas, PVRSGX_KRANGE_TADATA,
+					     SGX544_TA_SCENE_BYTES, vm, true);
 		if (err)
 			goto fail;
-		ta->areas->transfer = true;
 		if (PVRSGX_PROBE(pvrsgx_sgx544_ta_render_dpm) & SGX544_TA_RENDER_DPM_04C0_FLAG) {
 			err = pvrsgx_kobj_new(sdev, &ta->buf_04c0, PVRSGX_KRANGE_TADATA,
 					      SGX544_TA_04C0_BYTES, 0, vm);
@@ -808,10 +888,9 @@ int pvrsgx_ta_job_init(struct pvrsgx_job *job)
 		}
 	}
 	if (scene || PVRSGX_PROBE(pvrsgx_sgx544_ta_bg_in_pb)) {
-		err = ta_bg_copy(sdev, vm, ta, tj->xfer.base.bg_block_addr);
+		err = ta_bg_copy(sdev, cache, vm, ta, tj->xfer.base.bg_block_addr);
 		if (err)
 			goto fail;
-		ta->bg->transfer = true;
 	}
 	/* Bring-up: the client's tail pointers, mapped to be logged during the pass. */
 	if (PVRSGX_PROBE(pvrsgx_sgx544_ta_dump_words) &&
@@ -841,14 +920,17 @@ fail:
 void pvrsgx_ta_job_fini(struct pvrsgx_job *job)
 {
 	struct pvrsgx_device *sdev = job->ctx->sdev;
+	struct pvrsgx_kobj_cache *cache = &job->ctx->kobjs;
 	struct pvrsgx_ta_ctx *ta = job->transfer.ta;
 
 	if (!ta)
 		return;
-	/* Never sent to the GPU: freed now. Sent: after the job has finished. */
-	pvrsgx_kobj_drop_sent(sdev, &ta->tail, ta->sent);
-	if (ta->areas)
-		pvrsgx_kobj_drop_sent(sdev, &ta->areas, ta->sent);
+	/*
+	 * Never sent to the GPU: freed now. Sent: kept for the context's next
+	 * jobs, or freed after the job has finished.
+	 */
+	pvrsgx_kobj_drop_cached(sdev, cache, &ta->tail, ta->sent);
+	pvrsgx_kobj_drop_cached(sdev, cache, &ta->areas, ta->sent);
 	if (ta->buf_04c0) {
 		u32 left = SGX544_TA_04C0_LOG_WORDS;
 
@@ -857,13 +939,12 @@ void pvrsgx_ta_job_fini(struct pvrsgx_job *job)
 				     &left);
 		pvrsgx_kobj_drop_sent(sdev, &ta->buf_04c0, ta->sent);
 	}
-	if (ta->bg)
-		pvrsgx_kobj_drop_sent(sdev, &ta->bg, ta->sent);
+	pvrsgx_kobj_drop_cached(sdev, cache, &ta->bg, ta->sent);
 	if (ta->tail_obj) {
 		drm_gem_vunmap(ta->tail_obj, &ta->tail_map);
 		drm_gem_object_put(ta->tail_obj);
 	}
-	pvrsgx_kobj_drop_sent(sdev, &ta->state, ta->sent);
+	pvrsgx_kobj_drop_cached(sdev, cache, &ta->state, ta->sent);
 	pvrsgx_tskip_job_fini(job);
 	if (ta->pb) {
 		pvrsgx_pb_put(ta->pb);
@@ -894,9 +975,8 @@ static u64 ta_finish_timeout_us(void)
  * Wait for every bit of @mask in @reg, then clear them through the register's
  * own host clear, and return what was read. Every caller runs in
  * pvrsgx_run_job(), the scheduler's run_job work: process context with no
- * spinlock held, so the poll sleeps between reads. The IRQ path only reports
- * the microkernel's SW_EVENT (pvrsgx_irq()), not the TA's finish bit, so
- * there is no interrupt to wait on.
+ * spinlock held, so the poll sleeps between reads. A TA finish wait may
+ * sleep on the TA finish's interrupt instead (ta_finish_wait()).
  */
 static u32 ta_wait_mask(struct pvrsgx_device *sdev, u32 reg, u32 mask, unsigned long poll_us,
 			u64 timeout_us)
@@ -904,8 +984,12 @@ static u32 ta_wait_mask(struct pvrsgx_device *sdev, u32 reg, u32 mask, unsigned 
 	u32 clr = reg == SGX_CR_EVENT_STATUS2 ? SGX_CR_EVENT_HOST_CLEAR2 : SGX_CR_EVENT_HOST_CLEAR;
 	u32 st;
 
-	ta_read_poll(sgx_rd, st, (st & mask) == mask, poll_us, timeout_us, false,
-		     sdev, reg);
+	if (reg == SGX_CR_EVENT_STATUS && mask == SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG &&
+	    poll_us == SGX544_TA_FINISH_POLL_US)
+		ta_finish_wait(sdev, ta_finish_mask_done, &mask, &st, timeout_us);
+	else
+		ta_read_poll(sgx_rd, st, (st & mask) == mask, poll_us, timeout_us, false,
+			     sdev, reg);
 	sgx_wr(sdev, clr, st & mask);
 	return st;
 }
@@ -2364,6 +2448,17 @@ static int scene_oom_wait(struct pvrsgx_device *sdev, const struct pvrsgx_ta_ctx
 }
 
 /*
+ * scene_kick_wait()'s: the master's TA_FINISHED or OOM bits (at @arg), or every
+ * core's TA_FINISHED.
+ */
+static bool scene_finish_done(struct pvrsgx_device *sdev, u32 st, const void *arg)
+{
+	u32 oom = *(const u32 *)arg;
+
+	return (st & (SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG | oom)) || scene_cores_finished(sdev);
+}
+
+/*
  * The TA's finish wait for a per-core scene. Like ta_wait_mask()'s callers it
  * runs in pvrsgx_run_job()'s process context, so the poll sleeps between reads.
  */
@@ -2375,11 +2470,7 @@ static int scene_kick_wait(struct pvrsgx_device *sdev, const struct pvrsgx_ta_ct
 	int err;
 
 again:
-	err = ta_read_poll(sgx_rd, st,
-			   (st & (SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG | oom)) ||
-			   scene_cores_finished(sdev),
-			   SGX544_TA_FINISH_POLL_US, ta_finish_timeout_us(), false,
-			   sdev, SGX_CR_EVENT_STATUS);
+	err = ta_finish_wait(sdev, scene_finish_done, &oom, &st, ta_finish_timeout_us());
 	if (!err && (st & oom) && !(st & SGX544_TA_EVENT_STATUS_TA_FINISHED_FLAG)) {
 		err = scene_oom_wait(sdev, ta, pd);
 		/* (too large: the finish wait alone from here, so that one time-out ends it) */

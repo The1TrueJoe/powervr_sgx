@@ -56,6 +56,25 @@ struct pvrsgx_kobj {
 	u32 off;
 	/** @creator: Who made it, for a fault's dump. */
 	unsigned long creator;
+	/** @cached: In a &struct pvrsgx_kobj_cache while idle (under @kobj_lock). */
+	struct list_head cached;
+};
+
+/**
+ * struct pvrsgx_kobj_cache - A context's idle per-job kernel objects, for reuse
+ *
+ * The objects a job makes for itself (a TA pass's state, tails, scene areas
+ * and background block) are kept here when the job is freed, still mapped,
+ * instead of going through the graveyard, its unmap, invalidate and free. The
+ * next job of the context takes one of the same range, size and VM once every
+ * job submitted before the drop has finished, so no unit can still use it.
+ * The lists are under &pvrsgx_device.kobj_lock.
+ */
+struct pvrsgx_kobj_cache {
+	/** @idle: The objects, oldest drop first. */
+	struct list_head idle;
+	/** @count: How many. */
+	u32 count;
 };
 
 static inline u32 *kobj_cpu(struct pvrsgx_kobj *o)
@@ -97,6 +116,13 @@ int pvrsgx_kobj_new(struct pvrsgx_device *sdev, struct pvrsgx_kobj **dst,
 		    enum pvrsgx_krange range, u32 size, u32 min, struct pvrsgx_vm *vm);
 void pvrsgx_kobj_drop(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o);
 void pvrsgx_kobj_drop_sent(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o, bool sent);
+void pvrsgx_kobj_cache_init(struct pvrsgx_kobj_cache *c);
+void pvrsgx_kobj_cache_fini(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *c);
+int pvrsgx_kobj_new_cached(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *c,
+			   struct pvrsgx_kobj **dst, enum pvrsgx_krange range, u32 size,
+			   struct pvrsgx_vm *vm, bool transfer);
+void pvrsgx_kobj_drop_cached(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *c,
+			     struct pvrsgx_kobj **o, bool sent);
 struct seq_file;
 void pvrsgx_kobj_show(struct pvrsgx_device *sdev, struct seq_file *m);
 void pvrsgx_kobj_dump(struct seq_buf *sb, const char *name, struct pvrsgx_kobj *o, u32 off,

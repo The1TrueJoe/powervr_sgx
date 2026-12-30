@@ -536,6 +536,37 @@ void pvrsgx_gem_vunmap_range_locked(struct drm_gem_object *obj, struct pvrsgx_ge
 	memset(r, 0, sizeof(*r));
 }
 
+/*
+ * Copy [off, off + bytes) of an object to @dst, through a mapping of only the
+ * pages that hold it (pvrsgx_gem_vmap_range_locked()); an import through its
+ * exporter's mapping.
+ */
+int pvrsgx_gem_read(struct drm_gem_object *obj, u64 off, void *dst, size_t bytes)
+{
+	struct pvrsgx_gem_range r;
+	struct iosys_map map;
+	int err;
+
+	if (!bytes || off > obj->size || bytes > obj->size - off)
+		return -EINVAL;
+	if (drm_gem_is_imported(obj)) {
+		err = drm_gem_vmap(obj, &map);
+		if (err)
+			return err;
+		iosys_map_memcpy_from(dst, &map, off, bytes);
+		drm_gem_vunmap(obj, &map);
+		return 0;
+	}
+	dma_resv_lock(obj->resv, NULL);
+	err = pvrsgx_gem_vmap_range_locked(obj, off, bytes, &r);
+	if (!err) {
+		memcpy(dst, r.cpu, bytes);
+		pvrsgx_gem_vunmap_range_locked(obj, &r);
+	}
+	dma_resv_unlock(obj->resv);
+	return err;
+}
+
 /* The pages' sg table, mapped for the GPU; it stays with the object. */
 struct sg_table *pvrsgx_gem_get_pages_sgt(struct drm_gem_object *obj)
 {
