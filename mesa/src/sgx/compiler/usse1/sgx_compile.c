@@ -9020,7 +9020,7 @@ static const struct debug_named_value sgx_debug2_options[] = {
    {"lodpareuse", SGX_DBG2_LOD_PA_REUSE,
     "USSE2: a pixel program with a dependent read that carries its own level of detail keeps its values in dead pa after its first one, as before, not out of it (the default)"},
    {"noexactge", SGX_DBG2_NO_EXACT_GE,
-    "a >= b of floats in GL ES 3 programs as the test of a - b, as before, not the exact form by the max of the two (the default)"},
+    "USSE2: a >= b of floats in GL ES 3 programs as the test of a - b, as before, not the exact form by the max of the two (the default)"},
    {"serialatomics", SGX_DBG2_SERIAL_ATOMICS,
     "Vulkan: a dispatch with atomics on buffers runs its workgroups in turn in one pixel, not under the GPU's lock an invocation a pixel"},
    {"membatch", SGX_DBG2_MEM_BATCH,

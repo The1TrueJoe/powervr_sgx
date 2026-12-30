@@ -5320,8 +5320,10 @@ sgx_lower(struct sgx_ctx *c)
    if (c->opts->native_integers) {
       struct inf_cmp_opts inf_cmp = {
          .exact_inf_equal = c->opts->exact_inf_equal,
-         /* (Vulkan's programs keep their own form, exact_inf_equal's) */
-         .exact_ge = !c->opts->exact_inf_equal && !sgx_debug2(c, SGX_DBG2_NO_EXACT_GE),
+         /* (Vulkan's programs keep their own form, exact_inf_equal's; the max form was
+          * measured on the USSE2 only, so the USSE1 cores keep the test) */
+         .exact_ge = c->opts->usse2 && !c->opts->exact_inf_equal &&
+                     !sgx_debug2(c, SGX_DBG2_NO_EXACT_GE),
       };
 
       NIR_PASS(_, s, nir_shader_alu_pass, inf_cmp_instr,
