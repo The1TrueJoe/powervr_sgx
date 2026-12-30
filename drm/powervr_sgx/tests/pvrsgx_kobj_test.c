@@ -33,6 +33,7 @@ static struct pvrsgx_device *kobj_test_device(struct kunit *test)
 	spin_lock_init(&sdev->inval_lock);
 	INIT_LIST_HEAD(&sdev->inval_waits);
 	mutex_init(&sdev->pb_lock);
+	spin_lock_init(&sdev->fence_lock);
 	pvrsgx_kobj_init(sdev);
 	return sdev;
 }
@@ -283,6 +284,76 @@ static void kobj_test_kmem_pool(struct kunit *test)
 	kobj_test_fini(test, sdev);
 }
 
+/*
+ * A context's idle per-job objects: one dropped after a command named it is
+ * kept, mapped, and handed back only once a job submitted after the drop has
+ * finished; a restart makes it stale, and the context's end releases the rest
+ * through the graveyard.
+ */
+static void kobj_test_cache(struct kunit *test)
+{
+	struct pvrsgx_device *sdev = kobj_test_device(test);
+	struct pvrsgx_kobj *a = NULL, *b = NULL, *kept;
+	struct pvrsgx_kobj_cache cache;
+	struct pvrsgx_vm *vm;
+
+	vm = pvrsgx_vm_create(sdev);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, vm);
+	pvrsgx_kobj_cache_init(&cache);
+	KUNIT_ASSERT_EQ(test, pvrsgx_kobj_new_cached(sdev, &cache, &a, PVRSGX_KRANGE_TADATA,
+						     0x40, vm, true), 0);
+	KUNIT_EXPECT_TRUE(test, a->transfer);
+	kept = a;
+	kobj_cpu(a)[0] = 0x1234;
+	sdev->transfers_submitted = 3;
+	pvrsgx_kobj_drop_cached(sdev, &cache, &a, true);
+	KUNIT_EXPECT_NULL(test, a);
+	KUNIT_EXPECT_EQ(test, cache.count, 1u);
+	KUNIT_EXPECT_TRUE(test, list_empty(&kept->grave));
+
+	/* the jobs before the drop not all done: a new object */
+	sdev->transfers_done = 3;
+	KUNIT_ASSERT_EQ(test, pvrsgx_kobj_new_cached(sdev, &cache, &b, PVRSGX_KRANGE_TADATA,
+						     0x40, vm, true), 0);
+	KUNIT_EXPECT_PTR_NE(test, b, kept);
+	/* never sent: freed now, not kept */
+	pvrsgx_kobj_drop_cached(sdev, &cache, &b, false);
+	KUNIT_EXPECT_EQ(test, cache.count, 1u);
+
+	/* a different size or kind is not a match */
+	sdev->transfers_done = 4;
+	KUNIT_ASSERT_EQ(test, pvrsgx_kobj_new_cached(sdev, &cache, &b, PVRSGX_KRANGE_TADATA,
+						     0x2000, vm, true), 0);
+	KUNIT_EXPECT_PTR_NE(test, b, kept);
+	pvrsgx_kobj_drop_cached(sdev, &cache, &b, false);
+
+	/* done: the same object back, zeroed */
+	KUNIT_ASSERT_EQ(test, pvrsgx_kobj_new_cached(sdev, &cache, &a, PVRSGX_KRANGE_TADATA,
+						     0x40, vm, true), 0);
+	KUNIT_EXPECT_PTR_EQ(test, a, kept);
+	KUNIT_EXPECT_EQ(test, kobj_cpu(a)[0], 0u);
+	KUNIT_EXPECT_EQ(test, cache.count, 0u);
+
+	/* kept across a restart: released (to the graveyard) at the next take */
+	pvrsgx_kobj_drop_cached(sdev, &cache, &a, true);
+	sdev->restarts++;
+	sdev->transfers_done = 10;
+	KUNIT_ASSERT_EQ(test, pvrsgx_kobj_new_cached(sdev, &cache, &b, PVRSGX_KRANGE_TADATA,
+						     0x40, vm, true), 0);
+	KUNIT_EXPECT_PTR_NE(test, b, kept);
+	KUNIT_EXPECT_FALSE(test, list_empty(&kept->grave));
+
+	/* the context's end: what it kept joins the graveyard */
+	pvrsgx_kobj_drop_cached(sdev, &cache, &b, true);
+	KUNIT_EXPECT_EQ(test, cache.count, 1u);
+	pvrsgx_kobj_cache_fini(sdev, &cache);
+	KUNIT_EXPECT_EQ(test, cache.count, 0u);
+	pvrsgx_vm_put(vm);
+	pvrsgx_kobj_reap(sdev, U64_MAX, U64_MAX);
+	KUNIT_EXPECT_EQ(test, atomic_read(&sdev->live.vms), 0);
+	kobj_test_fini(test, sdev);
+}
+
 static struct kunit_case pvrsgx_kobj_test_cases[] = {
 	KUNIT_CASE(kobj_test_vm_held_by_graveyard),
 	KUNIT_CASE(kobj_test_vm_gone_first),
@@ -291,6 +362,7 @@ static struct kunit_case pvrsgx_kobj_test_cases[] = {
 	KUNIT_CASE(kobj_test_after_invalidate),
 	KUNIT_CASE(kobj_test_kinds),
 	KUNIT_CASE(kobj_test_kmem_pool),
+	KUNIT_CASE(kobj_test_cache),
 	{}
 };
 

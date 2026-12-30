@@ -224,6 +224,8 @@ static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
 #define SGX_HT_SLOT_PNTC 0xfe
 /* and a set the draw fills with gl_FragCoord, iterated affine (ht_emit) */
 #define SGX_HT_SLOT_FRAGCOORD 0xfd
+/* or, with this bit, a built-in varying's own location (gl_Color) */
+#define SGX_HT_SLOT_BUILTIN 0x80
 
 struct draw_context;
 struct draw_vertex_shader;
@@ -481,7 +483,8 @@ struct sgx_pipe_shader {
    bool ht_compiled;   /* ht_prog runs it (a fixed kind's too) */
    const char *ht_why; /* else why not (ht_finish_fs) */
    int8_t ht_plane; /* with ht_prog.doutu1: a discard's depth plane's pa */
-   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC, _FRAGCOORD */
+   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC, _FRAGCOORD, _BUILTIN | loc */
+   uint8_t ht_flat; /* its flat sets: the draw gives them the provoking vertex's values */
    uint8_t ht_tex_unit[SGXWS_HT_MAX_SAMPLES]; /* ht_prog.tex[k]'s sampler unit */
    unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;
@@ -982,6 +985,15 @@ struct sgx_context {
     * NULL while the frame's is unbound (begin_frame keeps the frame) */
    struct sgxws_rt *recording_rt;
    struct sgx_resource *bound_zs;
+   /* What the last begin_frame into a color buffer of its own was given
+    * and worked out (begin_same): the buffer, its memory, the image, the
+    * framebuffer's size and samples, the render's size and the target's
+    * address.  res NULL: none to go on from. */
+   struct sgx_begin_key {
+      struct sgx_resource *res;
+      uint32_t bo_va, va, rw, rh;
+      unsigned level, layer, plane, fb_w, fb_h, cbuf_samples, samples;
+   } bf;
    /* The volume whose layer the framebuffer renders into, and that layer:
     * the PBE can't write a volume's interleaved slices, so the renders go to
     * the volume's 2D stand-in (sgx_resource.vol_rt), which holds the layer

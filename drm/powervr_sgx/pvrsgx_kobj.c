@@ -99,6 +99,7 @@ struct pvrsgx_kobj *pvrsgx_kobj_create(struct pvrsgx_device *sdev, enum pvrsgx_k
 		return ERR_PTR(-ENOMEM);
 	/* Empty until released: the unload's report tells a live one by it. */
 	INIT_LIST_HEAD(&o->grave);
+	INIT_LIST_HEAD(&o->cached);
 	o->range = range;
 	o->creator = _RET_IP_;
 	o->mm = per_vm ? &vm->params : &sdev->krange[range];
@@ -277,6 +278,18 @@ void pvrsgx_kobj_reap(struct pvrsgx_device *sdev, u64 renders_done, u64 transfer
 	mutex_unlock(&sdev->reap_lock);
 }
 
+/*
+ * Whether a reap has anything to do: released objects, or unmapped ones
+ * waiting for their invalidate. A look without the lock, for the completion
+ * path, which then skips the reap work when nothing waits: an object released
+ * just after the look waits for the next completion's reap, as one released
+ * just after the reap itself always has.
+ */
+bool pvrsgx_kobj_reap_pending(struct pvrsgx_device *sdev)
+{
+	return !list_empty_careful(&sdev->graveyard) || !list_empty_careful(&sdev->kobj_unmapped);
+}
+
 void pvrsgx_kobj_fini(struct pvrsgx_device *sdev)
 {
 	/*
@@ -429,6 +442,129 @@ void pvrsgx_kobj_drop_sent(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o, b
 		pvrsgx_kobj_drop(sdev, o);
 	else
 		pvrsgx_kobj_free_unused(sdev, o);
+}
+
+/*
+ * A context keeps at most this many idle objects: four a TA job, for six jobs.
+ * One becomes reusable only once a job submitted after its own job's free has
+ * finished (as the graveyard's rule), so a pipelined client with two or three
+ * jobs in flight needs about five jobs' worth.
+ */
+#define PVRSGX_KOBJ_CACHE_MAX		24
+
+void pvrsgx_kobj_cache_init(struct pvrsgx_kobj_cache *c)
+{
+	INIT_LIST_HEAD(&c->idle);
+	c->count = 0;
+}
+
+/* With the context: what it kept goes through the graveyard as any release. */
+void pvrsgx_kobj_cache_fini(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *c)
+{
+	struct pvrsgx_kobj *o, *tmp;
+	LIST_HEAD(idle);
+
+	mutex_lock(&sdev->kobj_lock);
+	list_splice_init(&c->idle, &idle);
+	c->count = 0;
+	mutex_unlock(&sdev->kobj_lock);
+	list_for_each_entry_safe(o, tmp, &idle, cached) {
+		list_del_init(&o->cached);
+		pvrsgx_kobj_release(sdev, o);
+	}
+}
+
+/* Jobs of the object's kind the microkernel has finished. */
+static u64 kobj_kind_done(struct pvrsgx_device *sdev, bool transfer)
+{
+	unsigned long flags;
+	u64 done;
+
+	spin_lock_irqsave(&sdev->fence_lock, flags);
+	done = transfer ? sdev->transfers_done : sdev->renders_done;
+	spin_unlock_irqrestore(&sdev->fence_lock, flags);
+	return done;
+}
+
+/*
+ * A kernel object into *dst as pvrsgx_kobj_new() makes it (zeroed, mapped in
+ * @vm), from @c when an idle one of the same range, size and VM is there. One
+ * kept from before a microkernel restart is released instead: the restart's
+ * reap frees it.
+ */
+int pvrsgx_kobj_new_cached(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *c,
+			   struct pvrsgx_kobj **dst, enum pvrsgx_krange range, u32 size,
+			   struct pvrsgx_vm *vm, bool transfer)
+{
+	struct pvrsgx_kobj *o, *tmp, *found = NULL;
+	u32 restarts = READ_ONCE(sdev->restarts);
+	u64 done = kobj_kind_done(sdev, transfer);
+	LIST_HEAD(stale);
+	int err;
+
+	mutex_lock(&sdev->kobj_lock);
+	list_for_each_entry_safe(o, tmp, &c->idle, cached) {
+		if (o->grave_restarts != restarts) {
+			list_move_tail(&o->cached, &stale);
+			c->count--;
+			continue;
+		}
+		if (!found && o->range == range && o->km.size == PAGE_ALIGN(size) && o->vm == vm &&
+		    o->transfer == transfer && o->grave_seq < done) {
+			list_del_init(&o->cached);
+			c->count--;
+			found = o;
+		}
+	}
+	mutex_unlock(&sdev->kobj_lock);
+	list_for_each_entry_safe(o, tmp, &stale, cached) {
+		list_del_init(&o->cached);
+		pvrsgx_kobj_release(sdev, o);
+	}
+	if (found) {
+		/* as the allocation leaves new pages: the job may rely on zeros */
+		memset(found->km.cpu, 0, (size_t)found->km.npages << PAGE_SHIFT);
+		found->caller = _RET_IP_;
+		*dst = found;
+		return 0;
+	}
+	err = pvrsgx_kobj_new(sdev, dst, range, size, 0, vm);
+	if (!err) {
+		(*dst)->caller = _RET_IP_;
+		(*dst)->transfer = transfer;
+	}
+	return err;
+}
+
+/*
+ * A job's object, at the job's free: kept in @c for a later job of the
+ * context if a command may have named it and there is room, as
+ * pvrsgx_kobj_drop_sent() otherwise. A device that is lost keeps nothing.
+ */
+void pvrsgx_kobj_drop_cached(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *c,
+			     struct pvrsgx_kobj **o, bool sent)
+{
+	struct pvrsgx_kobj *k = *o;
+	bool kept = false;
+
+	if (IS_ERR_OR_NULL(k))
+		return;
+	if (sent && !k->pack && !READ_ONCE(sdev->lost)) {
+		mutex_lock(&sdev->kobj_lock);
+		if (c->count < PVRSGX_KOBJ_CACHE_MAX) {
+			k->grave_seq = k->transfer ? sdev->transfers_submitted :
+				       sdev->renders_submitted;
+			k->grave_restarts = READ_ONCE(sdev->restarts);
+			list_add_tail(&k->cached, &c->idle);
+			c->count++;
+			kept = true;
+		}
+		mutex_unlock(&sdev->kobj_lock);
+	}
+	if (kept)
+		*o = NULL;
+	else
+		pvrsgx_kobj_drop_sent(sdev, o, sent);
 }
 
 /* A kernel object into *dst, which stays NULL on failure. */

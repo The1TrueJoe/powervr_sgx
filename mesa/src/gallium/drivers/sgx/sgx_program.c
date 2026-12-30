@@ -2142,15 +2142,19 @@ cmp_varying(const void *a, const void *b)
  * well; otherwise it keeps one F32 row, as before. */
 #define SGX_GLSL_ES3_VERSION 300 /* GLSL ES 3.00's nir info.glsl_version */
 
+/* flat_floats: a highp flat float splits too (sgx_split_flat_float); not
+ * on a host-tiled core, whose draw gives each corner the provoking vertex's
+ * value and runs no split set (ht_finish_fs) */
 static bool
-split_integer(const nir_shader *nir, const nir_variable *var, bool narrow, bool usse2)
+split_integer(const nir_shader *nir, const nir_variable *var, bool narrow, bool usse2,
+              bool flat_floats)
 {
    const bool ints = !usse2 || (sgx_drv_debug & SGX_DEBUG_NATIVE_INTS) ||
                      (nir->info.glsl_es && nir->info.glsl_version >= SGX_GLSL_ES3_VERSION);
 
    return (narrow ? sgx_split_integer_varying_narrowing(var)
                   : sgx_split_integer_varying(var)) ||
-          (ints && sgx_split_flat_float(var));
+          (ints && flat_floats && sgx_split_flat_float(var));
 }
 
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
@@ -2287,7 +2291,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      if (!split_integer(nir, vars[i], narrow, pack_shared))
+      if (!split_integer(nir, vars[i], narrow, pack_shared, legacy_flat))
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -2336,7 +2340,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
        * are converted to a single F32 dword by the compiler (emit_i2f /
        * emit_f2i) and keep their declared precision */
-      bool split = split_integer(nir, var, narrow, pack_shared);
+      bool split = split_integer(nir, var, narrow, pack_shared, legacy_flat);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */
@@ -2763,6 +2767,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    memset(p, 0, sizeof(*p));
    memset(slot_of_set, 0xff, sizeof(slot_of_set));
    memset(so->ht_slot, 0xff, sizeof(so->ht_slot));
+   so->ht_flat = 0;
    if (out->stage != MESA_SHADER_FRAGMENT)
       why = "a vertex program";
    else if (out->writes_depth || out->n_code1)
@@ -2777,8 +2782,18 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       const struct sgx_varying *v = &vary->v[i];
       unsigned slot;
 
-      if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
+      unsigned b;
+
+      /* a built-in one (gl_Color, gl_TexCoord[]): the draw finds it by its
+       * own location in the vertex shader's outputs */
+      if (!v->split && sscanf(v->name, SGX_LEGACY_NAME "%u", &b) == 1 &&
+          b < SGX_LEGACY_CLIP) {
+         slot = SGX_HT_SLOT_BUILTIN | legacy_slots[b];
+      } else if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
          why = "a built-in varying";
+         if (sgx_drv_debug & SGX_DEBUG_NIR)
+            fprintf(stderr, "sgx: host-tiled program: varying %s%s not run\n", v->name,
+                    v->split ? " (split)" : "");
          break;
       }
       for (unsigned r = 0; r < v->rows && v->set + r < SGX_MAX_SETS; r++)
@@ -2808,7 +2823,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          slot_of_set[0] = SGX_HT_SLOT_PNTC;
       if (fragcoord && set < ARRAY_SIZE(set_used))
          slot_of_set[set] = SGX_HT_SLOT_FRAGCOORD;
-      if (it->f16 || it->flat || it->pa != pa ||
+      if (it->f16 || (it->flat && it->sample) || it->pa != pa ||
           (it->sample ? it->proj || it->regs != 1 : it->regs != it->comps)) {
          why = it->sample ? "a projected texture sample" : "an iteration not plain F32";
          break;
@@ -2818,6 +2833,10 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          why = "more varyings than five sets";
          break;
       }
+      /* flat (a flat-shaded gl_Color): iterated as the others, each corner
+       * given the provoking vertex's values (sgx_draw530.c) */
+      if (it->flat)
+         so->ht_flat |= 1u << set;
       if (it->sample) {
          /* a sample of the set's x and y (the TSP's set 2k): the raw texel
           * into one pa register.  DOUTI b0-3 the sample's set, b8 set, b12-15
@@ -8400,10 +8419,11 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (vertex && !screen->core->host_tiled)
       sgx_nir_sanitize_nan_varyings(nir);
    /* (names the variables the way the list does) */
+   /* (no color set on a host-tiled core: its draw makes a set flat) */
    assign_varyings(nir, &vary, false, !screen->core->host_tiled,
                    screen->core->host_tiled || nir->info.separate_shader,
                    screen->core->usse == SGX_USSE2,
-                   screen->core->usse != SGX_USSE2);
+                   screen->core->usse != SGX_USSE2 && !screen->core->host_tiled);
    vary.n_sum = n_sum;
    memcpy(vary.sum, sums, n_sum * sizeof(sums[0]));
    bool sprite = fs_vary && fs_vary->point_size;
@@ -9853,6 +9873,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
            struct pipe_sampler_state *const *samplers, struct tex_key *k)
 {
    bool any_swz = false, any_buf = false, any_cmp = false, host_tiled = false;
+   bool any_compare = false;
    unsigned unit;
 
    memset(k, 0, sizeof(*k));
@@ -10203,8 +10224,10 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
           * lower_shadow_in_shader): PIPE_FUNC + 1, 0 LEQUAL.  Every shadow
           * unit's, as that program compares its 2D samples there too;
           * cleared below where the compares are the sampler's */
-         if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE)
+         if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE) {
             k->compare[unit] = ss->compare_func + 1;
+            any_compare = true;
+         }
          /* a shadow sample: a fixed-point depth's reference is clamped (an
           * F32 one's isn't), and a LINEAR sampler's four comparisons are the
           * shader's (lower_shadow_sample, lower_shadow_filter) */
@@ -10293,7 +10316,8 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
     * its GL_CLAMP axes keep the edge clamp (the taps would put the border
     * in past the edge) */
    k->border_lin &= ~k->srgb_filter;
-   for (unsigned u = 0; u < SGX_K_BORDER_UNITS; u++) {
+   /* (each pass below only clears: with nothing to clear it is skipped) */
+   for (unsigned u = 0; k->gl_clamp && u < SGX_K_BORDER_UNITS; u++) {
       if (!(k->border_lin >> u & 1)) {
          k->border &= ~(k->gl_clamp & (7ull << (3 * u)));
          k->gl_clamp &= ~(7ull << (3 * u));
@@ -10302,7 +10326,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
    /* (depth alone, as before: a depth unit is not B, G, R, A either) */
    /* (a .pcf compare's function is T3's: no variant a function, but where
     * the program compares with the border, lower_shadow_border) */
-   if (!any_cmp && !host_tiled) {
+   if (any_compare && !any_cmp && !host_tiled) {
       for (unsigned u = 0; u < PIPE_MAX_SAMPLERS; u++) {
          if (u >= SGX_K_BORDER_UNITS || !(k->border >> (3 * u) & 7))
             k->compare[u] = 0;
