@@ -1101,8 +1101,8 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    /* a depth texture's F32 words, where 0x12 isn't F32 (ht_depth_bytes):
     * read as BGRA8 bytes and put back together in the program
     * (sgx_program.c lower_ht_depth), NEAREST: bytes can't be mixed */
-   bool depth = sgx_screen(ctx->base.screen)->core->ht_depth_bytes &&
-                sgx_tex_depth(view->texture->format);
+   const bool dtex = sgx_tex_depth(view->texture->format);
+   bool depth = sgx_screen(ctx->base.screen)->core->ht_depth_bytes && dtex;
 
    if (depth)
       t->t1_format = 0x0c;
@@ -1117,7 +1117,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       t->linear = t->min_linear = t->mip_linear = false;
    /* its words are rows of align(w, 32) (sgx_tex_words), not twiddled,
     * unless they are a twiddled chain (sgx_tex_word_chain) */
-   if (depth && !sgx_tex_word_chain(view->texture)) {
+   if (dtex && !sgx_tex_word_chain(view->texture)) {
       if (ALIGN_POT(w, 32) != ALIGN_POT(w, sgx_tex_row_align(view->texture->screen)))
          return false;
       t->mips = t->mip_linear = false;
@@ -1125,7 +1125,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (atlas)
       t->wrap_s = t->wrap_t = ht_wrap(PIPE_TEX_WRAP_CLAMP_TO_EDGE);
    if (res->texture) {
-      t->twiddled = cube || (depth ? sgx_tex_word_chain(view->texture)
+      t->twiddled = cube || (dtex ? sgx_tex_word_chain(view->texture)
                                    : sgx_tex_twiddled(view->texture, w, h));
       t->va = res->bo.va + sgx_tex_offset(view->texture, base, 0);
       /* a cube with levels sampled without mipmaps: its faces are a chain
