@@ -47,6 +47,7 @@ enum pvrsgx_krange {
 };
 
 struct clk_bulk_data;
+struct devfreq;
 struct firmware;
 struct pvrsgx_core_info;
 struct reset_control;
@@ -225,6 +226,9 @@ struct pvrsgx_device {
 		/** @soc.on: Clocks enabled and the reset deasserted. */
 		bool on;
 	} soc;
+
+	/** @devfreq: Picks the core clock's rate (pvrsgx_devfreq_init()), or NULL. */
+	struct devfreq *devfreq;
 
 	/** @part: This board's part: its window's place and its power. */
 	const struct pvrsgx_part *part;

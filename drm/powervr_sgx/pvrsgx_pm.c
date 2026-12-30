@@ -3,7 +3,11 @@
 
 #include <drm/drm_print.h>
 
+#include <linux/clk.h>
+#include <linux/devfreq.h>
+#include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 
 #include "pvrsgx_ccb.h"
 #include "pvrsgx_device.h"
@@ -216,6 +220,103 @@ const struct dev_pm_ops pvrsgx_pm_ops = {
 	SYSTEM_SLEEP_PM_OPS(pvrsgx_suspend, pvrsgx_resume)
 	RUNTIME_PM_OPS(pvrsgx_runtime_suspend, pvrsgx_runtime_resume, NULL)
 };
+
+#if IS_ENABLED(CONFIG_PM_DEVFREQ)
+/*
+ * The core clock's rate, on a device tree SoC whose GPU node has an operating
+ * point table. The clock may only change while it is off (the MT8377's mux
+ * refuses otherwise), and the microkernel's timer follows it, so a change is a
+ * runtime suspend and resume with the new rate between them, once the jobs on
+ * the GPU are done. That costs a microkernel start: enough for a limit set by
+ * the thermal framework or the user, too much for a governor that follows the
+ * load, so no load is reported.
+ */
+static int pvrsgx_devfreq_target(struct device *dev, unsigned long *freq, u32 flags)
+{
+	struct pvrsgx_device *sdev = dev_get_drvdata(dev);
+	struct dev_pm_opp *opp;
+	int err, resume_err;
+
+	opp = devfreq_recommended_opp(dev, freq, flags);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+	err = 0;
+	if (clk_get_rate(sdev->soc.core_clk) == *freq)
+		goto put_opp;
+
+	/* Awake throughout, so that neither runtime PM callback runs meanwhile. */
+	err = pvrsgx_power_get(sdev);
+	if (err)
+		goto put_opp;
+	err = pvrsgx_job_quiesce(sdev);
+	if (err)
+		goto put_power;
+	err = pvrsgx_runtime_suspend(dev);
+	if (!err) {
+		err = dev_pm_opp_set_opp(dev, opp);
+		/* At the old rate when the new one was refused. */
+		resume_err = pvrsgx_runtime_resume(dev);
+		if (resume_err) {
+			drm_err(&sdev->base, "no clocks after a rate change: device lost\n");
+			sdev->lost = true;
+			err = resume_err;
+		}
+	}
+	pvrsgx_job_unquiesce(sdev);
+put_power:
+	pvrsgx_power_put(sdev, 1);
+put_opp:
+	dev_pm_opp_put(opp);
+	return err;
+}
+
+static int pvrsgx_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
+{
+	struct pvrsgx_device *sdev = dev_get_drvdata(dev);
+
+	*freq = clk_get_rate(sdev->soc.core_clk);
+	return 0;
+}
+
+/* After probe: the first change may come at once, and stops and starts the GPU. */
+int pvrsgx_devfreq_init(struct pvrsgx_device *sdev)
+{
+	struct device *dev = sdev->base.dev;
+	struct devfreq_dev_profile *profile;
+	struct devfreq *df;
+	int err;
+
+	if (sdev->hw_only || !sdev->soc.core_clk ||
+	    !device_property_present(dev, "operating-points-v2"))
+		return 0;
+	err = devm_pm_opp_set_clkname(dev, "core");
+	if (err)
+		return err;
+	err = devm_pm_opp_of_add_table(dev);
+	if (err)
+		return err;
+	profile = devm_kzalloc(dev, sizeof(*profile), GFP_KERNEL);
+	if (!profile)
+		return -ENOMEM;
+	profile->initial_freq = clk_get_rate(sdev->soc.core_clk);
+	profile->target = pvrsgx_devfreq_target;
+	profile->get_cur_freq = pvrsgx_devfreq_get_cur_freq;
+	profile->is_cooling_device = device_property_present(dev, "#cooling-cells");
+	df = devfreq_add_device(dev, profile, DEVFREQ_GOV_PERFORMANCE, NULL);
+	if (IS_ERR(df))
+		return PTR_ERR(df);
+	sdev->devfreq = df;
+	return 0;
+}
+
+/* Before remove and shutdown, while the GPU can still be stopped and started. */
+void pvrsgx_devfreq_fini(struct pvrsgx_device *sdev)
+{
+	if (sdev->devfreq)
+		devfreq_remove_device(sdev->devfreq);
+	sdev->devfreq = NULL;
+}
+#endif
 
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_KUNIT_TEST)
 #include "tests/pvrsgx_pm_test.c"

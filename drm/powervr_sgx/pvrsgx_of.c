@@ -593,6 +593,7 @@ static int pvrsgx_of_probe(struct platform_device *pdev)
 {
 	const struct pvrsgx_of_soc *soc = device_get_match_data(&pdev->dev);
 	const char *param;
+	int err;
 
 	/* A gated core is left alone: no clock, reset or register is touched. */
 	if (!pvrsgx_core_enabled(soc->core, &param)) {
@@ -600,7 +601,14 @@ static int pvrsgx_of_probe(struct platform_device *pdev)
 			 soc->core, param);
 		return -ENODEV;
 	}
-	return soc->probe(pdev, soc);
+	err = soc->probe(pdev, soc);
+	if (err)
+		return err;
+	/* The GPU runs without it, at the rate it was left at. */
+	err = pvrsgx_devfreq_init(platform_get_drvdata(pdev));
+	if (err)
+		dev_warn(&pdev->dev, "no frequency scaling (%d)\n", err);
+	return 0;
 }
 
 /*
@@ -615,6 +623,7 @@ static void pvrsgx_of_remove(struct platform_device *pdev)
 
 	if (!sdev)
 		return;
+	pvrsgx_devfreq_fini(sdev);
 	pvrsgx_remove_common(sdev);
 	if (power_off_on_unload)
 		pvrsgx_of_power_off(sdev);
@@ -627,6 +636,8 @@ static void pvrsgx_of_shutdown(struct platform_device *pdev)
 {
 	struct pvrsgx_device *sdev = platform_get_drvdata(pdev);
 
+	if (sdev)
+		pvrsgx_devfreq_fini(sdev);
 	pvrsgx_shutdown_common(sdev);
 	if (sdev)
 		pvrsgx_of_power_off(sdev);
