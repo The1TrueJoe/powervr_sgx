@@ -241,8 +241,9 @@ reported that the driver doesn't run:
   texel buffers or timestamps.
 - Every feature is false, `robustBufferAccess` included: the driver is not conformant.
 - One heap with one memory type: device-local, host-visible and coherent.
-- Formats: `B8G8R8A8` and `R8G8B8A8` (UNORM and SRGB) as color attachments with blending,
-  sampled images and transfer sources and destinations. `D16_UNORM`, `X8_D24_UNORM_PACK32`
+- Formats: `B8G8R8A8` and `R8G8B8A8` UNORM as color attachments with blending, and both with
+  SRGB as sampled images (the SRGB ones only sampled, decoded in the shader), and transfer
+  sources and destinations. `D16_UNORM`, `X8_D24_UNORM_PACK32`
   and `D32_SFLOAT` as depth attachments. `R32` to `R32G32B32A32` in `SFLOAT`, `UINT` and
   `SINT` as vertex buffers. No `BLIT_SRC`/`BLIT_DST`, so GTK never calls `vkCmdBlitImage`
   and makes no mipmaps.

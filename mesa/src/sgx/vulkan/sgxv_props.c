@@ -120,7 +120,7 @@ sgxv_props_fill(const struct sgx_core *core,
    /* the coordinate sets a pixel task iterates, four components each */
    p->maxVertexOutputComponents = core->fs_inputs * SGXV_VEC4_COMPONENTS;
    p->maxFragmentInputComponents = core->fs_inputs * SGXV_VEC4_COMPONENTS;
-   /* one 32-bit output per pixel (docs/VULKAN.md, blocker 3) */
+   /* one 32-bit output per pixel (docs/porting/vulkan-sgx544.md, blocker 3) */
    p->maxFragmentOutputAttachments = 1;
    p->maxFragmentDualSrcAttachments = 0;
    p->maxFragmentCombinedOutputResources = 1;
@@ -176,7 +176,7 @@ sgxv_props_fill(const struct sgx_core *core,
    p->optimalBufferCopyRowPitchAlignment = SGXV_COPY_PITCH_ALIGN;
    p->nonCoherentAtomSize = SGXV_ATOM_BYTES;
 
-   /* sparse: none (docs/VULKAN.md) */
+   /* sparse: none (docs/porting/vulkan-sgx544.md) */
    p->sparseResidencyStandard2DBlockShape = false;
 
    /* the UUIDs: this build of the driver, and this core */
@@ -195,7 +195,7 @@ sgxv_features_fill(const struct sgx_core *core, struct vk_features *f)
 {
    /* Everything Vulkan 1.0 leaves optional is off, and so is the one feature it
     * requires: robustBufferAccess, since the MMU faults where the spec wants a
-    * discarded access (docs/VULKAN.md, blocker 7). The driver is not
+    * discarded access (docs/porting/vulkan-sgx544.md, blocker 7). The driver is not
     * conformant. */
    (void)core;
    memset(f, 0, sizeof(*f));
