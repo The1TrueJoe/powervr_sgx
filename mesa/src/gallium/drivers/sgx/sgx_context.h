@@ -484,6 +484,7 @@ struct sgx_pipe_shader {
    const char *ht_why; /* else why not (ht_finish_fs) */
    int8_t ht_plane; /* with ht_prog.doutu1: a discard's depth plane's pa */
    uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC, _FRAGCOORD, _BUILTIN | loc */
+   uint8_t ht_flat; /* its flat sets: the draw gives them the provoking vertex's values */
    uint8_t ht_tex_unit[SGXWS_HT_MAX_SAMPLES]; /* ht_prog.tex[k]'s sampler unit */
    unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;

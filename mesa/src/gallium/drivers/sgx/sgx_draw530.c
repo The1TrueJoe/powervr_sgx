@@ -47,6 +47,7 @@ struct ht_stage {
    int pos;  /* the position output */
    int col;  /* the color's output (a varying color), else -1 */
    int flat; /* flat: the provoking vertex, else -1 */
+   uint8_t flat_sets; /* a program's sets taken from it (sgx_pipe_shader.ht_flat) */
    bool textured; /* col is the texture coordinates' output */
    int tcol;      /* textured: the color's output it's multiplied by, else -1 */
    struct sgxws_ht_tex tex;
@@ -250,9 +251,12 @@ ht_load(const struct ht_stage *st, const struct vertex_header *vh,
    if (st->prog) {
       static const float zero[4];
 
-      for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++)
-         memcpy(v->v + 4 + 4 * s, st->set_out[s] >= 0 ? vh->data[st->set_out[s]] : zero,
+      for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++) {
+         const struct vertex_header *from = pv && (st->flat_sets >> s & 1) ? pv : vh;
+
+         memcpy(v->v + 4 + 4 * s, st->set_out[s] >= 0 ? from->data[st->set_out[s]] : zero,
                 4 * sizeof(float));
+      }
       return 2 * st->prog_hw.n_sets;
    }
    if (st->textured) {
@@ -633,7 +637,23 @@ ht_vb_tri(struct ht_render *r, unsigned i0, unsigned i1, unsigned i2)
       if (face & r->cull)
          return;
    }
-   if (st->prog) {
+   if (st->prog && st->flat_sets && st->flat >= 0) {
+      /* the flat sets: the provoking vertex's */
+      const struct sgxws_ht_vert *pv = v[st->flat];
+      const unsigned n = 2 * st->prog_hw.n_sets;
+      float a[3][2 * SGXWS_HT_MAX_SETS];
+      struct sgxws_ht_vert f[3] = {*v[0], *v[1], *v[2]};
+      const struct sgxws_ht_vert *fv[3] = {&f[0], &f[1], &f[2]};
+
+      for (int i = 0; i < 3; i++) {
+         memcpy(a[i], v[i]->attr, n * sizeof(float));
+         for (unsigned s = 0; 4 * s < n; s++)
+            if (st->flat_sets >> s & 1)
+               memcpy(a[i] + 4 * s, pv->attr + 4 * s, MIN2(4, n - 4 * s) * sizeof(float));
+         f[i].attr = a[i];
+      }
+      ht_prog_tri(st, fv);
+   } else if (st->prog) {
       ht_prog_tri(st, v);
    } else if (st->textured) {
       st->err = sgxws_ht_tri_tex(st->ctx->hw, v, &st->tex, st->tcol >= 0);
@@ -1210,6 +1230,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return;
    st = ctx->ht_stage;
    st->col = st->flat = -1;
+   st->flat_sets = 0;
    st->wide = NULL;
    /* the scissor, when it leaves out part of the target: the visible bit
     * (ht_scissor), or a cut (ht_put) for a draw that may write depth or
@@ -1458,6 +1479,10 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                                 fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD
                              ? -1
                              : find_output(draw, ht_slot_loc(fs->ht_slot[s]));
+      if (st->prog && fs->ht_flat) {
+         st->flat_sets = fs->ht_flat;
+         st->flat = ctx->rasterizer->base.flatshade_first ? 0 : 2;
+      }
       if (st->textured)
          ht_use_texture(ctx, fs->tex_unit);
       for (unsigned k = 0; st->prog && k < st->prog_hw.n_tex; k++)

@@ -2763,6 +2763,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    memset(p, 0, sizeof(*p));
    memset(slot_of_set, 0xff, sizeof(slot_of_set));
    memset(so->ht_slot, 0xff, sizeof(so->ht_slot));
+   so->ht_flat = 0;
    if (out->stage != MESA_SHADER_FRAGMENT)
       why = "a vertex program";
    else if (out->writes_depth || out->n_code1)
@@ -2815,7 +2816,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          slot_of_set[0] = SGX_HT_SLOT_PNTC;
       if (fragcoord && set < ARRAY_SIZE(set_used))
          slot_of_set[set] = SGX_HT_SLOT_FRAGCOORD;
-      if (it->f16 || it->flat || it->pa != pa ||
+      if (it->f16 || (it->flat && it->sample) || it->pa != pa ||
           (it->sample ? it->proj || it->regs != 1 : it->regs != it->comps)) {
          why = it->sample ? "a projected texture sample" : "an iteration not plain F32";
          break;
@@ -2825,6 +2826,10 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          why = "more varyings than five sets";
          break;
       }
+      /* flat (a flat-shaded gl_Color): iterated as the others, each corner
+       * given the provoking vertex's values (sgx_draw530.c) */
+      if (it->flat)
+         so->ht_flat |= 1u << set;
       if (it->sample) {
          /* a sample of the set's x and y (the TSP's set 2k): the raw texel
           * into one pa register.  DOUTI b0-3 the sample's set, b8 set, b12-15
