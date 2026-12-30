@@ -335,6 +335,55 @@ ring_chunk(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t bytes)
    return 0;
 }
 
+/* A ring's chunks in all slots together: past this, a slot that needs a chunk
+ * waits for the oldest render that holds one and takes it over, rather than
+ * make another (a chunk new to the process costs ~5 ms a MB to map
+ * write-combined, again to free).  Only frames over ~5 MB meet it: two of
+ * those in flight keep the GPU busy, as each takes it tens of ms. */
+#define RING_SLOTS_CAP_BYTES 0x2000000u
+
+static int slot_wait(struct sgxws_ctx *c, unsigned i, unsigned ms);
+
+static void
+ring_slot_free(struct sgxws_ctx *c, struct sgxws_ring_slot *s)
+{
+   for (unsigned i = 0; i < s->n; i++)
+      sgxws_bo_free(c->dev, &s->bo[i]);
+   s->n = 0;
+   s->bytes = 0;
+}
+
+/* the current slot (empty) under the cap with a chunk of r->want: the oldest
+ * slots' chunks, once their renders are done, its own or freed */
+static void
+ring_slot_cap(struct sgxws_ctx *c, struct sgxws_ring *r)
+{
+   struct sgxws_ring_slot *s = &r->slot[c->slot];
+   uint32_t held = 0;
+
+   if (c->dev->no_ring_cap)
+      return;
+   for (unsigned i = 0; i < c->slots; i++)
+      held += r->slot[i].bytes;
+   /* oldest first: the slot after this one was kicked longest ago */
+   for (unsigned n = 1; n < c->slots && held + r->want > RING_SLOTS_CAP_BYTES; n++) {
+      unsigned j = (c->slot + n) % c->slots;
+      struct sgxws_ring_slot *o = &r->slot[j];
+
+      if (!o->n || slot_wait(c, j, 2000))
+         continue;
+      held -= o->bytes;
+      if (!s->n && o->n == 1 && o->bytes >= r->want) {
+         struct sgxws_ring_slot t = *s;
+
+         *s = *o;
+         *o = t;
+      } else {
+         ring_slot_free(c, o);
+      }
+   }
+}
+
 /* the slot's render is done: its chunks, as one */
 static int
 ring_slot_reset(struct sgxws_ctx *c, struct sgxws_ring *r)
@@ -349,10 +398,14 @@ ring_slot_reset(struct sgxws_ctx *c, struct sgxws_ring *r)
       r->used = 0x100;
       return 0;
    }
-   for (unsigned i = 0; i < s->n; i++)
-      sgxws_bo_free(c->dev, &s->bo[i]);
-   s->n = 0;
-   s->bytes = 0;
+   ring_slot_free(c, s);
+   ring_slot_cap(c, r);
+   if (s->n) {
+      r->bo = s->bo[0];
+      r->size = r->hi = s->bytes;
+      r->used = 0x100;
+      return 0;
+   }
    /* the other slots at the size a large frame grew to may leave the heap without room for this one
     * at it: a smaller one then, for the slots after it too, and a frame past it takes more chunks or
     * is split */
@@ -554,6 +607,41 @@ code_chunk_size(const struct sgxws_dev *d, uint32_t need)
 /* a wait for a kick whose code's place is needed */
 #define CODE_WAIT_MS 2000
 
+/* the last kick that may run a chunk's programs: one freed while no frame is open, or the SGX544's
+ * open frame has no draw yet, ran only in the kicks made */
+static uint32_t
+code_last_seq(const struct sgxws_ctx *c, const struct sgxws_code_chunk *k)
+{
+   if (k->free_seq == sgxws_next_seq(c) &&
+       (!c->rt || (c->s544 && !sgxws_544_has_draws(c))))
+      return c->kicks;
+   return k->free_seq;
+}
+
+/* give the heap back every chunk no program lives in and no kick still
+ * runs from: a chunk sized for a big program, emptied, holds the heap's
+ * space that a new chunk of another size needs.  The number given back. */
+static unsigned
+code_release_idle(struct sgxws_ctx *c, struct sgxws_code *code)
+{
+   unsigned kept = 0, released = 0;
+
+   for (unsigned i = 0; i < code->n; i++) {
+      struct sgxws_code_chunk *k = code->chunk[i];
+
+      if (!k->live && !sgxws_seq_after(code_last_seq(c, k), c->done_seq)) {
+         sgxws_bo_free(c->dev, &k->r.bo);
+         free(k);
+         released++;
+         continue;
+      }
+      code->chunk[kept++] = k;
+   }
+   code->n = kept;
+   code->cur = kept ? kept - 1 : 0;
+   return released;
+}
+
 /* room for size bytes of code: the current chunk, an emptied one, a new one,
  * or one waited for; NULL when the heap is full of live programs */
 static struct sgxws_code_chunk *
@@ -573,11 +661,8 @@ code_room(struct sgxws_ctx *c, struct sgxws_code *code, uint32_t size)
          k = code->chunk[i];
          if (k->live || k->r.size - 0x100 < need)
             continue;
-         uint32_t seq = k->free_seq;
+         uint32_t seq = code_last_seq(c, k);
 
-         /* freed with no draw in the frame yet: the kick before is the last that runs it */
-         if (seq == sgxws_next_seq(c) && c->s544 && !sgxws_544_has_draws(c))
-            seq = c->kicks;
          if (sgxws_seq_after(seq, c->done_seq)) {
             /* the second pass waits, the heap being full, for a kick that
              * was made (not the frame being recorded) */
@@ -596,7 +681,10 @@ code_room(struct sgxws_ctx *c, struct sgxws_code *code, uint32_t size)
 
       if (k && grown) {
          code->chunk = grown;
-         if (chunk && code_chunk_init(c->dev, k, code->heap, chunk)) {
+         /* no place for a new chunk: the idle ones go back to the heap first */
+         if (chunk && (code_chunk_init(c->dev, k, code->heap, chunk) ||
+                       (code_release_idle(c, code) &&
+                        code_chunk_init(c->dev, k, code->heap, chunk)))) {
             code->chunk[code->n] = k;
             code->cur = code->n++;
             return k;
@@ -920,8 +1008,15 @@ pds_emit(struct sgxws_ring *r, const struct pds *p, uint32_t *rows_out)
       *rows_out = rows;
    if (mm) {
       unsigned i = mm->n < SGXWS_PDS_MEMO ? mm->n++ : mm->next++ % SGXWS_PDS_MEMO;
+      struct pds *q = &mm->e[i].p;
 
-      mm->e[i].p = *p;
+      /* the words in use, all the lookup compares (not the whole 780 bytes) */
+      q->n0 = p->n0;
+      q->n1 = p->n1;
+      q->nc = p->nc;
+      memcpy(q->ds0, p->ds0, p->n0 * 4);
+      memcpy(q->ds1, p->ds1, p->n1 * 4);
+      memcpy(q->code, p->code, p->nc * 4);
       mm->e[i].va = m.va;
       mm->e[i].rows = rows;
    }
@@ -1133,6 +1228,7 @@ sgxws_dev_create(int fd, const struct sgxws_dev_options *opts)
    d->frame_gap_us = opts->frame_gap_us;
    d->state_always = opts->state_always;
    d->grow_rings = opts->grow_rings;
+   d->no_ring_cap = opts->no_ring_cap;
    /* six: the next frame records while this one renders when a frame is
     * up to four renders (a game's two or three, plus a recorder's blit and
     * pack: Minecraft with capture went from 13 to 17 fps against four).
@@ -1838,6 +1934,13 @@ const struct sgxws_bo *
 sgxws_target_bo(const struct sgxws_ctx *c)
 {
    return c->rt ? c->target.bo : NULL;
+}
+
+/* the frame being recorded is rt's, into va: sgxws_begin would go on with it */
+bool
+sgxws_goes_on(const struct sgxws_ctx *c, const struct sgxws_rt *rt, uint32_t va)
+{
+   return c->rt == rt && c->target.va == va;
 }
 
 int
@@ -3151,6 +3254,14 @@ sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms)
 
    c->ns_flush += sgxws_now_ns() - t0;
    return e;
+}
+
+void
+sgxws_drop_frame(struct sgxws_ctx *c)
+{
+   /* (the SGX544's recorded draws; the next begin starts the frame over on the others) */
+   if (c->s544 && sgxws_544_has_draws(c))
+      sgxws_544_begin(c);
 }
 
 /* the pre-pass lane's frame state and VDM ring for the frame's, or back */

@@ -197,6 +197,10 @@ static const struct debug_named_value sgx_drv_debug2_options[] = {
     "SGX544: a uniform component whose value moves keeps its value class in the program's value "
     "signature (its sign, and each special constant it passes through such as 0.25 or 1.0, a "
     "new template of two probe compiles and a compile), not one class for all of them"},
+   {"nobeginsame", SGX_DEBUG2_NO_BEGIN_SAME,
+    "a draw into the frame being recorded works out its target again, as one that begins a frame does, rather than taking the last draw's"},
+   {"noringcap", SGX_DEBUG2_NO_RING_CAP,
+    "a frame ring's chunks in all slots together are not held to 32 MB: each slot makes its own, as before, not one taken over from the oldest slot once its render is done"},
    {"nodiskcache", SGX_DEBUG2_NO_DISK_CACHE,
     "SGX544: no on-disk cache of compiled programs"},
    {"nospecearly", SGX_DEBUG2_NO_SPEC_EARLY,
@@ -1235,6 +1239,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
       .slots = debug_get_option_sgx_slots(),
       .state_always = debug_get_option_sgx_state_always(),
       .grow_rings = !(sgx_drv_debug & SGX_DEBUG_NO_GROW_RINGS),
+      .no_ring_cap = (sgx_drv_debug2 & SGX_DEBUG2_NO_RING_CAP) != 0,
       .pb_pages = debug_get_option_sgx_pb_pages(),
       .fprint = (sgx_drv_debug2 & (SGX_DEBUG2_FPRINT | SGX_DEBUG2_NOSUBMIT)) != 0,
       .nosubmit = (sgx_drv_debug2 & SGX_DEBUG2_NOSUBMIT) != 0,

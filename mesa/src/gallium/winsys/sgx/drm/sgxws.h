@@ -610,6 +610,7 @@ struct sgxws_dev_options {
                              render at its end (0: one kick a frame) */
    bool state_always;     /* every draw its own programs and TA state */
    bool grow_rings;       /* frame rings start small and grow (sgx_frame.c) */
+   bool no_ring_cap;      /* SGX_DEBUG=noringcap: no cap on a ring's chunks over all slots */
    unsigned pb_pages;     /* the parameter buffer's size; the device's first
                              render context sizes it for everyone (0: the
                              kernel's default) */
@@ -781,6 +782,9 @@ uint32_t sgxws_f16(float x);
  * Recording into another target first flushes the current frame. */
 int sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
                 const struct sgxws_target *t);
+/* The frame being recorded is rt's, into va (sgxws_begin would go on) */
+bool sgxws_goes_on(const struct sgxws_ctx *c, const struct sgxws_rt *rt,
+                   uint32_t va);
 bool sgxws_recording(struct sgxws_ctx *c);
 /* The frame being recorded needn't store its depth and stencil (on): their
  * contents are undefined (invalidate_resource).  Off again when something is
@@ -928,6 +932,9 @@ void sgxws_ht_const_mem(struct sgxws_ctx *c, const struct sgxws_const_mem *m,
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */
 int sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms);
+/* drop the frame being recorded without submitting it (a replay that failed part way): its
+ * draws go, so the programs freed since the last kick are free once that kick is done */
+void sgxws_drop_frame(struct sgxws_ctx *c);
 /* wait for every submitted render.  On a core that isn't host-tiled the
  * waits go on past timeout_ms while jobs finish (frame_wait) */
 int sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms);

@@ -982,6 +982,15 @@ struct sgx_context {
     * NULL while the frame's is unbound (begin_frame keeps the frame) */
    struct sgxws_rt *recording_rt;
    struct sgx_resource *bound_zs;
+   /* What the last begin_frame into a color buffer of its own was given
+    * and worked out (begin_same): the buffer, its memory, the image, the
+    * framebuffer's size and samples, the render's size and the target's
+    * address.  res NULL: none to go on from. */
+   struct sgx_begin_key {
+      struct sgx_resource *res;
+      uint32_t bo_va, va, rw, rh;
+      unsigned level, layer, plane, fb_w, fb_h, cbuf_samples, samples;
+   } bf;
    /* The volume whose layer the framebuffer renders into, and that layer:
     * the PBE can't write a volume's interleaved slices, so the renders go to
     * the volume's 2D stand-in (sgx_resource.vol_rt), which holds the layer
