@@ -3,10 +3,15 @@
 # zig's linker driver wants "-Wl,--version-script=FILE" in one argument;
 # meson passes it as two, and passes -Wl,-O1, which zig rejects.
 # A shared library gets dso_fini.c (crtbeginS.o's __cxa_finalize call).
+# It gets a build ID too: meson finds no linker argument for one, for zig rejects the
+# -Wl,--fatal-warnings it tries them with (the shader cache's key holds the ID).
+# A shared library without a version script of its own gets zig-rt-local.map, which keeps zig's
+# compiler-rt local to it.
 mode=$1; target=$2; shift 2
-n=$#; prev=; fini=
+n=$#; prev=; fini=; shared=; own_script=
 for a in "$@"; do
-	[ "$a" = -shared ] && fini="-x c -fno-sanitize=all $(dirname "$0")/dso_fini.c -x none"
+	case "$a" in *--version-script*) own_script=1 ;; esac
+	[ "$a" = -shared ] && shared=1 && fini="-Wl,--build-id=sha1 -x c -fno-sanitize=all $(dirname "$0")/dso_fini.c -x none"
 	if [ -n "$prev" ]; then set -- "$@" "$prev=$a"; prev=; continue; fi
 	case "$a" in
 	-Wl,--version-script|-Wl,--dynamic-list) prev=$a ;;
@@ -15,4 +20,8 @@ for a in "$@"; do
 	esac
 done
 shift $n
+# a shared library without a version script of its own keeps zig's compiler-rt to itself (zig-rt-local.map);
+# --undefined-version, for a library that pulls in none of the names the map lists
+[ -n "$shared" ] && [ -z "$own_script" ] &&
+	set -- "$@" "-Wl,--version-script=$(dirname "$0")/zig-rt-local.map" -Wl,--undefined-version
 exec zig "$mode" -target "$target" -g0 "$@" $fini
