@@ -62,8 +62,9 @@ struct ht_stage {
    bool indexed; /* the draw's indices: only these take the vbuf path, where
                     shared vertices are made once (a list costs more there) */
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
-   bool vp_cut; /* cut to scissor[], visible bit or not: GLES points and
-                   lines, unclipped in x and y (ht_draw) */
+   float cut[4]; /* what ht_put cuts to: the scissor without the visible bit */
+   bool vp_cut;  /* and to the viewport: GLES points and lines, unclipped in
+                    x and y (ht_draw) */
    /* a varying color's program, for a triangle whose color leaves [0, 1]:
     * the core clamps a vertex's color before it interpolates */
    const struct sgxws_ht_prog *wide;
@@ -177,8 +178,8 @@ ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
    struct ht_vtx buf[2][8];
    unsigned cnt = 3;
    /* the tiles the scissor touches (b) and those inside it (i), 16x16 */
-   int sx0 = (int)st->scissor[0], sy0 = (int)st->scissor[1];
-   int sx1 = (int)st->scissor[2], sy1 = (int)st->scissor[3];
+   int sx0 = (int)st->cut[0], sy0 = (int)st->cut[1];
+   int sx1 = (int)st->cut[2], sy1 = (int)st->cut[3];
    int bx0 = sx0 / 16, by0 = sy0 / 16, bx1 = (sx1 - 1) / 16, by1 = (sy1 - 1) / 16;
    int ix0 = (sx0 + 15) / 16, iy0 = (sy0 + 15) / 16, ix1 = sx1 / 16 - 1, iy1 = sy1 / 16 - 1;
    /* (whole only inside the core's coordinates: past them they clamp) */
@@ -221,8 +222,8 @@ ht_clip(struct ht_stage *st, const struct ht_vtx in[3], unsigned n)
 
       for (unsigned i = 0; i < cnt; i++) {
          const struct ht_vtx *a = &src[i], *b = &src[(i + 1) % cnt];
-         float da = sign * (a->v[axis] - st->scissor[p]),
-               db = sign * (b->v[axis] - st->scissor[p]);
+         float da = sign * (a->v[axis] - st->cut[p]),
+               db = sign * (b->v[axis] - st->cut[p]);
 
          if (da >= 0)
             dst[out++] = *a;
@@ -337,8 +338,7 @@ ht_put(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
 
       if (!isfinite(p[0]) || !isfinite(p[1]))
          return;
-      if (p[0] < st->scissor[0] || p[1] < st->scissor[1] || p[0] > st->scissor[2] ||
-          p[1] > st->scissor[3]) {
+      if (p[0] < st->cut[0] || p[1] < st->cut[1] || p[0] > st->cut[2] || p[1] > st->cut[3]) {
          struct ht_vtx in[3] = {*a, *b, *c};
 
          ht_clip(st, in, n);
@@ -1252,7 +1252,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    }
    st->visible = st->scissored && !ht_writes_zs(ctx);
    /* GLES points and lines, unclipped in x and y (ht_draw): cut to the
-    * viewport, the target and the scissor */
+    * viewport and the target, and the scissor without the visible bit */
    st->vp_cut = u_reduced_prim(info->mode) != MESA_PRIM_TRIANGLES &&
                 ctx->rasterizer->base.point_line_tri_clip;
    if (st->vp_cut) {
@@ -1265,12 +1265,16 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       for (unsigned i = 0; i < 4; i++) {
          float c = i < 2 ? MAX2(roundf(r[i]), fb[i]) : MIN2(roundf(r[i]), fb[i]);
 
-         if (st->scissored)
+         /* (the visible bit keeps the scissor: a cut moves a thin line's
+          * steps, #330) */
+         if (st->scissored && !st->visible)
             c = i < 2 ? MAX2(c, st->scissor[i]) : MIN2(c, st->scissor[i]);
-         st->scissor[i] = c;
+         st->cut[i] = c;
       }
-      if (st->scissor[0] >= st->scissor[2] || st->scissor[1] >= st->scissor[3])
+      if (st->cut[0] >= st->cut[2] || st->cut[1] >= st->cut[3])
          return;
+   } else {
+      memcpy(st->cut, st->scissor, sizeof(st->cut));
    }
 
    /* the ISP words (STATE.md "ISPA", "ISPB"): the depth compare and write,
