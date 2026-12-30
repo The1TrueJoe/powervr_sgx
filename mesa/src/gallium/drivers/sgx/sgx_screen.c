@@ -199,6 +199,8 @@ static const struct debug_named_value sgx_drv_debug2_options[] = {
     "new template of two probe compiles and a compile), not one class for all of them"},
    {"nobeginsame", SGX_DEBUG2_NO_BEGIN_SAME,
     "a draw into the frame being recorded works out its target again, as one that begins a frame does, rather than taking the last draw's"},
+   {"glthreadcaps", SGX_DEBUG2_GLTHREAD_CAPS,
+    "for measuring only: tell glthread that unsynchronized buffer maps are thread-safe and that buffers may stay mapped while draws read them; neither holds yet, so a draw from client arrays or glthread's own uploads can race or read stale vertices"},
    {"noringcap", SGX_DEBUG2_NO_RING_CAP,
     "a frame ring's chunks in all slots together are not held to 32 MB: each slot makes its own, as before, not one taken over from the oldest slot once its render is done"},
    {"nodiskcache", SGX_DEBUG2_NO_DISK_CACHE,
@@ -746,6 +748,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
     * needn't be copied into upload buffers first (u_vbuf's copy would be a
     * second memcpy of every client-array draw) */
    caps->user_vertex_buffers = true;
+   /* glthread starts only with these two (SGX_DEBUG=glthreadcaps: measuring) */
+   caps->map_unsynchronized_thread_safe =
+      caps->allow_mapped_buffers_during_execution =
+         (sgx_drv_debug2 & SGX_DEBUG2_GLTHREAD_CAPS) != 0;
    /* one draw per instance, gl_InstanceID in a vertex constant, instanced
     * elements fetched per instance from their first one on (sgx_draw_vbo) */
    caps->vs_instanceid = caps->vertex_element_instance_divisor =
