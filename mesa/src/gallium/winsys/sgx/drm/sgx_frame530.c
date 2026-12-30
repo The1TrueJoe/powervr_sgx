@@ -747,6 +747,26 @@ add_sa(struct sgxws_ht *h, const uint32_t *sa, unsigned n, unsigned *at)
    return 0;
 }
 
+bool
+sgxws_ht_fits(const struct sgxws_ctx *c, const struct sgxws_ht_prog *p,
+              const struct sgxws_ht_tex *tex)
+{
+   const struct sgxws_ht *h = c->ht;
+   unsigned k = 0;
+
+   if (!h)
+      return true;
+   if (p) {
+      while (k < h->n_progs && memcmp(&h->progs[k], p, sizeof(*p)))
+         k++;
+      if (k == HT_MAX_PROGS)
+         return false;
+   }
+   for (k = 0; tex && k < h->n_texs && !tex_eq(&h->texs[k], tex); k++)
+      ;
+   return !tex || k < HT_MAX_TEXS;
+}
+
 int
 sgxws_ht_tri_prog(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3],
                   const struct sgxws_ht_prog *p, const uint32_t *sa, unsigned n_sa)

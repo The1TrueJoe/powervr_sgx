@@ -917,6 +917,10 @@ void sgxws_ht_tile_window(struct sgxws_ctx *c, const unsigned win[4]);
 /* set (or reset) the ISP's visible bit over pixels [r[0], r[2]) x [r[1], r[3]),
  * in the tiles the window allows: later triangles draw only where it is set */
 int sgxws_ht_visible(struct sgxws_ctx *c, const unsigned r[4], bool set);
+/* the frame has room for a triangle of this program or texture (either
+ * may be NULL): a frame holds 16 of each */
+bool sgxws_ht_fits(const struct sgxws_ctx *c, const struct sgxws_ht_prog *p,
+                   const struct sgxws_ht_tex *tex);
 /* a host-tiled triangle running a compiled program: each vertex's attr is
  * its 2 * p->n_sets floats; sa, n_sa words for its secondary attributes from
  * p->sa_base (the program's constants from SGXWS_HT_SA_BASE) */
