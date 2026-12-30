@@ -973,8 +973,15 @@ pds_emit(struct sgxws_ring *r, const struct pds *p, uint32_t *rows_out)
       *rows_out = rows;
    if (mm) {
       unsigned i = mm->n < SGXWS_PDS_MEMO ? mm->n++ : mm->next++ % SGXWS_PDS_MEMO;
+      struct pds *q = &mm->e[i].p;
 
-      mm->e[i].p = *p;
+      /* the words in use, all the lookup compares (not the whole 780 bytes) */
+      q->n0 = p->n0;
+      q->n1 = p->n1;
+      q->nc = p->nc;
+      memcpy(q->ds0, p->ds0, p->n0 * 4);
+      memcpy(q->ds1, p->ds1, p->n1 * 4);
+      memcpy(q->code, p->code, p->nc * 4);
       mm->e[i].va = m.va;
       mm->e[i].rows = rows;
    }
