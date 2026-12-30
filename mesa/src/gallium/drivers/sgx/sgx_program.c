@@ -2142,15 +2142,19 @@ cmp_varying(const void *a, const void *b)
  * well; otherwise it keeps one F32 row, as before. */
 #define SGX_GLSL_ES3_VERSION 300 /* GLSL ES 3.00's nir info.glsl_version */
 
+/* flat_floats: a highp flat float splits too (sgx_split_flat_float); not
+ * on a host-tiled core, whose draw gives each corner the provoking vertex's
+ * value and runs no split set (ht_finish_fs) */
 static bool
-split_integer(const nir_shader *nir, const nir_variable *var, bool narrow, bool usse2)
+split_integer(const nir_shader *nir, const nir_variable *var, bool narrow, bool usse2,
+              bool flat_floats)
 {
    const bool ints = !usse2 || (sgx_drv_debug & SGX_DEBUG_NATIVE_INTS) ||
                      (nir->info.glsl_es && nir->info.glsl_version >= SGX_GLSL_ES3_VERSION);
 
    return (narrow ? sgx_split_integer_varying_narrowing(var)
                   : sgx_split_integer_varying(var)) ||
-          (ints && sgx_split_flat_float(var));
+          (ints && flat_floats && sgx_split_flat_float(var));
 }
 
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
@@ -2287,7 +2291,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      if (!split_integer(nir, vars[i], narrow, pack_shared))
+      if (!split_integer(nir, vars[i], narrow, pack_shared, legacy_flat))
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -2336,7 +2340,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
        * are converted to a single F32 dword by the compiler (emit_i2f /
        * emit_f2i) and keep their declared precision */
-      bool split = split_integer(nir, var, narrow, pack_shared);
+      bool split = split_integer(nir, var, narrow, pack_shared, legacy_flat);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */
