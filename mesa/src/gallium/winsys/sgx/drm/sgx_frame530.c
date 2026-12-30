@@ -1072,7 +1072,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    if (!h->clear) {
       if (t->t1_layout != 3 || t->stride % 8 || h->n_texs == HT_MAX_TEXS) {
          mesa_logw("sgx: a frame without a clear of this target isn't rendered on this "
-                   "core yet");
+                   "core yet (layout %u, stride %u, %ux%u, %u textures)",
+                   t->t1_layout, t->stride, s->w, s->h, h->n_texs);
          return -ENOTSUP;
       }
       h->texs[h->n_texs] = (struct sgxws_ht_tex){
