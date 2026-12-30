@@ -392,7 +392,7 @@ struct sgx_usse2_spec {
    bool point_lower_left;
    /* a pixel program: the user clip planes it discards behind (sgx_program.c move_clip_distances) */
    uint8_t clip_planes;
-   /* a pixel program: the units with a 3D texture, their slices and wraps (sgx_lower_slices_fs);
+   /* a pixel program: the units with a 3D texture, their slices and wraps (sgx_lower_slices);
     * size 0 for the others */
    struct sgx_slices slices[SGX_SPEC_TEX_UNITS];
    /* the units whose mipmap the program reads a level at a time (sgx544_tex_level_reads,

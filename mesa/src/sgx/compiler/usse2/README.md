@@ -35,5 +35,7 @@ a field only USSE2 needs says so in its comment.
   (`SGX_DEBUG=bringup` drives it).
 
 A difference between USSE2 cores becomes a property in `mesa/src/sgx/common/sgx_core.h`,
-never a test of the core's name. Pull requests that touch this directory are labeled
+never a test of the core's name. Two are in already: `usse_pipes`, the pipes a core (the
+spill scratch's region key, `pipes x g45 + g17`) and `isa_core`, the sgx2.xml description
+words are encoded with. Pull requests that touch this directory are labeled
 `core: sgx544` and `isa: usse2`, and `.github/CODEOWNERS` has a line for it.

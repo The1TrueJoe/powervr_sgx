@@ -803,7 +803,7 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       /* EXT_multisampled_render_to_texture, when the kernel renders 4x */
       caps->surface_sample_count = screen->info->rt_max_samples > 1;
       /* no volume layout in the sampler words: the pixel program reads the slices as
-       * tiles (sgx_lower_slices_fs) */
+       * tiles (sgx_lower_slices) */
       caps->max_texture_3d_levels = SGX544_TEX_3D_LEVELS;
       /* a 24-bit depth texture is sampled as its bytes and compared in the
        * shader (sgx544_tex_is_z24, lower_z24_unpack): ARB_shadow, GL 1.4's

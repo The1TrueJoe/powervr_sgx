@@ -8918,12 +8918,10 @@ static const struct debug_named_value sgx_debug_options[] = {
     "USSE2: no vec4 chains in the internal registers: pair words only"},
    {"g17color", SGX_DBG_G17_COLOR,
     "Write g17 (or SGX_COMPILER_GREG's g register, or =pack) as the fragment color word or each captured vertex output"},
+   {"g17color", SGX_DBG_G17_COLOR,
+    "Write g17 (or SGX_COMPILER_GREG's g register, or =pack) as the fragment color word or each captured vertex output"},
    {"noanyloops", SGX_DBG_NO_ANY_LOOPS,
     "Leave loops whose pixels can leave at different trips and that have no bound as they are"},
-   {"fsanyloops", SGX_DBG_FS_ANY_LOOPS,
-    "Run a fragment loop whose pixels leave at different trips and that has no bound until none of its quad's four does, as in vertex programs (an experiment, #279)"},
-   {"novoteskip", SGX_DBG_NO_VOTE_SKIP,
-    "Share the group's flags through memory at every quad vote, even when the instance that decides is still running"},
    {"noubocl", SGX_DBG_NO_UBO_CLAMP,
     "Leave a uniform block load's offset in a register unclamped, and an if around it a branch"},
    {"notexcolor", SGX_DBG_NO_TEX_COLOR,
@@ -8958,6 +8956,10 @@ static const struct debug_named_value sgx_debug_options[] = {
     "USSE2: a cheap value used twice by one instruction (a square) is computed again for each operand, as before"},
    {"nodeptemps", SGX_DBG_NO_DEP_TEMPS,
     "USSE2: a dependent read whose texel returns as F32 takes its coordinate and texel in pa past the iterations, as before, not in a run of four temporaries"},
+   {"fsanyloops", SGX_DBG_FS_ANY_LOOPS,
+    "Run a fragment loop whose pixels leave at different trips and that has no bound until none of its quad's four does, as in vertex programs (an experiment, #279; SGX_COMPILER_DEBUG2 here, as SGX_COMPILER_DEBUG's 64 bits are taken)"},
+   {"novoteskip", SGX_DBG_NO_VOTE_SKIP,
+    "Share the group's flags through memory at every quad vote, even when the instance that decides is still running (SGX_COMPILER_DEBUG2 here, as SGX_COMPILER_DEBUG's 64 bits are taken)"},
    DEBUG_NAMED_VALUE_END,
 };
 
@@ -8987,6 +8989,8 @@ static const struct debug_named_value sgx_debug2_options[] = {
     "USSE2: leave the wait's h11 clear, whatever the word after it writes"},
    {"nofourcost", SGX_DBG2_NO_FOUR_COST,
     "USSE2: count a four-lane internal-register word as one word, not two, in choosing between programs"},
+   {"oldwindowcost", SGX_DBG2_OLD_WINDOW_COST,
+    "USSE2: choose between pixel programs by the old guessed window steps (past 36, past 24 with dependent reads), not the measured rule"},
    {"nouladder", SGX_DBG2_NO_UNIFORM_LADDER,
     "USSE2: a uniform array read at a run-time index is refused, not made a chain of selects over its elements"},
    {"depscale", SGX_DBG2_DEP_F32_SCALE,
@@ -9001,6 +9005,24 @@ static const struct debug_named_value sgx_debug2_options[] = {
     "USSE2: only the four-lane writes and fmad4 carry h11, not every word over an internal value's life, as before"},
    {"rematalways", SGX_DBG2_REMAT_ALWAYS,
     "USSE2: a cheap value read more than once is computed again at each use, as before, also where the registers do not run short"},
+   {"dwordloads", SGX_DBG2_DWORD_LOADS,
+    "USSE2: uniform arrays and varyings in memory are loaded a dword a word, not a pair"},
+   {"nofdp2", SGX_DBG2_NO_FDP2,
+    "USSE2: a vec2 dot product is a movi and an fdp3, not one fdp2 (the default)"},
+   {"depnopareuse", SGX_DBG2_DEP_NO_PA_REUSE,
+    "USSE2: a pixel program with dependent reads keeps its values out of dead pa (a probe of late pa writes)"},
+   {"deplatenopa", SGX_DBG2_DEP_LATE_NO_PA,
+    "USSE2: a pixel program with dependent reads keeps the values it first writes after its last one out of dead pa (a probe)"},
+   {"depmidnopa", SGX_DBG2_DEP_MID_NO_PA,
+    "USSE2: a pixel program with dependent reads keeps the values it first writes after its first one out of dead pa (a probe)"},
+   {"deppreonlypa", SGX_DBG2_DEP_PRE_ONLY_PA,
+    "USSE2: a pixel program with dependent reads keeps out of dead pa every value it touches at or after its first one (a probe)"},
+   {"lodpareuse", SGX_DBG2_LOD_PA_REUSE,
+    "USSE2: a pixel program with a dependent read that carries its own level of detail keeps its values in dead pa after its first one, as before, not out of it (the default)"},
+   {"noexactge", SGX_DBG2_NO_EXACT_GE,
+    "a >= b of floats in GL ES 3 programs as the test of a - b, as before, not the exact form by the max of the two (the default)"},
+   {"serialatomics", SGX_DBG2_SERIAL_ATOMICS,
+    "Vulkan: a dispatch with atomics on buffers runs its workgroups in turn in one pixel, not under the GPU's lock an invocation a pixel"},
    {"membatch", SGX_DBG2_MEM_BATCH,
     "USSE2: the uniform array reads of a block that share an address are next to each other, with one wait, not one after each vec4 (a probe)"},
    {"depwrap", SGX_DBG2_DEP_WRAP,
@@ -9047,6 +9069,10 @@ static const struct debug_named_value sgx_debug2_options[] = {
     "USSE2: a large pixel program's selections made one after another, as before, not on worker threads (the same code)"},
    {"sincosearly", SGX_DBG2_SINCOS_EARLY,
     "USSE2: lower sin and cos before the optimization loop, as the other cores do, not after it"},
+   {"intselect", SGX_DBG2_INT_SELECT,
+    "USSE2: keep a select between two floats on a float comparison the integer mask select (nine words), not fma arithmetic on a 1.0 / 0.0 comparison (three)"},
+   {"nolane0reuse", SGX_DBG2_NO_LANE0_REUSE,
+    "USSE2: copy a test's operand (a constant, a pa value) into lane 0 of a pair at every test, not once a block"},
    {"iregscross", SGX_DBG2_IREGS_CROSS,
     "USSE2: with iregs, keep internal registers across samples and branches (the clobber probe)"},
    {"wdfsink", SGX_DBG2_WDF_SINK,
@@ -9055,6 +9081,76 @@ static const struct debug_named_value sgx_debug2_options[] = {
 };
 
 DEBUG_GET_ONCE_FLAGS_OPTION(sgx_debug2, "SGX_COMPILER_DEBUG2", sgx_debug2_options, 0)
+
+/* SGX_COMPILER_SO: the superoptimizer's rules (enum sgx_so); "no" before a name turns a default rule off */
+static const struct debug_named_value sgx_so_options[] = {
+   {"cvtsecond", SGX_SO_CVT_SECOND_FLAG, "USSE2: an F16 texel's second register read in place by its conversion moves"},
+   {"cvtlane", SGX_SO_CVT_LANE_FLAG, "USSE2: F16 texel channels converted straight into their lanes of one run per sample"},
+   {"ident", SGX_SO_IDENTITY_FLAG, "USSE2: x * u with u's value 1.0 and x + u with 0.0 are copies of x (the program is made for those values)"},
+   {"packpa", SGX_SO_PACK_PA_FLAG, "USSE2: the color pack and folded copies may read pa"},
+   {"coordreuse", SGX_SO_COORD_REUSE_FLAG, "USSE2: a second read with the same coordinate reuses the first read's coordinate copy"},
+   {"nocvtsecond", (uint64_t)SGX_SO_CVT_SECOND_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not cvtsecond"},
+   {"nocvtlane", (uint64_t)SGX_SO_CVT_LANE_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not cvtlane"},
+   {"noident", (uint64_t)SGX_SO_IDENTITY_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not ident"},
+   {"nopackpa", (uint64_t)SGX_SO_PACK_PA_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not packpa"},
+   {"nocoordreuse", (uint64_t)SGX_SO_COORD_REUSE_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not coordreuse"},
+   {"packf16", SGX_SO_PACK_F16_FLAG, "USSE2: a color that is the sample's F16 texel is one pack from its halves"},
+   {"nopackf16", (uint64_t)SGX_SO_PACK_F16_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not packf16"},
+   {"litreuse", SGX_SO_LIT_REUSE_FLAG, "USSE2: a limm of a literal its register still holds is dropped (after allocation)"},
+   {"nolitreuse", (uint64_t)SGX_SO_LIT_REUSE_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not litreuse"},
+   {"salit", SGX_SO_SA_LIT_FLAG, "USSE2: up to SGX_SEC_SA_WIDE_MAX secondary sa values where the driver writes that many (more literals in sa)"},
+   {"nosalit", (uint64_t)SGX_SO_SA_LIT_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not salit"},
+   {"copyfold", SGX_SO_COPY_FOLD_FLAG, "USSE2: a color copied whole into pa0 just before the move to o0 is moved from where it was"},
+   {"nocopyfold", (uint64_t)SGX_SO_COPY_FOLD_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not copyfold"},
+   {"packend", SGX_SO_PACK_END_FLAG, "USSE2: the color pack writes o0 and ends the program (h18), no move after it"},
+   {"nopackend", (uint64_t)SGX_SO_PACK_END_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not packend"},
+   {"salitreads", SGX_SO_SA_LIT_READS_FLAG, "USSE2: a literal read more than SGX_SALIT_READS times (4) is a limm, not one of salit's sa registers past 16 values"},
+   {"nosalitreads", (uint64_t)SGX_SO_SA_LIT_READS_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not salitreads"},
+   {"salitwindow", SGX_SO_SA_LIT_WINDOW_FLAG, "USSE2: past the full-speed window, salit's 16 secondary values, not more (the program selected again)"},
+   {"nosalitwindow", (uint64_t)SGX_SO_SA_LIT_WINDOW_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not salitwindow"},
+   {"f16mul", SGX_SO_F16_MUL_FLAG, "USSE2: a mediump color of the one F16 texel times a mediump uniform is one four-lane F16 multiply and the pack"},
+   {"nof16mul", (uint64_t)SGX_SO_F16_MUL_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not f16mul"},
+   {"wdfsink", SGX_SO_WDF_SINK_FLAG, "USSE2: words that need nothing of a dependent read (pa coordinate, sa state) go between its smp and its wdf"},
+   {"nowdfsink", (uint64_t)SGX_SO_WDF_SINK_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not wdfsink"},
+   {"waitgroup", SGX_SO_WAIT_GROUP_FLAG, "USSE2: reads issued back to back share one wait"},
+   {"nowaitgroup", (uint64_t)SGX_SO_WAIT_GROUP_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not waitgroup"},
+   {"runneg", SGX_SO_RUN_NEG_FLAG, "USSE2: a four-lane run copied with one negate (or absolute value) on every lane is copied plain, the modifier kept on the run"},
+   {"norunneg", (uint64_t)SGX_SO_RUN_NEG_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not runneg"},
+   {"litmask", SGX_SO_LIT_MASK_FLAG, "USSE2: litreuse takes a negate's or absolute value's sign mask for a literal, also where a uniform has those bits"},
+   {"nolitmask", (uint64_t)SGX_SO_LIT_MASK_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not litmask"},
+   {"depquad5", SGX_SO_DEP_QUAD5_FLAG, "USSE2: a fifth dependent read's texture state in sa16-19 from the secondary, not four limms"},
+   {"nodepquad5", (uint64_t)SGX_SO_DEP_QUAD5_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not depquad5"},
+   {"wdfsinkpa", SGX_SO_WDF_SINK_PA_FLAG, "USSE2: wdfsink also moves words that write pa under a read"},
+   {"nowdfsinkpa", (uint64_t)SGX_SO_WDF_SINK_PA_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not wdfsinkpa"},
+   {"coordprop", SGX_SO_COORD_PROP_FLAG, "USSE2: a read takes its coordinate from its copies' source"},
+   {"nocoordprop", (uint64_t)SGX_SO_COORD_PROP_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not coordprop"},
+   {"eagertemps", SGX_SO_EAGER_TEMPS_FLAG, "USSE2: reads past the pa window take temporaries too"},
+   {"noeagertemps", (uint64_t)SGX_SO_EAGER_TEMPS_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not eagertemps"},
+   {"coordpropx", SGX_SO_COORD_PROP_X_FLAG, "USSE2: coordprop also for a 2D read with a bias"},
+   {"nocoordpropx", (uint64_t)SGX_SO_COORD_PROP_X_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not coordpropx"},
+   {"selfold", SGX_SO_SEL_FOLD_FLAG, "a chain of nested selects of SGX_SEL_FOLD_MIN or more is made front to back (its values live where they are made)"},
+   {"noselfold", (uint64_t)SGX_SO_SEL_FOLD_FLAG << SGX_SO_OFF_SHIFT, "not selfold"},
+   {"fmaswap", SGX_SO_FMA_SWAP_FLAG, "USSE2: an fma's factors swapped where that needs fewer copy words"},
+   {"nofmaswap", (uint64_t)SGX_SO_FMA_SWAP_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not fmaswap"},
+   {"coordpropcube", SGX_SO_COORD_PROP_CUBE_FLAG, "USSE2: coordprop also for an implicit-LOD cube read of a pixel input's pa, at an even word"},
+   {"nocoordpropcube", (uint64_t)SGX_SO_COORD_PROP_CUBE_FLAG << SGX_SO_OFF_SHIFT, "USSE2: not coordpropcube"},
+   {"none", SGX_SO_NONE_FLAG, "USSE2: every superoptimizer rule off, defaults included"},
+   DEBUG_NAMED_VALUE_END,
+};
+
+DEBUG_GET_ONCE_FLAGS_OPTION(sgx_so, "SGX_COMPILER_SO", sgx_so_options, 0)
+
+#define SGX_SO_ON_MASK BITFIELD64_MASK(SGX_SO_OFF_SHIFT)
+
+/* the rules in force: the defaults, those named on, less those named off (all off with none) */
+uint64_t
+sgx_so_env(void)
+{
+   const uint64_t e = debug_get_option_sgx_so();
+   const uint64_t base = e & SGX_SO_NONE_FLAG ? 0 : SGX_SO_DEFAULT_MASK;
+
+   return ((base | e) & ~(e >> SGX_SO_OFF_SHIFT)) & SGX_SO_ON_MASK & ~SGX_SO_NONE_FLAG;
+}
 
 /* SGX_COMPILER_DEBUG2 as the environment gives it, for passes that run before sgx_compile */
 uint64_t
@@ -9067,6 +9163,7 @@ sgx_debug2_env(void)
 struct sgx_compile_facts {
    bool merged;    /* planned with a merged PDS sample (sgx_ctx.pds_merged) */
    bool kept_uses; /* a cheap value read more than once was kept (sgx_ctx.kept_uses) */
+   bool sel_chain; /* a select chain selfold would fold (sgx_ctx.sel_chain) */
 };
 
 static int
@@ -9079,6 +9176,7 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
    memset(out, 0, sizeof(*out));
    c->debug = debug_get_option_sgx_debug() | opts->debug;
    c->debug2 = debug_get_option_sgx_debug2() | opts->debug2;
+   c->so = sgx_so_env() & ~opts->so_off;
    c->nir = nir;
    c->keep_uses = keep_uses;
    c->start_ns = os_time_get_nano();
@@ -9118,7 +9216,7 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
       out->stage = c->stage;
       out->log = c->log;
       c->log = NULL;
-      *facts = (struct sgx_compile_facts){c->pds_merged, c->kept_uses};
+      *facts = (struct sgx_compile_facts){c->pds_merged, c->kept_uses, c->sel_chain};
       ralloc_free(c);
       return -1;
    }
@@ -9131,7 +9229,7 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
       out->stage = c->stage;
       out->log = c->log;
       c->log = NULL;
-      *facts = (struct sgx_compile_facts){c->pds_merged, c->kept_uses};
+      *facts = (struct sgx_compile_facts){c->pds_merged, c->kept_uses, c->sel_chain};
       ralloc_free(c);
       return ret;
    }
@@ -9245,15 +9343,16 @@ sgx_compile_once(nir_shader *nir, const struct sgx_compile_options *opts,
  * computed once and kept, or computed again at each use (remat_uses_pass): fewer words, or fewer
  * registers. Fewer words are better while the registers do not run short, so the program that
  * keeps them is made first. Only if it fails, or is a pixel program whose window is past the one
- * where a word starts to cost more (S2_COST_FAST_WINDOW_REGS, with dependent reads
- * S2_COST_TEX_FAST_WINDOW_REGS, both measured on the tablet), is the other made too, and the one
+ * where a word costs more (past S2_COST_FULL_SPEED_WINDOW_REGS, 48, or at 96, measured on the
+ * tablet 2026-12-26: sgx544-timing.md), is the other made too, and the one
  * that costs less by s2_cost kept. A program that discards is always the other (sgx_lower). A caller
  * that makes a program again for other values says what was chosen (sgx_compile_options.remat).
  * SGX_COMPILER_DEBUG2=rematalways: computed again at every use, as before.
  */
 static int
 sgx_compile_remat(nir_shader *nir, const struct sgx_compile_options *opts,
-                  const struct sgx_varyings *vary, struct sgx_shader *out, bool *merged)
+                  const struct sgx_varyings *vary, struct sgx_shader *out, bool *merged,
+                  bool *sel_chain)
 {
    const uint64_t debug2 = debug_get_option_sgx_debug2() | opts->debug2;
    const bool choose = opts->usse2 && !(debug2 & SGX_DBG2_REMAT_ALWAYS);
@@ -9264,11 +9363,12 @@ sgx_compile_remat(nir_shader *nir, const struct sgx_compile_options *opts,
    int ret = sgx_compile_once(nir, opts, vary, keep, out, &facts);
 
    *merged = facts.merged;
+   *sel_chain = facts.sel_chain;
    if (choose)
       out->remat = opts->remat;
    if (choose && (keep ? facts.kept_uses : ret != 0) &&
        (ret || (opts->remat == SGX_REMAT_NONE && out->stage == MESA_SHADER_FRAGMENT &&
-                sgx2_past_fast_window(out)))) {
+                sgx2_past_fast_window(debug2, out)))) {
       /* (on the heap: tens of KB, and the caller's stack may be small) */
       struct sgx_shader *again = calloc(1, sizeof(*again));
       const int ret2 =
@@ -9308,9 +9408,42 @@ usse1_compile(nir_shader *nir, const struct sgx_compile_options *opts,
    const bool may_fall_back = opts->usse2 &&
                               !((debug_get_option_sgx_debug2() | opts->debug2) & SGX_DBG2_NO_FALLBACK);
    nir_shader *copy = may_fall_back ? nir_shader_clone(NULL, nir) : NULL;
-   bool merged = false;
-   int ret = sgx_compile_remat(nir, opts, vary, out, &merged);
+   bool merged = false, sel_chain = false;
+   /* (the folded form an earlier compile kept: made at once) */
+   struct sgx_compile_options chosen = *opts;
 
+   if (opts->sel_fold_choice == SGX_SEL_FOLD_CHOICE_FOLDED)
+      chosen.sel_fold = true;
+   opts = &chosen;
+   int ret = sgx_compile_remat(nir, opts, vary, out, &merged, &sel_chain);
+
+   out->sel_fold_choice = opts->sel_fold_choice;
+   /* selfold: a pixel program past the full-speed window with a select chain is made again with
+    * the chain folded front to back, and the one s2_cost puts lower kept (glmark2-like unrolled
+    * break loops: c3-lp_brk's window 92 -> 28 for 54 words more, -25% on the S4; under the
+    * window the fold is only words, c2-loop_v +39%) */
+   if (!ret && copy && sel_chain && !opts->sel_fold &&
+       opts->sel_fold_choice != SGX_SEL_FOLD_CHOICE_PLAIN && out->stage == MESA_SHADER_FRAGMENT &&
+       sgx2_past_fast_window(debug_get_option_sgx_debug2() | opts->debug2, out)) {
+      struct sgx_compile_options folded = *opts;
+      nir_shader *fold_nir = nir_shader_clone(NULL, copy);
+      struct sgx_shader *again = calloc(1, sizeof(*again));
+      bool m2 = false, c2 = false;
+
+      folded.sel_fold = true;
+      if (again && fold_nir && !sgx_compile_remat(fold_nir, &folded, vary, again, &m2, &c2) &&
+          sgx2_better_fold(debug_get_option_sgx_debug2() | opts->debug2, again, out)) {
+         sgx_shader_free(out);
+         *out = *again;
+         out->sel_fold_choice = SGX_SEL_FOLD_CHOICE_FOLDED;
+      } else {
+         if (again)
+            sgx_shader_free(again);
+         out->sel_fold_choice = SGX_SEL_FOLD_CHOICE_PLAIN;
+      }
+      free(again);
+      ralloc_free(fold_nir);
+   }
    if (!ret || !copy) {
       ralloc_free(copy);
       return ret;
@@ -9334,13 +9467,14 @@ usse1_compile(nir_shader *nir, const struct sgx_compile_options *opts,
       bool merged_again = false;
 
       if (again &&
-          !sgx_compile_remat(again_nir, &plain, vary, again, &merged_again)) {
+          !sgx_compile_remat(again_nir, &plain, vary, again, &merged_again, &sel_chain)) {
          ralloc_free(again_nir);
          ralloc_free(copy);
          sgx_shader_free(out);
          *out = *again;
          free(again);
          out->fallback = steps[k];
+         out->sel_fold_choice = opts->sel_fold_choice;
          return 0;
       }
       ralloc_free(again_nir);

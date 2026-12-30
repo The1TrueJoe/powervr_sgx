@@ -8161,7 +8161,7 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
          NIR_PASS(_, nir, nir_shader_instructions_pass, lower_tex_3d,
                   nir_metadata_control_flow, NULL);
       if (opts.usse2 && !vertex)
-         NIR_PASS(_, nir, sgx_lower_slices_fs, ctx->usse2_spec.slices, SGX_SPEC_TEX_UNITS);
+         NIR_PASS(_, nir, sgx_lower_slices, ctx->usse2_spec.slices, SGX_SPEC_TEX_UNITS);
       NIR_PASS(_, nir, nir_lower_tex, &tex);
       /* after it: the swizzle's uses of the texel become the decoded one's,
        * its 0 and 1 stay GL's */

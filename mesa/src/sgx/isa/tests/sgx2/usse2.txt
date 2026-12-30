@@ -36,6 +36,7 @@ shl o0, pa0, pa4 [rpt=4]                       ; a0000004 60003001 ; page: shl o
 shr o0, pa0, pa4 [rpt=4]                       ; a0000004 68003001 ; page: shr o0, pa0, pa4 [rpt=4]
 asr o0, pa0, pa4 [rpt=4]                       ; a0000004 68003009 ; page: asr o0, pa0, pa4 [rpt=4]
 or r0, sa12, #0                                ; e0000600 50010008 ; page: or r0, sa12, #0
+or r8, r20, #0 [rpt=3 h21]                     ; 21000a00 50212008 ; hw: round 5, h21 changes nothing (the S4)
 and o0, sa10, pa0 [rpt=4]                      ; e0000500 50003001 ; page-differs: and o0, sa10, pa0
 and pa0, sa10, pa0                             ; e0000500 50000002 ; page-differs: and o0, sa10, pa0
 
@@ -89,28 +90,84 @@ wdf                                            ; 00000000 f9200000 ; page: wdf
 wdf [drc=1]                                    ; 00000000 f9200001 ; page: wdf [drc=1]
 
 # --- usse2-isa.md: emit (r0 control word, r2 PDS address >> 4, r4 = 0) ------------
-# the page leaves the fields out; they decode with the layout of the SGX544MP2
-# fact sheet (sgx544-a31.md, which comes with the kernel's pull request),
-# and the immediate carries h7
-emit.t2 r0, r1, r2 [f12 f13 imm=2115]         ; 00c00082 fb20b108 ; page-differs: emit
-emit.t2 r0, r1, r2 [f12 f13 imm=3139]         ; 00c00082 fb20b188 ; page-differs: emit [h7]
-# --- a task's ending emit, ending the task (sgx544-a31.md, as above) -------------
+# the page leaves the fields out; the layout sgx544-a31.md "Hand-off: the PBE
+# phase" names decodes them. usse2-isa.md "Round 3": emit.t2's fields count
+# register pairs (fields 0, 1, 2 are r0, r2, r4), and h7 (sa) sends the emitted
+# program's DOUTD to the secondaries
+emit.t2 r0, r2, r4 [f12 f13 imm=2115]         ; 00c00082 fb20b108 ; page-differs: emit
+emit.t2 r0, r2, r4 [f12 f13 sa imm=2115]      ; 00c00082 fb20b188 ; page-differs: emit [h7]
+emit.t2 r6, r8, r10 [f12 f13 imm=2115]        ; 00c0c205 fb20b108 ; hw: fields 3, 4, 5 ran with r6, r8, r10
+emit.t2 r20, r18, r16 [f12 f13 imm=2115]      ; 00c28488 fb20b108 ; hw: fields 10, 9, 8, the control in r20
+# --- usse2-isa.md "Round 3": the dword absolute load's h0 is DRC 1 ----------------
+ld.a.d r4, r0, #3 [drc=1 moe]                  ; a0800180 e8230001 ; hw: answered by wdf [drc=1]
+# --- usse2-isa.md "Round 4": ld/st write-back, index registers, str's predicate, ima32 s1hi, lock
+ld.a.d r4, r1, #27 [rpt=4]                     ; a0804d80 e8033000 ; hw: A[28..31] through r1, the base held
+ld.a.d r4, r1, #5 [postinc rpt=2]              ; a0804280 e8031200 ; hw: A[5], A[6], r1 + 8 after
+ld.a.d r4, r1, #0 [preinc rpt=2]               ; a0804000 e8031100 ; hw: A[1], A[2], r1 + 8 after
+ld.a.d r4, r1, #3 [postinc moe rpt=2]          ; a0804180 e8231200 ; hw: A[0], B[0], r1 and r2 + 12 after
+ld.a.d r4, r1, #2 [preinc moe]                 ; a0804100 e8230100 ; hw: A[2], r1 + 8 after
+st.a.d r1, #6, r20 [postinc rpt=2]             ; 80004314 f0021200 ; hw: at r1 + 0x18 and r2 + 0x1c, r2 + 8 after
+st.a.d r1, #0, r20 [preinc rpt=2]              ; 80004014 f0021100 ; hw: at r1 + 4 and r2 + 8, r2 + 8 after
+st.a.d r1, #1, r20 [postinc moe]               ; 80004094 f0220200 ; hw: at r1, r1 + 4 after
+or idx1, r1, #0                                ; 20200080 5009000a ; hw: the index the indexed operands read
+or idx0, r1, #0                                ; 20000080 5009000a ; hw: changed none of them
+or r10, sa[idx1+0], #0                         ; 21403000 50030008 ; hw: idx1 = 5 read sa5
+or r11, sa[idx1+16], #0                        ; 21603800 50030008 ; hw: idx1 = 5 read sa21 (number 0x70)
+or r16, sa[idx1+15], #0                        ; 22003780 50030008 ; hw: idx1 = 6 read sa21
+or sa[idx1+2], r2, #0                          ; 2c400100 5001000b ; hw: idx1 = 6 wrote sa8
+(p0) str #666, r2                              ; 2001411a fe290200 ; hw: stored with p0 set, skipped with it clear
+ima32 r10, r1, r2, r3 [s1hi]                   ; 01404103 d0100000 ; hw: (r1 x r2's high half) << 16 + r3
+lock #0                                        ; 00000000 fd200000 ; hw: round 4's wslc; a lock its earlier case held
+lock #0 [drc=1]                                ; 00000000 fd200001 ; hw: the same
+# --- sgx544-a31.md "TA bring-up": a task's ending emit, ending the task ------------
 emit.t1 r0, #0, #0 [end f12 f3_20]            ; a0200000 fb275000 ; hw: the vertex
 # task's ending; the pass finishes with this word and with f12 set
 emit.t1 o0, #0, #0 [end f3_20]                ; a0200000 fb2f4000 ; hw: the state
-# task's ending
-# --- usse2-isa.md: ldr and str (immediate index); ldr's field counts pairs ------
+# task's ending, from the blit's committed words (the docs quote its text,
+# not the words)
+# --- usse2-isa.md: ldr and str (immediate index); ldr writes one register ----
 ldr r2, #8                                     ; 20400008 fe210000
 ldr r10, #8                                    ; 21400008 fe210000
 ldr r14, #9                                    ; 21c00009 fe210000
+ldr r7, #17                                    ; 20e00011 fe210000
 str #657, r3                                   ; 20014191 fe290000
 ldr r126, #16383
 str #16383, r127
+# --- sgx544-a31.md "ldr with a register index", "The core register store's
+# forms", "ldr and idf with h0": the index a register (h16 clear), str's data an
+# immediate (h17, l30-31 = 2), h0 the load's data return counter
+ldr r10, #668 [drc=1]                          ; 2141401c fe210001 ; hw: ldr on DRC 1, answered by wdf [drc=1]
+ldr r7, r5                                     ; 00e00005 fe200000
+ldr r7, pa5                                    ; 20e00005 fe200000
+ldr r7, r5 [drc=1]                             ; 00e00005 fe200001
+ldr r127, pa127
+str r5, r3                                     ; 00000185 fe280000
+str #666, #112                                 ; a001781a fe2b0000
+str r5, #112                                   ; 80003805 fe2a0000
+str pa127, r127
+str #16383, #127
+str pa0, #0
+
+# --- usse2-isa.md "Round 2" and "Settled on the hardware": idf, setl, savl -----
+idf                                            ; 00000000 f8200000 ; hw: path 0, changes nothing seen
+idf [path=1]                                   ; 00000000 f8204000 ; hw: counts against the ten
+idf [drc=1]                                    ; 00000000 f8200001 ; hw: a wdf on DRC 1 after it returned
+idf [drc=1 path=1]
+setl r5                                        ; 00000280 f80000c0 ; hw: setl 24, lapc went on at 24
+savl r5                                        ; 00a00000 f8000100 ; hw: after a call at 6, 7
+(p0) setl r127
+(!p0) savl r0 [nosched]
 
 # what it does is unknown; an event task runs it between emit and nop [end]
 fa440700                                       ; 00000000 fa440700
-# the SGX545's idf word: the SGX544 microkernel runs it after its stores
-f8200000                                       ; 00000000 f8200000
+# sgx544-a31.md "The suspend word": the task stops, no fault, not counted in 0x0b10
+suspend                                        ; 00000000 fac80000
+
+# --- sgx544-a31.md "The special registers in an EDM task" and "A store with h1" -
+# g21 reads 0x1f in an event task, 0x1e in an emitted one
+or r1, g21, #0                                 ; 60202a80 50030008
+st.a.d r0, #5, #90 [moe f2_2]                  ; a00002da f0230002 ; hw: stored 0x5a, h1 changes nothing seen
+ld.a.d r1, r0, #0 [f2_2]                       ; a0200000 e8030002
 
 # --- the discard's two-phase form (usse2-isa.md "The stock form"), other operands
 # a phase header (pc 3, two temporaries), the predicated kill, the closing word
@@ -119,6 +176,10 @@ phas.i #3, #2 [wait=1]                         ; 00000003 fa440102
 phas.i #0, #0 [end wait=5]                     ; 00000000 fa4c0500
 phas.i #262143, #255 [wait=3]                  ; 0003ffff fa4403ff
 atst8 o2, pa1, sa5, sa6                        ; f0404286 f9300005
+# atst8's destination bank code 3 (meaning unknown) prints and assembles as b3_
+atst8 b3_2, pa1, sa5, sa6                      ; f0404286 f9300007
+(p1) depthf pa1, sa3, sa4 [end]                ; f0004184 fb340404
+depthf pa1, sa3, sa4 [end]                     ; f0004184 fb340004
 
 # --- usse2-isa.md: smlsi --------------------------------------------------------
 smlsi #1, #1, #1, #1                           ; 01010101 fa100000 ; page: smlsi #1, #1, #1, #1
@@ -204,6 +265,9 @@ frcp o0.x, r2.y                                ; 00000081 30800009 ; hw: 0.0625 
 frcp o0.x, pa0.x                               ; 80000001 30800001 ; hw: 8.0 for pa0 = 0.125 (S20)
 frsq o0.x, r0.x                                ; 00000001 30800201 ; hw: 0.5 for r0 = 4 (S14)
 frsq o0.x, r2.y                                ; 00000081 30800209 ; hw: 0.25 for r3 = 16 (S15)
+# frsq/frcp round as a quadratic table, not correctly (probes3): rsq(101) = 0x3dcbc89a
+# (0x3dcbc89b exact), rsq(2) = 0x3f3504f1, rcp(3) = 0x3eaaaaab, rcp(101) = 0x3c2237c3
+frsq o0.x, r0.x                                ; 00000001 30800201 ; hw: 0x3dcbc89a for r0 = 101.0 (probes3)
 flog2 o0.x, r4.x                               ; 00000101 30800401 ; hw: 3.00000024 for r4 = 8 (S16)
 flog2 o0.x, r4.y                               ; 00000101 30800409 ; hw: -1.99999964 for r5 = 0.25 (S17)
 fexp2 o0.x, r2.x                               ; 00000081 30800601 ; hw: 4.0 for r2 = 2 (S18)
@@ -275,9 +339,38 @@ movi i0, r0.xyzw, r2                           ; 0f998002 40c00dbc ; hw: i0 = r0
 movi i0, pa8.xyzw, pa10                        ; af99840a 40c00dbc ; i0 = pa4..pa7, dot(a0, a1)
 movi i1, pa16.xyzw, pa18                       ; afb98812 40c00dbc
 # indexed reads, the compiler's form with other registers: the sources are sa[idx1 + offset] (field 0x30 | offset,
-# h17_21=1 and h16 mark them); the assembler takes them as plain pair fields
-movi i0, r104.xyzw, r106 [h16=1 h17_21=1]      ; 0f99b46a 40c30dbc ; indexed u[i], one vec4
-pck pa4.xy, r104.xwxx, r104 [l18=0 h7_8=3 h16=1 h17_21=1]  ; 00833468 40830d8e ; indexed read in a pack
+# h17 and h16 mark them); the assembler takes them as plain pair fields
+movi i0, r104.xyzw, r106 [h16=1 h17=1]         ; 0f99b46a 40c30dbc ; indexed u[i], one vec4
+pck pa4.xy, r104.xwxx, r104 [l18=0 h7_8=3 h16=1 h17=1]     ; 00833468 40830d8e ; indexed read in a pack
+
+# --- usse2-isa.md: the F16 to F32 conversion's lanes (probes3, A31; S4 and Fire the same) ---
+# texel pa0 = (1.5, -2.25), pa1 = (3.0, 0.125) as F16 halves; lane 0 takes the register from the
+# second operand's low pair bit, lane 1 from its own select (z, w: the second register)
+pck r4.y, pa0.yyyy, pa0 [h7_8=3 h9_11=5 h16=1]  ; a08d4001 40810b88 ; hw: r5 = -2.25, r4 kept
+pck r2.y, pa0.zzzz, pa0 [h7_8=3 h9_11=5 h16=1]  ; a0568080 40810b88 ; hw: r3 = 3.0, r2 kept
+pck r6.x, pa0.xxxx, pa2 [h7_8=3 h9_11=5 h16=1]  ; a0c40002 40810b84 ; hw: r6 = 3.0 (the second register in place)
+pck r6.xy, pa0.zwzw, pa2 [h7_8=3 h9_11=5 h16=1] ; a0df8082 40810b8c ; hw: r6, r7 = 3.0, 0.125
+pck r5.y, pa0.xxxx, pa0 [h7_8=3 h9_11=5 h16=1]  ; a0a40000 40810b88 ; hw: nothing written (odd register)
+pck r4.z, pa0.xxxx, pa0 [h7_8=3 h9_11=5 h16=1]  ; a0840000 40810b90 ; hw: nothing written (lanes 2, 3)
+
+# --- usse2-isa.md: the color pack from pa (probes3, A31; S4 and Fire the same) ------------
+# pa0-pa3 = 1.0, 0.5, 0.25, 0.125
+pck pa1, pa0.xyzw, pa2                         ; a03d8002 40800c3e ; hw: pa1 = 0x204080ff, the others kept
+pck o0, pa2.xyzw, pa0                          ; a01d8100 40800c3d ; hw: o0 = 0x80ff2040
+pck o0, pa0.wzyx, pa2                          ; a0064083 40800c3d ; hw: o0 = 0xff804020
+
+# --- usse2-isa.md: the F16 fma (h26) and the F16 color pack (superopt2/superopt3 probe f16, A31) ---
+# fma over one register's two F16 halves; r2 r8 r4 = (1.5, 2.0), (2.0, 2.0), (0.5, 0.5) unless noted
+fma r6, r2, r8, r4 [h24_26=4]                  ; 00c01102 04a09180 ; hw: fused, nearest: (64.0625^2 - 4104, F16(1/3) * 3 - 1) = (2^-8, -2^-12)
+fma r6, -r2, r8, r4 [h24_26=4]                 ; 00c01102 04a091a0 ; hw: r6 = (-2.5, -3.5), r7 kept
+fma r6, r2, r8, -r4 [h24_26=4]                 ; 00c01102 04a09188 ; hw: r6 = (2.5, 3.5)
+fma r6, pa0, r8, r4 [h24_26=4]                 ; 00c00102 04a09184 ; hw: r6 = (3.5, 4.5) with pa0 = (1.5, 2.0)
+# the pack from F16 halves; pa0/r2 = (1.0, 0.5), pa1/r3 = (0.25, 0.125)
+pck r6, r2.xyzw, r4 [h9_11=5]                  ; 00dd8104 40800a3c ; hw: r6 = 0x204080ff (lane 0 from r2: r4's pair number is even)
+pck r6, r2.xyzw, r2 [h9_11=5]                  ; 00dd8102 40800a3c ; hw: r6 = 0x20408040 (lane 0 from r3)
+pck r6, pa0.xyxw, pa2 [h9_11=5]                ; a0dd0002 40800a3c ; hw: r6 = 0x20ff8040 (BGRA)
+pck pa0, pa0.xyzw, pa0 [h9_11=5]               ; a01d8000 40800a3e ; hw: pa0 = 0x204080ff (over its own source)
+pck r6, pa0.xyzw, pa0 [h9_11=5]                ; a0dd8000 40800a3c ; hw: (2.0, -1.0, F16(0.5/255), +inf) = 0xff0000ff
 # constructed: the page gives the low words only; W1's move's high word
 movi i0, r4.xyzw, r2                           ; 0f998202 40c00dbc ; constructed: x,y pair 2, z,w pair 1 (E5)
 movi i0, r4.xyzw, r0                           ; 0f998200 40c00dbc ; constructed: pairs 2 and 0 (E6, E10-E12)
@@ -325,13 +418,41 @@ sop3 pa68, pa72, pa68, sa78 [c1=1-s2 c2=s0 a=1-s2a]  ; b892224e 890071a6
 sopwm pa2, pa68, #0 [c1=one c2=zero]           ; a0402200 91017802
 sop3l pa2, pa72, pa70, pa68 [c1=1-s0 c2=s0 a1=s1a a2=s2a]  ; a0522344 89003526
 
-# --- usse2-isa.md: the vector move (class 0x07), "0x07: vector moves" ----------
-# the smallest vertex program, gl_Position = a: every bit it holds is a usual
-# value, so the text carries no item
-move                                            ; 83000000 38801521
-# the fsel / fbranch_vice form: a slot, select y, and raw fields that differ
-# from the smallest program's word (other values than the compiler's)
-move.y [slot=5 l7_8=1 l9_11=5 l18=1 l22_23=2 l26_29=2 l30_31=0 h0_2=0 h5=0 h11=1 h12_13=0]  ; 0bac0ac0 38800d00
+# --- usse2-isa.md: the lane move (class 0x07), "0x07 on hardware" (c07probe) ------
+# h22 clear, move: the hand-off's word, r0 into i0.w (A31 event task: i0.w = r0)
+move.w [db=0 d=60 sb=0 sv=0 c=0 rpt=0]              ; 08f00000 38800d00
+# a broadcast: r0 into every lane of i0 (A31: i0.xyzw = r0)
+move.xyzw [db=0 d=60 sb=0 sv=0 c=0 rpt=0]           ; 0ff00000 38800d00
+# rpt=3: i0.w, i1.w, i2.w (i3.w unread) from r0, r2, r4 (A31)
+move.w [db=0 d=60 sb=0 sv=0 c=0 rpt=3]              ; 08f00000 38803d00
+# an r destination counts pairs: d=4 writes r8, r9 (z, w nothing; A31)
+move.xyzw [db=0 d=4 sb=0 sv=0 c=0 rpt=0]            ; 0f100000 38800d00
+# pa (bank 2): pa0 broadcast (A31 event task: r34; pixel task: r2 on all three chips)
+move.xyzw [db=0 d=60 sb=2 sv=0 c=0 rpt=0]           ; 8ff00000 38800d00
+# the constant bank (3): the device's own values
+move.x [db=0 d=60 sb=3 sv=0 c=0 rpt=0]              ; c1f00000 38800d00
+# x1 (h9): lane x alone from r(2 sv + h3) = r3 (A31)
+move.xyzw [db=0 d=60 sb=0 sv=1 c=1 rpt=0 x1]        ; 0ff00080 38800f08
+# f16 (h8 clear): the low half of r2 widened (r2 = 0x3c004000: 2.0 on all three)
+move.w [db=0 d=60 sb=0 sv=0 c=2 rpt=0 f16]          ; 08f00040 38800c00
+# into pa: r4 into pa2, pa3 = r32, r33 (A31 event task)
+move.xy [db=2 d=1 sb=0 sv=1 c=0 rpt=0]              ; 03040080 38800d02
+# into o0, ending the program (pixel task: o0 = r2 on all three chips)
+move.x [db=1 d=0 sb=0 sv=0 c=2 rpt=0 end]           ; 01000040 38840d01
+# the smallest vertex program, gl_Position = a (round 5: pa0-pa3 into o0-o3)
+move.xy [db=1 d=0 sb=2 sv=0 c=0 rpt=1 h5=1 h11=0]   ; 83000000 38801521
+# the fsel / fbranch_vice word
+move.xyw [db=0 d=43 sb=0 sv=21 c=2 rpt=0]           ; 0bac0ac0 38800d00
+# h22 set, movp: the compilers' coefficient load, the constant bank's pair 12 into i1.xy
+movp.xy [db=0 d=61 sb=3 s=12 rpt=0]                 ; f3f7c2cc 38c04da0
+# its bank set to pa: pa2, pa3 = r32, r33 into i1.xy (A31 event task)
+movp.xy [db=0 d=61 sb=2 s=1 rpt=0]                  ; e3f7c2c1 38c04da0
+# rpt=1: then pa4, pa5 = r30, r31 into i2.xy (A31)
+movp.xy [db=0 d=61 sb=2 s=1 rpt=1]                  ; e3f7c2c1 38c05da0
+# the r pair 1 into i0.xy (pixel task: 3, 5 on the S4 and the Fire)
+movp.xy [db=0 d=60 sb=0 s=1 rpt=0 l6_13=3]          ; c3f3c0c1 38c04da0
+# f16: r2's two halves into x and y (r2 = 0x3c004000: 2.0, 1.0 on all three)
+movp.xy [db=0 d=60 sb=0 s=1 rpt=0 f16 l6_13=3]      ; c3f3c0c1 38c04ca0
 
 # --- usse2-isa.md: the select (class 0x05), "0x05: select" ----------------------
 # the if-converted if, else or ?: word after its testmask. l21-27 is the mask
@@ -348,7 +469,7 @@ sel r121 [l0_20=1048580 l28_31=14]             ; ef300004 28c40010
 sel r0 [l0_20=1 l28_31=10 h0_3=1 h4=0 h12_15=1 h16_17=1 h19_26=16] ; a0000001 28851001
 
 # --- usse2-isa.md: a class sgx2.xml doesn't describe ------------------------
-unknown 0x12345678, 0x17654321
+unknown 0x12345678, 0xb8000000
 
 # --- the rest of each form's fields ------------------------------------------------
 # bitwise: every op, the repeat count's range, an immediate's 16 bits and rot
@@ -412,11 +533,37 @@ fma pa62.y, -r124, r126.x, |r2.x|
 fma r0, r0, r0, r0 [l19_20=1 h9_11=7 h13 h14=1 h16_17=3 h19_20=2 h22=1 h23=0 h24_26=5]
 # class 0x01: every sub-op, the banks, b's negate and lane, the unnamed bits
 fmul r0, r2, r4
-fop7 o126, pa126, -b3_126.x
+fdp2 o126, pa126, -b3_126.x
 fmax b3_0, o2, -pa4
 fdsy pa2, b3_4, o6
 fsub r0, r0, r0.x
 fadd r0, r0, r0 [l15_17=7 l19_21=7 h2=0 h3=1 h4=1 h6=1 h7_8=0 h9_11=7 h12=1 h13=1 h14=0 h15=1 h16_17=3 h18=0 h19_20=3 h21=0 h22=1 h23=0 h24_26=7]
+# class 0x02: the ops, the banks, the mask, the modifiers, the selects, A's codes, the unnamed bits
+fmul16 r0, r0.xyzw, r0.xyzw
+fmul16 r126, r126.xyzw, r126.xyzw
+fmul16 pa126, pa126.xyzw, b3_126.xyzw
+fadd16 o126, o126.xyzw, pa126.xyzw
+fsubfl16 r6, r2.xyzw, r4.xyzw
+fsub16b r6, r2.xyzw, r4.xyzw
+fsub16 r6, r2.xyzw, r4.xyzw
+fmin16 r6, r2.xyzw, r4.xyzw
+fmax16 r6, r2.xyzw, r4.xyzw
+fdp4_16 r6, r2.xyzw, r4.xyzw
+fdp4_16 r6.yw, r2.xyzw, r4.xyzw
+fmul16 r6.x, r2.xyzw, r4.xyzw
+fmul16 r6._, r2.xyzw, r4.xyzw
+fmul16 r6.yw, r2.xyzw, r4.xyzw
+fadd16 r6.xyz, -|r2.xxxx|, |r4.wzyx|
+fmul16 r6, r2.yzww, r4.0000
+fmul16 r6, r2.yzxz, r4.1111
+fmul16 r6, r2.xyzw, r4.2222
+fmul16 r6, r2.xyzw, r4.hhhh
+fmul16 r6, r2.xyzw, r4.012h
+fadd16 r6, r2.xyzw, r4.h210
+fmul16 r6, r2, r4.xyzw [asw=1]
+fmul16 r6.w, -|r2|, |r4.wwww| [asw=31]
+fsub16b r6, r2.xyzw, r4.xyzw [h11=1 h17=1 h19_20=3 h23_26=0]
+fsub16b r6, r2, r4.xyzw [asw=6 h23_26=15]
 # class 0x06: every op, the banks, the unnamed bits
 fexp2 b3_126.y, b3_126.y
 flog2 pa0._, o2.x
@@ -433,22 +580,31 @@ fdp3 pa126._, b3_2.w0x5, i0.yzxz
 fdp3 r0, r0.xyzw, i0.xyzw [l29=1 h2_4=7 h9_10=3 h11=1 h12_13=3 h15=0 h16=0 h17_19=7 h23=0 h24_26=7]
 # class 0x08: masks, swizzles, banks, vmov, movi, the unnamed bits
 pck o0.xz, r0.wzyx, r2
-pck b3_127._, b3_126.xxxx, o4 [l18=0 h7_8=3 h6=1 h9_11=0 h12_15=15 h16=1 h17_21=31 h23=0 h24_26=7]
+pck b3_127._, b3_126.xxxx, o4 [end l18=0 h7_8=3 h6=1 h9_11=0 h12_15=15 h16=1 h17=1 h19_21=7 h23=0 h24_26=7]
+pck o0, r0.xyzw, r2 [end]
+movi i3, r126.zzzz, b3_2 [end_guess]
 vmov r0.yw, o2.yxwz, pa4
 vmov pa127, r0.xyzw, r0 [l18=1 h7_8=0]
 vmov r123.xyz, r0.xyzw, r0
 movi i3.w, r126.zzzz, b3_2
 # every class sgx2.xml doesn't describe
-unknown 0x00000000, 0x10000000
-unknown 0xffffffff, 0x70000000
-unknown 0x12345678, 0x17654321
-unknown 0x01234567, 0x7089abcd
+unknown 0x00000000, 0xb8000000
+unknown 0xffffffff, 0xb0300000
+unknown 0x12345678, 0xd8000000
+unknown 0x01234567, 0xb019abcd
 
 # other spellings
 and r0, r1, r2 [rpt=1] == and r0, r1, r2
 or r0, r1, #0x10 == or r0, r1, #16
-move [slot=0] == move
-move.x == move
+move.w [db=0 d=60 sb=0 sv=0 c=0] == move.w [db=0 d=60 sb=0 sv=0 c=0 rpt=0]
+move.w [c=0 d=60] == move.w [db=0 d=60 sb=0 sv=0 c=0 rpt=0]
+movp.xy [d=61 sb=2 s=1] == movp.xy [db=0 d=61 sb=2 s=1 rpt=0]
+fmul16 r6, r2, r4 == fmul16 r6, r2.xyzw, r4.xyzw
+fadd16 r6.xyzw, r2, r4 == fadd16 r6, r2.xyzw, r4.xyzw
+fmul16 r6, r2, r4 [asw=4] == fmul16 r6, r2.xyzw, r4.xyzw
+fmul16 r6, r2, r4 [asw=12] == fmul16 r6, r2.yzxz, r4.xyzw
+fsub16 r6, r2, r4 == fsub16 r6, r2.xyzw, r4.xyzw
+fdp4_16 r6, r2, r4 == fdp4_16 r6, r2.xyzw, r4.xyzw
 test.fsub.s2z2a p0, r0, r2 == test.fsub.gt p0, r0, r2
 
 fma o0, r0, r0, r0 [h23=1] == fma o0, r0, r0, r0
@@ -582,6 +738,12 @@ reject and r0, r1, r2 [end]
 reject nop [link]
 reject wdf [drc=2]
 reject (p0) emit
+# emit.t2 names its temporaries as pairs: an odd one has no field
+reject emit.t2 r0, r1, r2 [f12 f13 imm=2115]
+# usse2-isa.md "Round 4": an indexed operand without a format select is idx1 + 0-31; ldr has no predicate
+reject or r0, sa[idx2+0], #0
+reject or r0, sa[idx1+32], #0
+reject (p0) ldr r1, #3
 reject emit r0, r2, r4
 reject emit.t4 r0, #0, #0
 reject emit.t1 r0, #0
@@ -591,9 +753,6 @@ reject nop [h7]
 reject (p0) fa440700
 reject fa440700 [nosched]
 reject fa440700 r0
-reject (p0) f8200000
-reject f8200000 [nosched]
-reject f8200000 r0
 # fa440700 is phas.i #0, #0 [wait=7]: phas.i without end takes waits 0-3; pc is 18 bits
 reject phas.i #0, #0 [wait=7]
 reject phas.i #262144, #0 [wait=1]
@@ -604,13 +763,37 @@ reject (p2) atst8 pa0, pa0, sa3, sa4 [end]
 reject atst8 pa0, r0, sa3, sa4
 reject atst8 pa0, pa0, r3, sa4
 reject atst8 pa0, pa0, sa3, sa4 [nosched]
-reject ldr r3, #8
+reject depthf r1, sa3, sa4 [end]
+reject depthf pa1, r3, sa4
 reject ldr pa2, #8
 reject ldr r2, #16384
 reject (p0) ldr r2, #8
 reject str #16384, r3
 reject str #8, pa3
-reject str #8, #3
+reject str #8, #128
+reject str #8, #-1
+reject str r5, #128
+reject str sa5, r3
+reject str o5, r3
+reject (p0) str r5, r3
+reject str r5, r3 [drc=1]
+reject str #8, r3 [drc=1]
+reject ldr r7, sa5
+reject ldr r7, o5
+reject ldr r7, g5
+reject ldr r7, #-1
+reject ldr pa7, r5
+reject (p0) ldr r7, r5
+reject idf [path=2]
+reject idf [nosched]
+reject (p0) idf
+reject setl pa5
+reject setl #5
+reject savl pa5
+reject setl r5 [link]
+reject suspend r0
+reject (p0) suspend
+reject suspend [nosched]
 reject test.fsub.lt p0, r0, r2 [rpt=2]
 reject test.fsub.lt p0, r0, r2 [h12_15=16]
 reject test.fsub.lt p0, r1, r2
@@ -632,8 +815,6 @@ reject st.a.d r0, r1, r2, r3
 reject eld.d r0, r1, r2, #0, r3
 reject mov r0, r1
 reject setfc #0, #1
-reject idf
-reject ldr r0, r1
 reject unknown 0x00000000, 0xf8000000
 reject unknown 0x00000000, 0x48000000
 reject smp pa0, pa0, sa0
@@ -647,12 +828,56 @@ reject unknown 0x0, 0x1 [skipinv]
 reject (p0) unknown 0x0, 0x1
 reject unknown 0x100000000, 0x1
 reject unknown 0x00000000, 0x38000000
+reject move
 reject move.r
-reject move r0
-reject move [slot=8]
-reject move [sel=y]
-reject move [h5=2]
-reject (p0) move
+reject move.w r0
+reject move.w [d=64]
+reject move.w [sv=32]
+reject move.w [c=4]
+reject move.w [sb=4]
+reject move.w [rpt=4]
+reject move.w [s=1]
+reject movp.xy [sv=1]
+reject movp.xy [c=1]
+reject movp.xy [x1]
+reject movp.xy [s=64]
+reject move.w [h5=2]
+reject movp.xy [l14_17=16]
+reject (p0) move.w
+reject (p0) movp.xy
+reject fmul16
+reject fmul16 r6, r2
+reject fmul16 r6, r2, r4, r5
+reject fmul16.inv r6, r2, r4
+reject fmul16 r5, r2, r4
+reject fmul16 r6, r3, r4
+reject fmul16 r6, r2, r5
+reject fmul16 r128, r2, r4
+reject fmul16 r6, r2, r128
+reject fmul16 r6, r2, #0
+reject fmul16 r6, i0, r4
+reject fmul16 r6.yx, r2, r4
+reject fmul16 r6.vy, r2, r4
+reject fmul16 -r6, r2, r4
+reject fmul16 r6, r2.x, r4
+reject fmul16 r6, r2.wzyx, r4
+reject fmul16 r6, r2.0000, r4
+reject fmul16 r6, r2, r4.y
+reject fmul16 r6, r2, r4.xyz
+reject fmul16 r6, r2, r4.5555
+reject fmul16 r6, r2, -r4
+reject fmul16 r6, r2, r4 [bsel=10]
+reject fmul16 r6, r2, r4 [asw=32]
+reject fmul16 r6, r2, r4 [asw]
+reject fmul16 r6, r2, r4 [asw=x]
+reject fmul16 r6, r2.xxxx, r4 [asw=5]
+reject fmul16 r6, r2, r4 [h11=2]
+reject fmul16 r6, r2, r4 [l12_14=1]
+reject fadd16 r6, r2, r4 [h23_26=16]
+reject fdp4 r6.x, r0.xyz1, i1.xyzw
+reject movi i0, r0.xyz0, r2
+reject (p0) fmul16 r6, r2, r4
+reject fmul16 r6, r2, r4 [x1]
 reject sel
 reject sel r128
 reject sel pa0
@@ -661,174 +886,100 @@ reject (p0) sel r126
 reject smlsi #256, #0, #0, #0
 reject limm r0, #4294967296
 
-# --- usse2-isa.md: the other words the page quotes, by class ----------------
-# (the text is ours; three quoted words are not here: e00f8000 e0010480 and
-# e00f8000 e001c480, the page's note of an earlier encoder's smp word, and
-# ffffffff ffffffff, which is not an instruction; 00000000 f8200000 is above)
-# class 0x00
-fma o0, pa0, pa4, pa8                          ; a0000084 00a09185
-fma pa0, pa2, pa6, pa10                        ; a00010c5 00a09186
-fma pa0, pa10, pa14, pa18                      ; a00051c9 00a09186
-fma pa2, pa8, pa12, pa16                       ; a0404188 00a09186
-fma pa4, pa0, pa4, pa8                         ; a0800084 00a09186
-fma pa0.x, pa0, b3_10, b3_10 [h9_11=1 h24_26=4] ; f0000145 04a09286
-# class 0x01
-fmul pa2, o0, pa0.x [h23=0]                    ; 90400000 08244186
-fmul pa0, b3_8, pa0.x [h2=0 h7_8=1 h12=1 h14=0 h18=0 h21=0] ; b0000004 08801082
-ffrc r120, r120, o0.x [h2=0 h9_11=7 h16_17=2 h18=0 h21=0] ; 4f00203c 08824f80
-fadd r120, b3_10, pa0 [h9_11=3 h14=0]          ; bf041005 08a40784
-ffrc o0, r120, pa4                             ; 800420bc 08a44185
-fmul pa0, pa8, pa4                             ; a0040084 08a44186
-fmin r120, r120, pa14 [h9_11=3]                ; 8f0451fc 08a44784
-fmax r120, r120, pa14 [h9_11=3]                ; 8f0461fc 08a44784
-ffrc r120, r120, r120 [h9_11=7]                ; 0f042f3c 08a44f84
-fmul r120, r120, pa4 [h9_11=7]                 ; 8f0400bc 08a44f84
-fmul r120, r122, -r120 [h9_11=7]               ; 0f040f3d 08a44fa4
-ffrc r120, r120, -pa4 [h9_11=7]                ; 8f0420bc 08a44fa4
-fmul r120, o2, -pa0 [h9_11=7 h12=1 h14=0 h16_17=1] ; 9f040001 08a51fa4
-# class 0x03
-fdp3 o0._, r0.xxxy, i0.xxxx [h15=0 h16=0 h23=0] ; 00008000 18000001
-fdp3 pa8.y, pa12.xyzz, i0.xyzw                 ; 81112206 18818102
-fdp3 o0, r0.xxzx, i0.xxxx                      ; 00002000 18818181
-fdp3 o0, r0.xyzz, i0.xyzw                      ; 00112200 18818181
-fdp4 pa10.x, pa14.xyzw, i0.xyzw                ; 8151a207 18918082
-fdp4 o0, r0.zxzw, i0.xyzw                      ; 0011a080 18918181
-fadd4 r120, r120.p4, i1.p4 [h9_10=1 h11=1]     ; 0f1d113c 18a18b84
-fadd4 r120, pa4.p4, i1.p4 [h9_10=1 h11=1]      ; 8f1d1102 18a18b84
-fmad4 r120, b3_10.p0, i0.p4, i0.p4 [h9_10=3]   ; cf110005 18b18780
-fmul4 r120, r120.p4, i1.p4 [h9_10=1 h11=1]     ; 1f11813c 18e18b80
-fmul4 r120, pa0.p4, i0.p4 [h9_10=1 h11=1]      ; 8f118100 18e18b80
-# class 0x05
-sel r126                                       ; dfd41b85 28c40010
-sel r125 [l0_20=1320837 l28_31=14]             ; efb42785 28c40010
-# class 0x06
-frcp o0, pa0.x                                 ; 80000003 30800001
-frsq o0, pa0.x                                 ; 80000003 30800201
-flog2 o0, pa0.x                                ; 80000003 30800401
-fexp2 o0, pa0.x                                ; 80000003 30800601
-# class 0x07
-move [l18=1 l30_31=1 h12_13=0]                 ; 43040000 38800521
-move [slot=6 l22_23=3 l26_29=3 h0_2=0 h5=0 h11=1 h12_13=0] ; 8ff00000 38800d00
-move.y [l7_8=2 h0_2=2 h11=1 h12_13=0]          ; 83000140 38800d22
-move [slot=6 l0_5=4 l7_8=3 l12_17=60 l18=1 l22_23=3 l26_29=8 h0_2=0 h11=1 h12_13=0 h14_22=1] ; a3f7c184 38804d20
-move [slot=6 l0_5=5 l7_8=2 l12_17=60 l18=1 l22_23=3 l26_29=12 h0_2=0 h11=1 h12_13=0 h14_22=1] ; b3f7c105 38804d20
-move.y [slot=6 l0_5=4 l7_8=2 l12_17=60 l18=1 l22_23=3 l26_29=8 l30_31=3 h0_2=0 h11=1 h12_13=0 h14_22=1] ; e3f7c144 38804d20
-move [slot=6 l0_5=4 l7_8=3 l12_17=60 l18=1 l22_23=3 l26_29=8 h0_2=4 h11=1 h12_13=0 h14_22=2] ; a3f7c184 38808d24
-move.w [l30_31=1 h5=0 h12_13=0 h14_22=8]       ; 43000040 38820509
-# class 0x08
-pck pa0, pa0.xyzw, pa2                         ; a01d8002 40800c3e
-pck pa1.xy, pa0.yzxx, pa2 [l18=0 h9_11=0 h16=1] ; a0220003 4081000e
-pck pa1.zw, pa0.yxxx, pa0 [l18=0 h9_11=0 h16=1] ; a0200001 40810032
-pck pa0, pa0.xxxx, pa0 [l18=0 h9_11=0 h16=1]   ; a0000000 4081003e
-pck pa0, pa0.yyyy, pa0 [l18=0 h9_11=0 h16=1]   ; a0094001 4081003e
-pck pa0, pa0.xzzz, pa2 [l18=0 h9_11=0 h16=1]   ; a0128002 4081003e
-pck pa0, pa0.ywww, pa2 [l18=0 h9_11=0 h16=1]   ; a01bc003 4081003e
-pck pa0.x, pa0.xxxx, pa0 [h7_8=3 h9_11=0 h16=1] ; a0040000 40810186
-pck pa0, pa0.xxxx, pa0 [h9_11=5 h16=1]         ; a0040000 40810a3e
-pck pa0, pa0.xyzw, pa0 [h9_11=5 h16=1]         ; a01d8000 40810a3e
-pck pa0, r120.xyzw, pa0 [h16=1]                ; 201dbc00 40810c3e
-pck pa10, pa10.yyyy, pa0 [h16=1]               ; a14d4501 40810c3e
-pck pa0.xy, r96.xwxx, r96 [l18=0 h7_8=3 h16=1 h17_21=1] ; 00033060 40830d8e
-movi i0, pa0.xyzw, pa2                         ; af998002 40c00dbc
-movi i0, pa2.xyzw, pa4                         ; af998104 40c00dbc
-movi i0, pa4.xyzw, pa6                         ; af998206 40c00dbc
-movi i1, pa12.xyzw, pa14                       ; afb9860e 40c00dbc
-movi i0, pa0.xyzw, pa0 [l18=1 h9_11=0 h16=1]   ; af9d8000 40c101bc
-movi i0, pa0.xyzw, pa0 [h9_11=5 h16=1]         ; af998000 40c10bbc
-# class 0x09
-test.and.ne p0, g16, #1 [skipinv]              ; 600c2801 488b0281
-test.and.ne p1, #0, #0 [skipinv]               ; a00c0000 488b0285
-# class 0x0a
-and r2, r1, #65280                             ; 205f8080 50010030
-and pa0, sa10, pa0 [skipinv]                   ; e0000500 50800002
-and.inv r3, r0, r1 [skipinv]                   ; 00600001 50800800
-or.inv r3, r0, r1 [skipinv]                    ; 00600001 50800808
-and o0, sa10, pa0 [skipinv rpt=4]              ; e0000500 50803001
-or r0, sa12, #0 [skipinv]                      ; e0000600 50810008
-or o0, r3, #0 [skipinv]                        ; 20000180 50810009
-or o6, pa2, #0 [skipinv]                       ; a0c00100 50810009
-or pa0, sa10, #0 [skipinv]                     ; e0000500 5081000a
-(!p0) or pa0, sa10, #0 [skipinv]               ; e0000500 5581000a
-# class 0x0b
-xor.inv r3, r0, r1 [skipinv]                   ; 00600001 58800800
-# class 0x0c
-shl r3, r0, r1 [skipinv]                       ; 00600001 60800000
-# class 0x0d
-asr r3, r0, r1 [skipinv]                       ; 00600001 68800008
-# class 0x0f
-testmask.fsub.ge.dword pa5, pa5, pa5 [skipinv h12_15=12] ; a0b38285 7880c922
-testmask.xor.eq.byte r2, r0, r1 [skipinv nosched h12_15=8] ; 005c8001 78c08180
-testmask.fsub.eq.dword r4, r0, r2 [skipinv nosched h12_15=8] ; 00538001 78c081a0
-testmask.iadd32.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 00570001 78c081a0
-testmask.and.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 005c0001 78c081a0
-testmask.or.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 005c4001 78c081a0
-testmask.xor.eq.dword r2, r0, r1 [skipinv nosched h12_15=8] ; 005c8001 78c081a0
-testmask.fsub.gt.dword r252, pa0, sa8 [skipinv nosched h12_15=8] ; bfd38008 78c08aa0
-# class 0x10
-sop2 pa0, pa0, c56 [skipinv c1=one c2=zero a1=zero a2=one] ; 90000038 81810006
-# class 0x11
-sop3l pa0, pa68, pa66, pa64 [skipinv c1=1-s0 c2=s0 a1=s1a a2=s2a] ; a0112140 89803526
-sop3 pa0, pa64, pa66, sa74 [skipinv c1=1-s2 c2=s0 a=1-s2a] ; b010214a 898071a6
-sop3 pa64, pa68, pa64, sa74 [skipinv c1=1-s2 c2=s0 a=1-s2a] ; b811204a 898071a6
-sop3 pa10, pa76, pa74, pa78 [skipinv c1=one c2=s0 cop=sub a=one aop=sub] ; a153254e 89904226
-lrp1 pa0, pa64, c56, r64 [skipinv l1=zero l2=s2 cs=s0 c1=one c2=zero] ; 40101c40 89a21006
-# class 0x12
-sopwm pa0, pa0, pa0 [skipinv c1=s2 c2=zero]    ; a0000000 90807982
-sopwm pa0, pa0, sa74 [skipinv c1=s2a c2=zero]  ; b000004a 908079c2
-sopwm pa0, pa64, #0 [skipinv c1=one c2=zero]   ; a0002000 91817802
-# class 0x15
-imae.sgn pa0, pa1, #16, sa10 [skipinv t2=u32]  ; b000480a a8820886
-# class 0x1a
-ima32 r3, r0, r1, r2 [skipinv]                 ; 00600082 d0800000
-ima32 r3, r0, r1, -r2 [skipinv]                ; 00600082 d0800080
-ima32.sgn r3, r0, r1, r2 [skipinv]             ; 00600082 d0800200
-# class 0x1c
-smp.2d.bias pa1, pa2, sa0, pa4                 ; e0204002 e0000584
-smp.2d.bias pa0, pa0, sa0, sa10                ; f0000005 e0000584
-smp.2d.bias r0, r0, sa0, pa4 [h12_15=12]       ; e0000002 e000c500
-smp.2d.bias r0, r0, sa0, sa10 [h12_15=12]      ; f0000005 e000c500
-smp.2d.bias r0, pa0, sa0, sa10 [h12_15=12]     ; f0000005 e000c504
-smp.2d.bias pa0, pa0, sa0, sa10 [h12_15=12]    ; f0000005 e000c584
-smp.2d.lod pa0, pa0, sa0, sa10 [h12_15=12]     ; f0000005 e000c684
-smp.3d.bias r0, r124, sa0, pa4 [h12_15=12]     ; e01f0002 e000c900
-smp.3d.bias r0, r124, sa0, sa10 [h12_15=12]    ; f01f0005 e000c900
-smp.2d pa0, pa0, sa4 [drc=1]                   ; e0000100 e0010485
-smp.3d pa0, r0, sa0                            ; e0000000 e0010880
-smp.3d pa0, r124, sa0                          ; e01f0000 e0010880
-smp.3d pa2, pa4, sa0                           ; e0408000 e0010884
-smp.2d pa0, pa0, sa4 [h12_15=8]                ; e0000100 e0018484
-smp.2d r0, r0, sa0 [h12_15=12]                 ; e0000000 e001c400
-smp.2d r4, r4, sa0 [h12_15=12]                 ; e0808000 e001c400
-smp.2d pa0, pa0, sa0 [h12_15=12]               ; e0000000 e001c484
-smp.3d r0, r124, sa0 [h12_15=12]               ; e01f0000 e001c800
-smp.2d.grad pa0, pa0, sa0, pa2 [skipinv]       ; e0000001 e0800784
-smp.2d.lod r0, pa4, sa0, sa10 [skipinv h12_15=12] ; f0008005 e080c604
-smp.2d.lod pa0, pa0, sa0, sa10 [skipinv h12_15=12] ; f0000005 e080c684
-smp.2d.lod pa0, pa4, sa0, sa10 [skipinv h12_15=12] ; f0008005 e080c684
-smp.2d.lod pa2, pa2, sa0, sa10 [skipinv h12_15=12] ; f0404005 e080c684
-smp.2d.lod pa4, pa4, sa0, sa10 [skipinv h12_15=12] ; f0808005 e080c684
-smp.2d.grad pa4, r0, sa0, pa4 [skipinv h12_15=12] ; e0800002 e080c780
-smp.3d.lod r0, r124, sa0, sa10 [skipinv h12_15=12] ; f01f0005 e080ca00
-smp.2d.lod pa10, pa10, pa0, #0 [skipinv]       ; a1414000 e0810684
-# class 0x1e
-st.a.d r16, #0, r0 [moe rpt=8]                 ; 80040000 f0227000
-st.l.d sa1, sa9, pa0 [skipinv moe rpt=8]       ; e0004480 f0a47404
-# class 0x1f
-ba #5                                          ; 00000005 f8000000
-(p0) br #-7                                    ; 000ffff9 f9000040
-(p1) atst8 pa0, pa0, sa3, sa4                  ; f0000184 f9300406
-(p1) atst8 pa0, pa0, sa3, sa4 [end]            ; f0000184 f9340406
-phas.i #0, #0 [end wait=7]                     ; 00000000 fa4c0700
-limm pa26, #4 [skipinv]                        ; 03400004 fca00002
+# --- usse2-isa.md "The SGX545's instructions on the SGX544" (A31, 2026-12-27) --
+# hw: event tasks of the edm_task harness, the stated inputs, results stored to memory
+lock #3                                        ; 00000030 fd200000 ; hw: a second lock #3 waits until a release #3, in any task
+release #3                                     ; 00000031 fd200000 ; hw: frees lock 3; a free lock's release goes on
+release #0                                     ; 00000001 fd200000 ; hw: lock #0, release #0, lock #0 runs to its end
+lock #7                                        ; 00000070 fd200000 ; hw: lock 7 twice waits
+fdp2 r2, r4, r0                                ; 00447002 08a44184 ; hw: r2 = r3 = 32.125 for r4, r5 = 8, 0.25 and r0, r1 = 4, 0.5
+fdp2 r2, r4, r0.x                              ; 00407002 08a44184 ; hw: -0.35 = -3 * 0.7 + 2.5 * 0.7 (b.x broadcast)
+fdp2 r2, r4, -r0                               ; 00447002 08a441a4 ; hw: 17.1 for r4, r5 = -3, 2.5 and r0, r1 = 0.7, -6
+ld.a.b r1, r21, #3 [moe]                       ; a0254180 e8230020 ; hw: byte 3 of the word at r21, zero-extended (0x84)
+ld.a.b r1, r21, #3                             ; a0254180 e8030020 ; hw: byte 4 (0x85): without moe base + (3 + 1)
+ld.a.w r1, r21, #1 [moe]                       ; a0254080 e8230010 ; hw: halfword 1 (0x8483)
+ld.a.w r1, r21, #1                             ; a0254080 e8030010 ; hw: halfword 2 (0x8685)
+st.a.b r21, #1, r18 [moe]                      ; 80054092 f0220020 ; hw: byte 1 written, the rest of the word kept
+st.a.w r21, #3, r18 [moe]                      ; 80054192 f0220010 ; hw: halfword 3 (the second word's high half)
+smoa #0, #0, #0, #2                            ; 00000002 f8100000 ; hw: the next moe store's data is r6 for r4
+smbo #0, #0, #0, #2                            ; 00000002 fb100000 ; hw: the next moe store's data is r6 for r4
+smbo #2, #0, #0, #0                            ; 00000000 fb100020 ; hw: the next moe load writes r6 for r4
+imo #0, #0, #0, #2                             ; 00000002 fc100000 ; hw: adds 2 to src2's offset; imo #0 does not undo it
+smr #0, #0, #0, #2                             ; 00000002 f9100000 ; hw: no effect seen on a moe store
+ima8 r6, r1, r2, r3 [c0=s0 c1=s1 c2=s2 a0=s0a] ; 00c04103 98000000 ; hw: per byte r1 + r2 * r3: 0x483e3224
+adif r6, r1, r2                                ; 00c00082 b0000000 ; hw: per byte |r1 - r2|: 0x38291a0b
+adifsum r6, r3, r1, r2                         ; 00c0c082 b0000040 ; hw: 134 + r3's low half 0x304 = 906
+rlp r6, r1, p0 [rpt=2]                         ; 20c00080 70011000 ; hw: r6 = r1 << 1, r7 = r2 << 1 (p0 clear)
 
-# --- edges a bit-by-bit round trip of this list found --------------------------
-# atst8's destination bank code 3 (meaning unknown) prints and assembles as b3_
-atst8 b3_2, pa1, sa5, sa6                      ; f0404286 f9300007
-# ldr's destination counts pairs over its whole 7-bit field
-ldr r130, #8                                   ; 30400008 fe210000
-ldr r254, #8                                   ; 3fc00008 fe210000
-reject ldr r256, #8
-# width 2 or 6 with the fields fadd4's or fmul4's text leaves out set
-# otherwise is c03 (B not i0 with code 23; C not register 0 code 6)
-c03 o0._, r2.xxxy, i0.xxxx [h20_22=2 h15=0 h16=0 h23=0]  ; 00008001 18200001
-c03 o2.y, -|pa4.wz75|, i0.xxyz [h20_22=2 h2_4=6]  ; 805ef4c2 18a18179
+# --- usse2-isa.md: class 0x04, fdual (A31 event and pixel tasks, S4 and Fire pixel tasks, 2026-12-27) ---
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 100c0080 20807148 ; hw: r0, r1 = 15, 25 (i0.y*i0.z, i0.z*i0.z) and i1.x = 1/101, for i0 = 2 3 5 7 and r0 = 101 (the compilers' census word)
+fdual.mul.rcp r2, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 102c0080 20807148 ; hw: r2, r3 = 15, 9 and i1.x = 1/101 for i0 = 3 5 3 5 (pixel task, A31, S4 and Fire)
+fdual.dp3.rsq r2, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 10440080 20806148 ; hw: r2 = 39 = 5*3 + 3*3 + 5*3, r3 kept, i1.x = rsq 101 (pixel task, A31, S4 and Fire)
+fdual.mad.mov r2, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 10400080 20805948 ; hw: r2 = 18 = 5*3 + i2.x (3), i1.x = 101 (pixel task, A31, S4 and Fire)
+fdual.ssq.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 10080080 20807148 ; hw: r0 = 819 = 13^2 + 17^2 + 19^2 for i0 = 11 13 17 19
+fdual.add.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 10040080 20807948 ; hw: r0 = 30 = 13 + 17
+fdual.mul1.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]     ; 10080080 20807948 ; hw: r0 = 221 = 13 * 17, r1 kept
+fdual.sub.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 100c0080 20807948 ; hw: r0 = -4 = 13 - 17
+fdual.mul.rcp r0, r1 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 100c0081 20807148 ; hw: i1.x = 1/103 (S = r1)
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=0 smask=1 route=0]      ; 000c0080 20807148 ; hw: i0.x = 1/101 (sd = i0)
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=2 smask=1 route=0]      ; 200c0080 20807148 ; hw: i2.x = 1/101 (sd = i2)
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=7 route=0]      ; 100c0380 20807148 ; hw: i1.x, i1.y, i1.z = 1/101
+fdual.mul.rcp r0, r0 [ai=1 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 100c0480 20807148 ; hw: r0, r1 = 65, 85 = i1.y*i0.z, i1.z*i0.z (i0 = 2 3 5 7, i1 = 11 13 17 19)
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=1 bsw=2 sd=1 smask=1 route=0]      ; 100c1080 20807148 ; hw: r0, r1 = 51, 85 = 3*17, 5*17 (B = i1.z)
+fdual.mul.rcp r0, r0 [ai=0 asw=4 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 100c0080 20807108 ; hw: r0, r1 = 10, 15 (A = x y)
+fdual.mul.rcp r0, r0 [ai=0 asw=1 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 100c0080 20807048 ; hw: r0, r1 = 15, 15 (A = y y)
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=3 sd=1 smask=1 route=0]      ; 100c0080 2080714c ; hw: r0, r1 = 21, 35 (B = w)
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=0 sd=1 smask=1 route=0]      ; 100c0080 20807140 ; hw: r0, r1 = 6, 10 (B = x)
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=10 sd=1 smask=1 route=0]     ; 100c0080 20807168 ; hw: r0, r1 = 15, 10 (B = z x)
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=1]      ; 100d0080 20807148 ; hw: r0 = r1 = 505 = 101 * 5 (S as A), i1.x = 1/3 (A0)
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=2]      ; 100e0080 20807148 ; hw: r0, r1 = 303, 505 (S as B), i1.x = 1/5 (B0)
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=3]      ; 100f0080 20807148 ; hw: r0 = r1 = 1717 = 101 * 17, i1.x = 1/41 (i2.x), for i0 = 11 13 17 19
+fdual.mul.rcp r0, -r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]     ; 100c0080 2080f148 ; hw: i1.x = -1/101
+fdual.mul.rcp r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0 neg]  ; 100c0080 24807148 ; hw: r0, r1 = -15, -25
+fdual.mul.add r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 100c0080 20804148 ; hw: i1.x = 118 = 101 + 17 (S + B0), for i0 = 11 13 17 19
+fdual.mul.mul r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 100c0080 20803148 ; hw: i1.x = 1717 = 101 * 17 (S * B0); r0 = r1 = 1717
+fdual.mul.mad r0, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 100c0080 20800148 ; hw: i1.x = 1724 = 101 * 17 + i0.x (7)
+fdual.mul.rcp r4, r0 [ai=0 asw=5 bi=0 bsw=2 sd=1 smask=1 route=0]      ; 104c0080 20807148 ; hw: r4, r5 = 15, 25
+unknown 0x100c0080, 0x20c07148                    ; 100c0080 20c07148 ; hw: h22 set (the compilers' h20-22 = 4 form): r0 = r1 = 0, i1.x = 0
+
+# --- superopt4 probe r5: class 0x02, the four-lane F16 multiply/add (A31 pixel tasks, 2026-12-28) ---
+# r2, r3 = (1.5, -2.25), (3.0, 0.125); r4, r5 = (2.0, 4.0), (0.5, -1.0)
+fmul16 r6, r2.xyzw, r4.xyzw                      ; 00c40081 10a44784 ; hw: set 1 r6 = 0xc8804200, r7 = 0xb0003e00 (3.0, -9.0, 1.5, -0.125); set 2 (probe r7) r6 = 0xba004180, r7 = 0xce80b800 (2.75, -0.75, -0.5, -26.0)
+fadd16 r6, r2.xyzw, r4.xyzw                      ; 00c41081 10a44784 ; hw: set 1 r6 = 0x3f004300, r7 = 0xbb004300 (3.5, 1.75, 3.5, -0.875); set 2 (probe r7) r6 = 0xbc004380, r7 = 0x44c0bf00 (3.75, -1.0, -1.75, 4.75)
+fmul16 r6, pa0.xyzw, r4.xyzw                     ; 20c40080 10a44784 ; hw: a from pa pair 0 (pa0, pa1 hold a): same as the mul
+fmul16 r6, r2.xyzw, b3_20.xyzw                   ; c0c40281 10a44784 ; hw: b from sa pair 10 (sa20 = 0x40800000, sa21 = 0x3f800000): r6 = 0xc5100000, r7 = 0x33800000
+fmul16 pa6, r2.xyzw, r4.xyzw                     ; 00c40081 10a44786 ; hw: destination pa pair 3 (pa6, pa7): the mul's values
+fmul16 r6, r2.xyzw, r4.yyzw                      ; 00c48081 10a44784 ; hw: lane 0 reads b's y: r6 = 0xc8804600, r7 unchanged from the mul
+fmul16 r6, r2.xyzw, r4.xxzw                      ; 00c00081 10a44784 ; hw: lane 1 reads b's x: r6 = 0xc4804200
+fmul16 r6, r2.xyzw, r4.xyww                      ; 00e40081 10a44784 ; hw: lane 2 reads b's w: r7 = 0xb000c200
+# superopt5 probe r6: the same inputs, one bit flipped a word; r6, r7 = 0x7e7e0006, 0x7e7e0007 before it
+fmul16 r6, r2.xyzw, r4.zyzw                      ; 00c50081 10a44784 ; hw: l16: r6 = 0xc8803a00, r7 = 0xb0003e00
+fmul16 r6, r2.xyzw, r4.0yzw                      ; 00c60081 10a44784 ; hw: l17, lane 0 times 0.0: r6 = 0xc8800000, r7 = 0xb0003e00
+fmul16 r6, r2.xyzw, r4.xwzw                      ; 00cc0081 10a44784 ; hw: l19: r6 = 0x40804200, r7 = 0xb0003e00
+fmul16 r6, r2.xyzw, r4.x1zw                      ; 00d40081 10a44784 ; hw: l20, lane 1 times 1.0: r6 = 0xc0804200, r7 = 0xb0003e00
+fmul16 r6, r2.xyzw, r4.xyxw                      ; 00c40081 10a44780 ; hw: h2 clear: r6 = 0xc8804200, r7 = 0xb0004600
+fmul16 r6, r2.xyzw, r4.xy2w                      ; 00c40081 10a4478c ; hw: h3, lane 2 times 2.0 (b's x is 2.0 too: probable): r6 = 0xc8804200, r7 = 0xb0004600
+fmul16 r6, r2.xyzw, r4.xyzz                      ; 00c40081 10a04784 ; hw: h18 clear: r6 = 0xc8804200, r7 = 0x2c003e00
+fmul16 r6, r2.xyzw, r4.xyzy                      ; 00c40081 10844784 ; hw: h21 clear: r6 = 0xc8804200, r7 = 0x38003e00
+fmul16 r6, r2.xyzw, r4.xyzh                      ; 00c40081 10e44784 ; hw: h22, lane 3 times 0.5: r6 = 0xc8804200, r7 = 0x2c003e00
+fmul16 r6, |r2.xyzw|, r4.xyzw                    ; 00c40081 10a44794 ; hw: h4: r6 = 0x48804200, r7 = 0xb0003e00
+fmul16 r6, -r2.xyzw, r4.xyzw                     ; 00c40081 10a447a4 ; hw: h5 (or the result's negate): r6 = 0x4880c200, r7 = 0x3000be00
+fmul16 r6, r2.xyzw, |r4.xyzw|                    ; 00c40081 10a447c4 ; hw: h6: r6 = 0xc8804200, r7 = 0x30003e00
+fmul16 r6.yzw, r2.xyzw, r4.xyzw                  ; 00c40081 10a44704 ; hw: r6 = 0xc8800006, r7 = 0xb0003e00
+fmul16 r6.xzw, r2.xyzw, r4.xyzw                  ; 00c40081 10a44684 ; hw: r6 = 0x7e7e4200, r7 = 0xb0003e00
+fmul16 r6.xyw, r2.xyzw, r4.xyzw                  ; 00c40081 10a44584 ; hw: r6 = 0xc8804200, r7 = 0xb0000007
+fmul16 r6.xyz, r2.xyzw, r4.xyzw                  ; 00c40081 10a44384 ; hw: r6 = 0xc8804200, r7 = 0x7e7e3e00
+fmul16 r6, r2.xxxx, r4.xyzw                      ; 00c40081 10a40784 ; hw: A's code 0: r6 = 0x46004200, r7 = 0xbe003a00
+fmul16 r6, r2.yzww, r4.xyzw                      ; 00c40081 10a45784 ; hw: code 5: r6 = 0x4a00c480, r7 = 0xb0002c00
+fmul16 r6, r2.yzxz, r4.xyzw                      ; 00c40081 10a4c784 ; hw: code 12: r6 = 0x4a00c480, r7 = 0xc2003a00
+fmul16 r6, r2, r4.xyzw [asw=6]                   ; 00c40081 10a46784 ; hw: open, the values of a.xyzz (lane 3 = 3.0 * -1.0): r6 = 0xc8804200, r7 = 0xc2003e00
+fmul16 r6, r2, r4.xyzw [asw=20]                  ; 00c40081 10a54784 ; hw: open, another source: r6 = 0x7fff2633, r7 = 0x70001c00
+# superopt6 probe r7: l12-14 every value on two input sets; set 1 the inputs above, set 2 r2, r3 = (2.75, -1.5), (0.25, -3.25), r4, r5 = (1.0, 0.5), (-2.0, 8.0)
+fsubfl16 r6, r2.xyzw, r4.xyzw                    ; 00c42081 10a44784 ; hw: l12-14 = 2 (probe r7), b - floor(a): set 1 r6 = 0x47003c00, r7 = 0xbc00c100 (1.0, 7.0, -2.5, -1.0); set 2 r6 = 0x4100bc00, r7 = 0x4a00c000 (-1.0, 2.5, -2.0, 12.0)
+fsub16b r6, r2.xyzw, r4.xyzw                     ; 00c43081 10a44784 ; hw: l12-14 = 3 (probe r7), b - a: set 1 r6 = 0x46403800, r7 = 0xbc80c100 (0.5, 6.25, -2.5, -1.125); set 2 r6 = 0x4000bf00, r7 = 0x49a0c080 (-1.75, 2.0, -2.25, 11.25)
+fsub16 r6, r2.xyzw, r4.xyzw                      ; 00c44081 10a44784 ; hw: l12-14 = 4 (probe r7), b - a: set 1 r6 = 0x46403800, r7 = 0xbc80c100; set 2 r6 = 0x4000bf00, r7 = 0x49a0c080 (the same values as fsub16b)
+fmin16 r6, r2.xyzw, r4.xyzw                      ; 00c45081 10a44784 ; hw: l12-14 = 5 (probe r7): set 1 r6 = 0xc0803e00, r7 = 0xbc003800 (1.5, -2.25, 0.5, -1.0); set 2 r6 = 0xbe003c00, r7 = 0xc280c000 (1.0, -1.5, -2.0, -3.25)
+fmax16 r6, r2.xyzw, r4.xyzw                      ; 00c46081 10a44784 ; hw: l12-14 = 6 (probe r7): set 1 r6 = 0x44004000, r7 = 0x30004200 (2.0, 4.0, 3.0, 0.125); set 2 r6 = 0x38004180, r7 = 0x48003400 (2.75, 0.5, 0.25, 8.0)
+fdp4_16 r6, r2.xyzw, r4.xyzw                     ; 00c47081 10a44784 ; hw: l12-14 = 7 (probe r7), dot(a, b) in every lane: set 1 r6 = r7 = 0xc4a0c4a0 (-4.625); set 2 r6 = r7 = 0xce20ce20 (-24.5)
+fmul16 r6, r2.xyzw, r4.xyzw [h11=1]              ; 00c40081 10a44f84 ; hw: same as the mul
+fmul16 r6, r2.xyzw, r4.xyzw [h17=1]              ; 00c40081 10a64784 ; hw: open: r6 = 0x80000000, r7 = 0

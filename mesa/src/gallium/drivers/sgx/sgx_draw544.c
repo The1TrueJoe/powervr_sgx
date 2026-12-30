@@ -421,7 +421,7 @@ sgx544_stage_unit_words(struct sgx_context *ctx, mesa_shader_stage stage, unsign
    struct sgx_slices slices;
 
    if (!why && view->target == PIPE_TEXTURE_3D && sgx_tex544_slices(p, &slices)) {
-      /* a 3D texture's slices, tiles of a 2D one (sgx_lower_slices_fs) */
+      /* a 3D texture's slices, tiles of a 2D one (sgx_lower_slices) */
       if (vs)
          why = "a vertex program does not read a 3D texture";
       else if (!res->texture || !sgx544_tex_res_format(p, &f))

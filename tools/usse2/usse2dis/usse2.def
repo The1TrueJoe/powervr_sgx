@@ -1,0 +1,1477 @@
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Andrew Haines
+# USSE2 instruction forms, filled from docs/porting/cores/usse2-isa.md and
+# docs/ISA.md only.
+#
+# One line per form:
+#
+#   MNEMONIC  fixed-bit pattern  argname:kind[:status] ...
+#
+# The fixed pattern picks the form out of the class: 'name=value' on bit
+# ranges ('h27-31=0x1f h18=1'), or '-' when the form fixes nothing beyond its
+# place in this file. Lines are tried in this order and the first whose fixed
+# bits all match wins, so a narrow form goes before a broad one.
+#
+# An argument says how it prints. Its bits are 'l0-6' or 'h3', several ranges
+# concatenating into one value:
+#
+#   name:bits[:status]                       plain, prints name=value
+#   name:bits:imm[:status]                   an immediate, prints #value
+#   name:bits:imm-s[:status]                 a signed immediate
+#   name:bits:addr[:status]                  a relative branch target, prints
+#                                            its offset and the instruction it
+#                                            lands on
+#   name:bits:pred[:status][:TABLE]          a predicate, named from a table
+#   name:bits:enum:TABLE[:status]            a named value, prints name=TEXT
+#   name:reg:bank=BANKS,num=NUMS[,table=T][:status]
+#                                            a register: its bank and number
+#
+# Inside a register's bank= or num= the ranges are '+'-joined ('h2+h18'),
+# because the keys around them are comma-separated.
+#
+# The status is the ISA page's own standing for the field, or the Mesa table
+# where the page says nothing:
+#
+#   c  confirmed   the page settles it on the hardware, or says confirmed
+#   p  probable    the page's corpus, rewrite or usse1-fit evidence, or
+#                  says probable
+#   g  guessed     the page says unconfirmed or guess, or leaves the form
+#                  undescribed
+#   m  mesa        the field is from the Mesa instruction table, not the page
+#
+# Nothing here is hardware except the forms marked c, which the page's stage 4
+# and instrument runs settled.
+
+# --------------------------------------------------------------------------
+# Bank tables.
+#
+# A register's bank is a two-bit code and, in most slots, an extension bit.
+# docs/ISA.md's "Operand slots and bank codes" gives the three encodings; the
+# value here is the code with the extension above it, so dst reads code + 4*ext
+# and src0 reads code + 2*ext.
+#
+# A slot whose class gives it a one-bit bank -- the destination of ld and st --
+# is r = 0, pa = 1.
+# --------------------------------------------------------------------------
+
+# dst: code h0-1, extension h19.
+bank dst 0 r
+bank dst 1 o
+bank dst 2 pa
+# Code 3 is the indexed destination and code 6 the index registers (hardware,
+# usse2-isa.md "Round 4"): indexed numbers are ib << 5 | off, bank ib (3 = sa)
+# at idx1 + off, and number 1 of code 6 is idx1, the one the indexed operands
+# read. The names stay idx; the number prints as the field holds it.
+bank dst 3 idx
+bank dst 4 sa
+bank dst 5 g
+bank dst 6 idx
+bank dst 7 i
+
+# src1 and src2: code l30-31 and l28-29, extensions h17 and h16. Code 1 with
+# the extension is the c/g bank; code 2 with it is an immediate, and the page
+# writes that bank as '#', so its number prints as #0, #16 and so on.
+bank src 0 r
+bank src 1 o
+bank src 2 pa
+bank src 3 sa
+# indexed: number ib << 5 | off, read at idx1 + off (hardware, "Round 4")
+bank src 4 idx
+bank src 5 cg
+bank src 6 #
+bank src 7 i
+
+# src0: code h2, extension h18. o and sa need that extension, which only some
+# classes have.
+bank src0 0 r
+bank src0 1 pa
+bank src0 2 o
+bank src0 3 sa
+
+# The one-bit bank of ld's and st's destination.
+bank onebit 0 r
+bank onebit 1 pa
+
+# --------------------------------------------------------------------------
+# Predicate tables.
+#
+# h24-26 is the predicate of the ALU classes; docs/ISA.md settles 0-6 on the
+# hardware and calls the pn name a guess. A '-' entry prints nothing, which is
+# what an unconditional branch wants.
+# --------------------------------------------------------------------------
+
+pred default 0 -
+pred default 1 p0
+pred default 2 p1
+pred default 3 p2
+pred default 4 p3
+pred default 5 !p0
+pred default 6 !p1
+pred default 7 pn
+
+# h2-3 is the test classes' predicate destination: p0 to p3.
+pred pdst 0 p0
+pred pdst 1 p1
+pred pdst 2 p2
+pred pdst 3 p3
+
+# h25-26 is the lowp classes' predicate: the short form of docs/ISA.md,
+# "Fields shared by hw 10-19 and 1a" -- none, p0, p1 and !p0; the other
+# codes are rejected by the assembler.
+pred short 0 -
+pred short 1 p0
+pred short 2 p1
+pred short 3 !p0
+
+# --------------------------------------------------------------------------
+# Enum value tables.
+#
+# Each table names the values of a field the way the Mesa instruction table
+# spells them (without the leading mnemonic separator). An entry `@` omits
+# the argument, which is how Mesa prints a value with no text; a value the
+# table does not name prints its number.
+# --------------------------------------------------------------------------
+
+# The repeat counts: h12-15 (and h12-14) hold components - 1, so 0 is the
+# default and prints nothing.
+enum rpt16 0 @
+enum rpt16 1 2
+enum rpt16 2 3
+enum rpt16 3 4
+enum rpt16 4 5
+enum rpt16 5 6
+enum rpt16 6 7
+enum rpt16 7 8
+enum rpt16 8 9
+enum rpt16 9 10
+enum rpt16 10 11
+enum rpt16 11 12
+enum rpt16 12 13
+enum rpt16 13 14
+enum rpt16 14 15
+enum rpt16 15 16
+enum rpt8 0 @
+enum rpt8 1 2
+enum rpt8 2 3
+enum rpt8 3 4
+enum rpt8 4 5
+enum rpt8 5 6
+enum rpt8 6 7
+enum rpt8 7 8
+
+# The float source modifiers: a bar for abs, a minus for neg.
+enum pbar 0 @
+enum pbar 1 |
+enum fdpop 0 op0
+enum fdpop 1 dp3
+enum fdpop 2 ssq
+enum fdpop 3 mul
+enum fdpop 4 mad
+enum fdpop 5 add
+enum fdpop 6 mul1
+enum fdpop 7 sub
+enum fdsop 0 mad
+enum fdsop 1 dp3
+enum fdsop 2 ssq
+enum fdsop 3 mul
+enum fdsop 4 add
+enum fdsop 5 mov
+enum fdsop 6 rsq
+enum fdsop 7 rcp
+enum pneg 0 @
+enum pneg 1 -
+
+# The lane selects: plane is .x, .y, both, .vy; lanevec is the one-bit
+# vector flag whose clear bit is lane 0 and whose set bit is both lanes.
+enum plane 0 x
+enum plane 1 y
+enum plane 2 @
+enum plane 3 vy
+enum lanevec 0 x
+enum lanevec 1 @
+
+# The two-bit write masks and the color pack's four-bit mask.
+enum pmask 0 _
+enum pmask 1 x
+enum pmask 2 y
+enum pmask 3 @
+enum mask4 0 _
+enum mask4 1 x
+enum mask4 2 y
+enum mask4 3 xy
+enum mask4 4 z
+enum mask4 5 xz
+enum mask4 6 yz
+enum mask4 7 xyz
+enum mask4 8 w
+enum mask4 9 xw
+enum mask4 10 yw
+enum mask4 11 xyw
+enum mask4 12 zw
+enum mask4 13 xzw
+enum mask4 14 yzw
+enum mask4 15 @
+
+# The swizzles, and the lane move's banks.
+enum swz2 0 x
+enum swz2 1 y
+enum swz2 2 z
+enum swz2 3 w
+enum m07bank 0 r
+enum m07bank 1 o
+enum m07bank 2 pa
+enum m07bank 3 sa
+
+# The dot product's A lane selects and B orders.
+enum dsel 0 x
+enum dsel 1 y
+enum dsel 2 z
+enum dsel 3 w
+enum dsel 4 0
+enum dsel 5 5
+enum dsel 6 6
+enum dsel 7 7
+enum border 0 xxxx
+enum border 1 yyyy
+enum border 2 zzzz
+enum border 3 wwww
+enum border 4 xyzw
+enum border 5 yzww
+enum border 6 xyzz
+enum border 7 xxyz
+enum border 8 xyxy
+enum border 9 xywz
+enum border 10 zxyw
+enum border 11 zwzw
+enum border 12 yzxz
+enum border 13 xxyy
+enum border 14 xzww
+enum border 15 xyzx
+
+# test's ALU op (l14-19) and condition (h7-11), and testmask's type.
+enum testalu 0 fadd
+enum testalu 1 alu01
+enum testalu 2 alu02
+enum testalu 3 fsubflr
+enum testalu 4 frcp
+enum testalu 5 frsq
+enum testalu 6 flog2
+enum testalu 7 fexp2
+enum testalu 8 fdp
+enum testalu 9 fmin
+enum testalu 10 fmax
+enum testalu 11 fdsx
+enum testalu 12 fdsy
+enum testalu 13 fmul
+enum testalu 14 fsub
+enum testalu 15 alu0f
+enum testalu 16 alu10
+enum testalu 17 alu11
+enum testalu 18 alu12
+enum testalu 19 alu13
+enum testalu 20 alu14
+enum testalu 21 alu15
+enum testalu 22 iadd16
+enum testalu 23 isub16
+enum testalu 24 imul16
+enum testalu 25 iaddu16
+enum testalu 26 isubu16
+enum testalu 27 imulu16
+enum testalu 28 iadd32
+enum testalu 29 iaddu32
+enum testalu 30 alu1e
+enum testalu 31 alu1f
+enum testalu 32 i8op0
+enum testalu 33 i8op1
+enum testalu 34 i8op2
+enum testalu 35 i8op3
+enum testalu 36 i8op4
+enum testalu 37 i8op5
+enum testalu 38 i8op6
+enum testalu 39 fpadd8
+enum testalu 40 fpsub8
+enum testalu 41 alu29
+enum testalu 42 alu2a
+enum testalu 43 alu2b
+enum testalu 44 alu2c
+enum testalu 45 alu2d
+enum testalu 46 alu2e
+enum testalu 47 alu2f
+enum testalu 48 and
+enum testalu 49 or
+enum testalu 50 xor
+enum testalu 51 shl
+enum testalu 52 shr
+enum testalu 53 rol
+enum testalu 54 alu36
+enum testalu 55 asr
+enum testalu 56 alu38
+enum testalu 57 alu39
+enum testalu 58 alu3a
+enum testalu 59 alu3b
+enum testalu 60 alu3c
+enum testalu 61 alu3d
+enum testalu 62 alu3e
+enum testalu 63 alu3f
+enum testcond 0 s0z0o
+enum testcond 1 s1z0o
+enum testcond 2 s2z0o
+enum testcond 3 s3z0o
+enum testcond 4 s0z1o
+enum testcond 5 le
+enum testcond 6 ge
+enum testcond 7 s3z1o
+enum testcond 8 s0z2o
+enum testcond 9 s1z2o
+enum testcond 10 s2z2o
+enum testcond 11 s3z2o
+enum testcond 12 s0z3o
+enum testcond 13 s1z3o
+enum testcond 14 s2z3o
+enum testcond 15 s3z3o
+enum testcond 16 s0z0a
+enum testcond 17 neg
+enum testcond 18 pos
+enum testcond 19 s3z0a
+enum testcond 20 eq
+enum testcond 21 s1z1a
+enum testcond 22 s2z1a
+enum testcond 23 s3z1a
+enum testcond 24 ne
+enum testcond 25 lt
+enum testcond 26 gt
+enum testcond 27 s3z2a
+enum testcond 28 s0z3a
+enum testcond 29 s1z3a
+enum testcond 30 s2z3a
+enum testcond 31 s3z3a
+enum testmasktype 0 byte
+enum testmasktype 1 word
+enum testmasktype 2 dword
+enum testmasktype 3 tm3
+enum chan8 0 @
+enum chan8 1 1
+enum chan8 2 2
+enum chan8 3 3
+enum chan8 4 4
+enum chan8 5 5
+enum chan8 6 6
+enum chan8 7 7
+
+# The memory class's mode and size, the texture read's fields, and emit's
+# target.
+enum ldam 0 a
+enum ldam 1 l
+enum ldam 2 t
+enum ldam 3 am3
+enum ldsize 0 d
+enum ldsize 1 w
+enum ldsize 2 b
+enum ldsize 3 q
+enum smpdim 0 1d
+enum smpdim 1 2d
+enum smpdim 2 3d
+enum smpdim 3 dim3
+enum smplod 0 @
+enum smplod 1 bias
+enum smplod 2 lod
+enum smplod 3 grad
+enum smpcfmt 0 @
+enum smpcfmt 1 f16
+enum smpcfmt 2 c10
+enum smpcfmt 3 cfmt3
+enum emittgt 0 t0
+enum emittgt 1 t1
+enum emittgt 2 t2
+enum emittgt 3 t3
+enum drc 0 @
+enum drc 1 1
+
+# The lowp operation and source selects.
+enum cop4 0 @
+enum cop4 1 sub
+enum cop4 2 min
+enum cop4 3 max
+enum aop4 0 @
+enum aop4 1 sub
+enum aop4 2 min
+enum aop4 3 max
+enum cop2 0 @
+enum cop2 1 sub
+enum aop2 0 @
+enum aop2 1 sub
+enum dotcs 0 @
+enum dotcs 1 x2
+enum dotcs 2 x4
+enum dotcs 3 x8
+enum dotas 0 @
+enum dotas 1 x2
+enum dotas 2 x4
+enum dotas 3 x8
+enum dota1 0 zero
+enum dota1 1 s1a
+enum dota1 2 s2a
+enum dota1 3 x3
+enum dota1 4 one
+enum dota1 5 1-s1a
+enum dota1 6 1-s2a
+enum dota1 7 1-x3
+enum dota2 0 zero
+enum dota2 1 s1a
+enum dota2 2 s2a
+enum dota2 3 x3
+enum dota2 4 one
+enum dota2 5 1-s1a
+enum dota2 6 1-s2a
+enum dota2 7 1-x3
+enum sop2c1 0 zero
+enum sop2c1 1 s1
+enum sop2c1 2 s2
+enum sop2c1 3 s1a
+enum sop2c1 4 s2a
+enum sop2c1 5 asat
+enum sop2c1 6 k18
+enum sop2c1 7 x7
+enum sop2c1 8 one
+enum sop2c1 9 1-s1
+enum sop2c1 10 1-s2
+enum sop2c1 11 1-s1a
+enum sop2c1 12 1-s2a
+enum sop2c1 13 1-asat
+enum sop2c1 14 1-k18
+enum sop2c1 15 1-x7
+enum sop2c2 0 zero
+enum sop2c2 1 s1
+enum sop2c2 2 s2
+enum sop2c2 3 s1a
+enum sop2c2 4 s2a
+enum sop2c2 5 asat
+enum sop2c2 6 k19
+enum sop2c2 7 x7
+enum sop2c2 8 one
+enum sop2c2 9 1-s1
+enum sop2c2 10 1-s2
+enum sop2c2 11 1-s1a
+enum sop2c2 12 1-s2a
+enum sop2c2 13 1-asat
+enum sop2c2 14 1-k19
+enum sop2c2 15 1-x7
+enum sop2a1 0 zero
+enum sop2a1 1 s1a
+enum sop2a1 2 s2a
+enum sop2a1 3 k18
+enum sop2a1 4 one
+enum sop2a1 5 1-s1a
+enum sop2a1 6 1-s2a
+enum sop2a1 7 1-k18
+enum sop2a2 0 zero
+enum sop2a2 1 s1a
+enum sop2a2 2 s2a
+enum sop2a2 3 k19
+enum sop2a2 4 one
+enum sop2a2 5 1-s1a
+enum sop2a2 6 1-s2a
+enum sop2a2 7 1-k19
+enum sopwmc1 0 zero
+enum sopwmc1 1 asat
+enum sopwmc1 2 s1
+enum sopwmc1 3 s1a
+enum sopwmc1 4 x4
+enum sopwmc1 5 x5
+enum sopwmc1 6 s2
+enum sopwmc1 7 s2a
+enum sopwmc1 8 one
+enum sopwmc1 9 1-asat
+enum sopwmc1 10 1-s1
+enum sopwmc1 11 1-s1a
+enum sopwmc1 12 1-x4
+enum sopwmc1 13 1-x5
+enum sopwmc1 14 1-s2
+enum sopwmc1 15 1-s2a
+enum sopwmc2 0 zero
+enum sopwmc2 1 asat
+enum sopwmc2 2 s1
+enum sopwmc2 3 s1a
+enum sopwmc2 4 x4
+enum sopwmc2 5 x5
+enum sopwmc2 6 s2
+enum sopwmc2 7 s2a
+enum sopwmc2 8 one
+enum sopwmc2 9 1-asat
+enum sopwmc2 10 1-s1
+enum sopwmc2 11 1-s1a
+enum sopwmc2 12 1-x4
+enum sopwmc2 13 1-x5
+enum sopwmc2 14 1-s2
+enum sopwmc2 15 1-s2a
+enum sop3c1 0 zero
+enum sop3c1 1 asat
+enum sop3c1 2 s1
+enum sop3c1 3 s1a
+enum sop3c1 4 s0
+enum sop3c1 5 s0a
+enum sop3c1 6 s2
+enum sop3c1 7 s2a
+enum sop3c1 8 one
+enum sop3c1 9 1-asat
+enum sop3c1 10 1-s1
+enum sop3c1 11 1-s1a
+enum sop3c1 12 1-s0
+enum sop3c1 13 1-s0a
+enum sop3c1 14 1-s2
+enum sop3c1 15 1-s2a
+enum sop3c2 0 zero
+enum sop3c2 1 asat
+enum sop3c2 2 s1
+enum sop3c2 3 s1a
+enum sop3c2 4 s0
+enum sop3c2 5 s0a
+enum sop3c2 6 s2
+enum sop3c2 7 s2a
+enum sop3c2 8 one
+enum sop3c2 9 1-asat
+enum sop3c2 10 1-s1
+enum sop3c2 11 1-s1a
+enum sop3c2 12 1-s0
+enum sop3c2 13 1-s0a
+enum sop3c2 14 1-s2
+enum sop3c2 15 1-s2a
+enum sop3a 0 zero
+enum sop3a 1 s0a
+enum sop3a 2 s1a
+enum sop3a 3 s2a
+enum sop3a 4 one
+enum sop3a 5 1-s0a
+enum sop3a 6 1-s1a
+enum sop3a 7 1-s2a
+enum sop3a1 0 zero
+enum sop3a1 1 s1a
+enum sop3a1 2 one
+enum sop3a1 3 1-s1a
+enum sop3a2 0 zero
+enum sop3a2 1 s2a
+enum sop3a2 2 one
+enum sop3a2 3 1-s2a
+enum lrp1l1 0 zero
+enum lrp1l1 1 s1
+enum lrp1l1 2 one
+enum lrp1l1 3 1-s1
+enum lrp1l2 0 zero
+enum lrp1l2 1 s2
+enum lrp1l2 2 one
+enum lrp1l2 3 1-s2
+enum sop3xp 0 s1.s2
+enum sop3xp 1 s1.1-s2
+enum sop3xp 2 one.s2
+enum sop3xp 3 1-s1.s2
+enum lrp1cs 0 s0
+enum lrp1cs 1 s0a
+enum ima8c0 0 s0
+enum ima8c0 1 s1
+enum ima8c0 2 s0a
+enum ima8c0 3 s1a
+enum ima8c0 4 1-s0
+enum ima8c0 5 1-s1
+enum ima8c0 6 1-s0a
+enum ima8c0 7 1-s1a
+enum ima8c1 0 s1
+enum ima8c1 1 s1a
+enum ima8c1 2 1-s1
+enum ima8c1 3 1-s1a
+enum ima8c2 0 s2
+enum ima8c2 1 s2a
+enum ima8c2 2 1-s2
+enum ima8c2 3 1-s2a
+enum ima8a0 0 s0a
+enum ima8a0 1 s1a
+enum ima8a0 2 1-s0a
+enum ima8a0 3 1-s1a
+enum rm15 0 0
+enum rm15 1 1
+enum rm15 2 2
+enum rm15 3 3
+enum rm15 4 4
+enum rm15 5 5
+enum rm15 6 6
+enum rm15 7 7
+enum rm15 8 8
+enum rm15 9 9
+enum rm15 10 10
+enum rm15 11 11
+enum rm15 12 12
+enum rm15 13 13
+enum rm15 14 14
+enum rm15 15 @
+
+# The integer classes' format and index fields.
+enum ima16f1 0 @
+enum ima16f1 1 u8
+enum ima16f1 2 s8
+enum ima16f1 3 o8
+enum ima16f2 0 @
+enum ima16f2 1 u8
+enum ima16f2 2 s8
+enum ima16f2 3 o8
+enum imaeci 0 @
+enum imaeci 1 i1
+enum imaet2 0 @
+enum imaet2 1 s16
+enum imaet2 2 u32
+enum imaet2 3 x3
+enum ima32hi 0 @
+enum ima32hi 1 1
+enum ima32hi 2 2
+enum ima32hi 3 3
+enum ima32hi 4 i0
+enum ima32hi 5 i1
+enum ima32hi 6 i2
+enum ima32hi 7 7
+enum ima32cin 0 @
+enum ima32cin 1 i0
+enum ima32cin 2 i1
+enum ima32cin 3 i2
+
+# --------------------------------------------------------------------------
+# 0x1f, the special class: nop, limm, the branches, wdf, smlsi.
+#
+# The page splits the class into groups by h20-22: flow control (0), MOE
+# control (1) and the other group (2). Group 0 takes its op from h6-8; groups
+# 1 and 2 take theirs from h24-26.
+# --------------------------------------------------------------------------
+
+# nop: flow-control group, op 5. '00000000 f8000940' is nop [nosched], the
+# first word of every secondary update program; '00000000 f8000140' is the
+# plain nop. h18 ends the task -- settled on the hardware, and the only
+# special-class word the corpus sets it in is smlsi.
+nop h27-31=0x1f h20-22=0 h6-8=5 end:h18:c nosched:h11:p f2_26:l0:m f3_5:l1:m syncs:h23:m
+
+# br: flow-control group, op 1. The target is 20 bits, l0-19, signed and
+# relative to the branch itself -- settled on the hardware, which also settled
+# that it sign-extends from bit 19. h24-26 is the predicate (0 always, 1 p0,
+# 5 !p0 in the corpus), h9 links, h23 is syncend.
+br h27-31=0x1f h20-22=0 h6-8=1 target:l0-19:addr:c pred:h24-26:pred:p link:h9:p f1_22:h10:m nosched:h11:m xsyncend:h12:m syncend:h23:p
+
+# ba: flow-control group, op 0. The hardware run landed 'ba #5' on instruction
+# 5, so the target field is l0-19 as for br; whether n counts from the
+# USE_CODE_BASE window or from the program start is still open. The page's
+# branch section leaves ba's own predicate, link and syncend undescribed, so
+# those are guessed from the group's layout.
+ba h27-31=0x1f h20-22=0 h6-8=0 target:l0-19:addr:c pred:h24-26:pred:g link:h9:g f1_22:h10:m nosched:h11:m xsyncend:h12:m syncend:h23:g
+
+# lapc: flow-control group, op 2. The page gives no lapc fields beyond the op,
+# so everything else stays raw.
+lapc h27-31=0x1f h20-22=0 h6-8=2 xsyncend:h12:m nosched:h11:m syncend:h23:m pred:h24-26:pred:m
+
+# setl and savl: flow-control group, ops 3 and 4 (hardware, usse2-isa.md
+# "Round 2" and sgx544-a31.md "setl and savl"). The link register holds an
+# instruction index from the code base; setl's source is the temporary in
+# l7-13 ('00000280 f80000c0' is setl r5), savl's destination the temporary in
+# l21-27 ('00a00000 f8000100' is savl r5); both fields number plain temporaries
+# and only r ran. The predicate is the group's, not run on them.
+setl h27-31=0x1f h20-22=0 h6-8=3 l0-6=0 l14-31=0 h0-5=0 h9-10=0 h12-19=0 h23=0 src:l7-13:c pred:h24-26:pred:g nosched:h11:m
+savl h27-31=0x1f h20-22=0 h6-8=4 l0-20=0 l28-31=0 h0-5=0 h9-10=0 h12-19=0 h23=0 dst:l21-27:c pred:h24-26:pred:g nosched:h11:m
+
+# wdf: the other group, op 1. '00000000 f9200000' is the SGX545's word exactly;
+# 'f9200001' is wdf [drc=1], so the drc bit sits in the high word. It waits
+# for an ldr, idf or dword absolute load on DRC 1, and a plain wdf does not
+# (hardware, usse2-isa.md "Round 2" and "Round 3").
+wdf h27-31=0x1f h20-22=2 h24-26=1 drc:h0:enum:drc:c nosched:h11:m texf32:h19:m
+
+# idf: the other group, op 0, the SGX545's word ('00000000 f8200000'). h0 is
+# its data return counter (hardware: 'f8200001' and then wdf [drc=1]
+# returned); h14 the path, 1 counting against an event task's ten memory
+# operations (usse2-isa.md "Settled on the hardware", "Round 2").
+idf h27-31=0x1f h20-22=2 h24-26=0 l0-31=0 h1-13=0 h15-19=0 h23=0 drc:h0:enum:drc:c path:h14:c
+
+# smlsi: MOE control group, op 2. The four operands are 8-bit values (dst,
+# src0, src1, src2) with a swizzle flag at h3, h2, h1, h0; nosched is h18
+# (usse2-isa.md "MOE: smlsi" gives the examples 01010101, 01014401, 0201ffff).
+# The increments of dst, src0 and src2 are settled on loads and stores with
+# moe (usse2-isa.md "MOE: smlsi"); src1, the offset, never steps.
+smlsi h27-31=0x1f h20-22=1 h24-26=2 v0:l24-31:c v1:l16-23:c v2:l8-15:p v3:l0-7:c sw0:h3:p sw1:h2:p sw2:h1:p sw3:h0:p nosched:h18:p
+
+# The MOE group's other ops, the SGX545's layouts: smoa (op 0, four signed
+# 10-bit values v0 l30-31,h0-7 v1 l20-29 v2 l10-19 v3 l0-9, modes h8-15), smr
+# (op 1), smbo (op 3) and imo (op 4, four 12-bit values v0 h4-15, v1 l24-31,h0-3,
+# v2 l12-23, v3 l0-11). Hardware, A31 2026-12-27 (usse2-isa.md "The MOE group's
+# other ops"): smoa v3, smbo v3 and v0, imo v3 and v0 move a [moe] operand by the
+# value (imo adds to the offset); smr changed nothing seen.
+smoa h27-31=0x1f h20-22=1 h24-26=0 v0:l30-31,h0-7:imm-s:p v1:l20-29:imm-s:g v2:l10-19:imm-s:g v3:l0-9:imm-s:c am3:h8-9:g am2:h10-11:g am1:h12-13:g am0:h14-15:g nosched:h18:p
+smr h27-31=0x1f h20-22=1 h24-26=1 v0:h4-15:imm:g v1:l24-31,h0-3:imm:g v2:l12-23:imm:g v3:l0-11:imm:g nosched:h18:p
+smbo h27-31=0x1f h20-22=1 h24-26=3 v0:h4-15:imm:c v1:l24-31,h0-3:imm:g v2:l12-23:imm:g v3:l0-11:imm:c nosched:h18:p
+imo h27-31=0x1f h20-22=1 h24-26=4 v0:h4-15:imm-s:c v1:l24-31,h0-3:imm-s:g v2:l12-23:imm-s:g v3:l0-11:imm-s:c nosched:h18:p
+
+# emit: the task hand-off (hardware, usse2-isa.md "Settled on the hardware"
+# and the task notes). Three source slots, the target h14-15, end h18. The
+# other group fixes h20-21 = 2; h22-23 are the top immediate bits.
+# h7 (sa) sends the emitted program's DOUTD words to the core's secondaries
+# (hardware, sgx544-a31.md "Round 3"); imm keeps the raw packing, h7
+# included (Mesa's imm leaves h7 out and prints sa), so sa names a bit of it.
+# emit.t2 (h14-15 = 2, the PDS start) comes first: its three fields count
+# temporaries in pairs (hardware, usse2-isa.md "Round 3"): the control word
+# in rpair(src0), the program's address >> 4 in rpair(src1) and a third word,
+# the program's in0 (b0-23) and in2 (b24-31), in rpair(src2). Only bank r ran
+# there; the other banks keep the plain tables' names.
+bank epair0 0 rpair
+bank epair0 1 pa
+bank epair0 2 o
+bank epair0 3 sa
+bank epair 0 rpair
+bank epair 1 o
+bank epair 2 pa
+bank epair 3 sa
+bank epair 4 idx
+bank epair 5 cg
+bank epair 6 #
+bank epair 7 i
+emit h27-31=0x1f h20-21=2 h24-26=3 h14-15=2 tgt:h14-15:enum:emittgt:c src0:reg:bank=h2+h19,num=l14-20,table=epair0:c src1:reg:bank=l30-31+h17,num=l7-13,table=epair:c src2:reg:bank=l28-29+h16,num=l0-6,table=epair:c f3_20:l21:p nosched:h11:p end:h18:c f10:h10:p f12:h12:p f13:h13:p n:h0-1,h9:p sa:h7:c imm:l22-27,h3-8,h22-23:imm:p
+emit h27-31=0x1f h20-21=2 h24-26=3 tgt:h14-15:enum:emittgt:p src0:reg:bank=h2+h19,num=l14-20,table=src0:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p f3_20:l21:p nosched:h11:p end:h18:c f10:h10:p f12:h12:p f13:h13:p n:h0-1,h9:p sa:h7:c imm:l22-27,h3-8,h22-23:imm:p
+
+# ldr/str: core register access, other group op 6 (hardware, usse2-isa.md
+# "Settled on the hardware" and "Round 2", sgx544-a31.md "ldr with a register
+# index" and "The core register store's forms"). h16 is the src2 slot's
+# extension and h19 makes a store. The word index is the immediate l0-6 with
+# l14-20 (l28-29 = 2 with h16), or the value of the src2 slot's register (h16
+# clear; r and pa ran). ldr writes the temporary in l21-27 and h0 is its data
+# return counter; str's data is r(l7-13), or with h17 and l30-31 = 2 the
+# immediate l7-13. The register-data store with an immediate index takes a
+# predicate, the short table in h9-10 (hardware, usse2-isa.md "Round 4"); h11
+# stays clear and the other forms were not tried with one.
+ldr h27-31=0x1f h20-22=2 h24-26=6 l28=0 l29=1 l30-31=0 h1-15=0 h16=1 h17-19=0 h23=0 l7-13=0 idx:l0-6,l14-20:c dst:l21-27:c drc:h0:enum:drc:c
+ldr h27-31=0x1f h20-22=2 h24-26=6 l30-31=0 h1-19=0 h23=0 l7-20=0 idx:reg:bank=l28-29,num=l0-6,table=src:c dst:l21-27:c drc:h0:enum:drc:c
+str h27-31=0x1f h20-22=2 h24-26=6 l29=1 l30-31=0 h0-8=0 h11-19=0x120 l21-28=0 idx:l0-6,l14-20:c sn:l7-13:c pred:h9-10:pred:short:c
+str h27-31=0x1f h20-22=2 h24-26=6 l30-31=0 h0-19=0x80000 l14-27=0 idx:reg:bank=l28-29,num=l0-6,table=src:c sn:l7-13:c
+str h27-31=0x1f h20-22=2 h24-26=6 l29=1 l30-31=2 h0-19=0xb0000 l21-28=0 idx:l0-6,l14-20:c data:l7-13:imm:c
+str h27-31=0x1f h20-22=2 h24-26=6 l30-31=2 h0-19=0xa0000 l14-27=0 idx:reg:bank=l28-29,num=l0-6,table=src:c data:l7-13:imm:c
+
+# fa440700: the one fixed word, needed after emit and at task end (hardware).
+fa440700 l0-31=0 h0-31=0xfa440700
+
+# suspend: '00000000 fac80000', h20-22 = 4, op 2, with h19 and h23. The task
+# starts again from its first instruction, over and over, its temporaries
+# kept, with no fault and no count in 0x0b10, and the ten memory operations no
+# longer stop it (hardware, sgx544-a31.md "Round 4").
+suspend l0-31=0 h0-31=0xfac80000
+
+# phas (sgx2.xml's phas.i and phas.i.end): a discarding pixel program's
+# phases, h20-22 = 4, op 2, h18 set (hardware, usse2-isa.md "The stock form"
+# and "Our two-phase form on the tablet", 2026-12-18). The opener names phase 1
+# (l0-17, instructions from the code base window) and the temporaries / 4
+# (h0-7) and waits h8-9; last (h19) marks the program's last phase,
+# '00000000 fa4c0700' closing it with a three-bit wait (h8-10; h10 is clear in
+# an opener).
+phas h27-31=0x1f h20-22=4 h24-26=2 h18=1 h23=0 h11-17=0 l18-31=0 target:l0-17:imm:c temps4:h0-7:imm:c wait:h8-10:imm:c last:h19:c
+
+# atst8: group 3, op 1, the discard's kill (hardware, the same sections): a
+# pixel whose PRED2 predicate (h9-10) is false is killed, and h18 ends phase 0
+# ('(p1) atst8 pa0, pa0, sa3, sa4 [end]' = 'f0000184 f9340406'). The color is
+# a pa register (l14-20, h2 set), the two test words sa (l7-13, l0-6, banks
+# l28-31 = 0xf); the destination (l21-27, bank h0-1) was pa0 in every word run.
+atst8 h27-31=0x1f h20-22=3 h24-26=1 h23=0 h19=0 h11-17=0 h3-8=0 h2=1 l28-31=0xf dst:reg:bank=h0-1,num=l21-27,table=dst:p color:reg:bank=h2,num=l14-20,table=src0:c src1:reg:bank=l30-31,num=l7-13,table=src:c src2:reg:bank=l28-29,num=l0-6,table=src:c pred:h9-10:pred:short:c end:h18:c
+
+# depthf: group 3, op 3, the SGX545 form (hardware, A31 2026-12-27,
+# usse2-isa.md "Writing pixel depth" and sgx544-a31.md "Several color targets
+# on the A31", D1): in atst8's place, '(p1) depthf pa1, sa3, sa4 [end]' =
+# 'f0004184 fb340404' (and 'fb340004' with no predicate) makes pa1's float the
+# pixel's depth under ISP pass type 5 or 4; pass type 0 writes none. No
+# destination (l21-27, h0-1 clear); the sa words as atst8's (only the kill's
+# values were run); a false predicate kills the pixel as atst8's does (A31
+# 2026-12-27).
+depthf h27-31=0x1f h20-22=3 h24-26=3 h23=0 h19=0 h11-17=0 h3-8=0 h0-1=0 h2=1 l21-27=0 l28-31=0xf depth:reg:bank=h2,num=l14-20,table=src0:c src1:reg:bank=l30-31,num=l7-13,table=src:c src2:reg:bank=l28-29,num=l0-6,table=src:c pred:h9-10:pred:short:c end:h18:c
+
+# lock / release: op 5 of the other group, the SGX545's lock #n (l0 clear) and
+# release #n (l0 set), n in l4-6. Eight locks shared by every task: lock waits
+# while its lock is held (by any task, itself included) and takes it; only a
+# release frees it, not a task's end, the soft reset or the CPU's 0x4d2c
+# (hardware, A31 2026-12-27, usse2-isa.md "lock and release"; round 4's
+# 'wslc' was lock #0 with lock 0 left held by an earlier case). h0 behaved the
+# same either way.
+lock l0=0 l1-3=0 l7-31=0 h1-31=0x7e900000 n:l4-6:imm:c drc:h0:enum:drc:c
+release l0=1 l1-3=0 l7-31=0 h1-31=0x7e900000 n:l4-6:imm:c drc:h0:enum:drc:c
+
+# limm: the other group, op 4. The immediate is one 32-bit field spread over
+# three ranges, each bit position backed by a corpus word (the temporary
+# array's stride); bits 27-29 and 31 were settled by the hardware run that
+# stored 0xf8000001 and 0xb8000005. The other group fixes h20-21 = 2; h22 is
+# nosched, not a group bit.
+limm h27-31=0x1f h20-21=2 h24-26=4 dst:reg:bank=h0-1+h19,num=l21-27,table=dst:p imm:l0-20,h4-8,h12-17:imm:p skipinv:h23:p end:h18:g lpred:h9-11:pred:m nosched:h22:m
+
+# --------------------------------------------------------------------------
+# 0x0a-0x0d, the bitwise classes: and/or, xor, shl/rol, shr/asr.
+#
+# The slots are the SGX545's: dst l21-27 with bank h0-1 and extension h19,
+# src1 l7-13 with bank l30-31 and extension h17, src2 l0-6 with bank l28-29
+# and extension h16. src2 bank 2 with the extension set is the compiler's
+# '#0' immediate. h12-15 is a repeat count, components - 1, without h21 -- one
+# of the four places USSE2 departs from USSE1. h21 itself changed nothing on the
+# hardware (an OR with it copied the same words: usse2-isa.md "Round 5"); it
+# prints as h21=1 when set.
+# --------------------------------------------------------------------------
+
+# and / or: class 0x0a, h3 picks and (0) from or (1).
+and h27-31=0x0a h3=0 dst:reg:bank=h0-1+h19,num=l21-27,table=dst:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p inv:h11:p rpt:h12-15:enum:rpt16:p end:h18:g nosched:h22:p partial:h2:p pred:h24-26:pred:p skipinv:h23:p syncs:h20:p h21:h21:c
+or h27-31=0x0a h3=1 dst:reg:bank=h0-1+h19,num=l21-27,table=dst:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p inv:h11:p rpt:h12-15:enum:rpt16:p end:h18:g nosched:h22:p partial:h2:p pred:h24-26:pred:p skipinv:h23:p syncs:h20:p h21:h21:c
+
+# xor: class 0x0b. 'not' is this with h11 and src2 #0.
+xor h27-31=0x0b dst:reg:bank=h0-1+h19,num=l21-27,table=dst:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p inv:h11:p rpt:h12-15:enum:rpt16:p end:h18:g nosched:h22:p partial:h2:p pred:h24-26:pred:p skipinv:h23:p syncs:h20:p h21:h21:c
+
+# shl / rol: class 0x0c, h3 picks shl (0) from rol (1). For the shifts src1 is
+# the value and src2 the count. rol was never asked for, so it is the SGX545's.
+shl h27-31=0x0c h3=0 dst:reg:bank=h0-1+h19,num=l21-27,table=dst:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p inv:h11:p rpt:h12-15:enum:rpt16:p end:h18:g nosched:h22:p partial:h2:p pred:h24-26:pred:p skipinv:h23:p syncs:h20:p h21:h21:c
+rol h27-31=0x0c h3=1 dst:reg:bank=h0-1+h19,num=l21-27,table=dst:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p inv:h11:p rpt:h12-15:enum:rpt16:p end:h18:g nosched:h22:p partial:h2:p pred:h24-26:pred:p skipinv:h23:p syncs:h20:p h21:h21:c
+
+# shr / asr: class 0x0d, h3 picks shr (0) from asr (1).
+shr h27-31=0x0d h3=0 dst:reg:bank=h0-1+h19,num=l21-27,table=dst:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p inv:h11:p src2imm:h4-10:g rpt:h12-15:enum:rpt16:p end:h18:g nosched:h22:p partial:h2:p pred:h24-26:pred:p skipinv:h23:p syncs:h20:p h21:h21:c
+asr h27-31=0x0d h3=1 dst:reg:bank=h0-1+h19,num=l21-27,table=dst:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p inv:h11:p src2imm:h4-10:g rpt:h12-15:enum:rpt16:p end:h18:g nosched:h22:p partial:h2:p pred:h24-26:pred:p skipinv:h23:p syncs:h20:p h21:h21:c
+
+# rlp: class 0x0e, the SGX545's: dst = src1 << 1 with the predicate pN (l14-15)
+# in bit 0, repeated as the bitwise classes repeat (hardware, A31 2026-12-27,
+# usse2-isa.md "The byte classes", p0 clear; the src2 slot held the unused
+# pattern 0x300).
+rlp h27-31=0x0e dst:reg:bank=h0-1+h19,num=l21-27,table=dst:c src1:reg:bank=l30-31+h17,num=l7-13,table=src:c pn:l14-15:c unused2:l0-6,l28-29,h16:g rpt:h12-15:enum:rpt16:c inv:h11:g
+
+# --------------------------------------------------------------------------
+# 0x09 and 0x0f, test and testmask.
+#
+# The condition fields, the ALU op and the predicate destination are where the
+# SGX545 has them (usse1-fit, all 142 words of the corpus). h12-15 holds 0, 4,
+# 8 or 12 in the compiler's test words and the page leaves its meaning open.
+#
+# 2026-12-14 (the control-flow lab): testmask's h4-5 is the type field, not
+# chan -- docs/ISA.md gives chan to test only, and type (0 byte, 1 word,
+# 2 dword) to testmask only. All 25 testmasks of the lab read h4-5 = 2,
+# dword, the SGX545's only corpus type, so the form names the two bits it
+# has and h6, which no word ever set, prints raw. The rest of the class is
+# unchanged: the 42 test/testmask words of the lab decode with these fields.
+#
+# 2026-12-14, hardware: the test's source fields count register PAIRS --
+# field n is r(2n), in bank r (usse2-isa.md, "Control flow on hardware":
+# r0 = 2, r2 = 3 gave all true for src1 field 0, src2 field 1; the fields
+# read r2, not r1). Bank o is single: field 1 is o1 (the page's register
+# numbering table). How pa and the other banks number is open, so papair
+# here is the pair analogy and not a hardware reading. sa, idx, cg, '#' and
+# i keep the SGX545 names -- a pair has no meaning for an immediate.
+# testmask's sources and destination count pairs in bank r on hardware; the
+# other banks follow the same open question as test.
+# --------------------------------------------------------------------------
+
+# The test's source pair table: the bank codes and extensions of the src
+# table above; bank r is paired (rpair1 is r2 and r3), bank o single, and
+# bank pa follows the pair analogy (open).
+bank tpair 0 rpair
+bank tpair 1 o
+bank tpair 2 papair
+bank tpair 3 sa
+bank tpair 4 idx
+bank tpair 5 cg
+bank tpair 6 #
+bank tpair 7 i
+
+# The select's mask register: l21-27 counts single registers and h0-1/h19 are
+# not bank bits (usse2-isa.md "0x05: select"), so every bank code names r.
+bank sel 0 r
+bank sel 1 r
+bank sel 2 r
+bank sel 3 r
+bank sel 4 r
+bank sel 5 r
+bank sel 6 r
+bank sel 7 r
+
+# Class 0x08's single-register destination: h0-1 bank, 0 r, 1 o, 2 pa, 3 b3_.
+bank sdst 0 r
+bank sdst 1 o
+bank sdst 2 pa
+bank sdst 3 b3_
+
+# testmask's destination bank: the dst slot's codes, bank r in pairs.
+bank tmaskdst 0 rpair
+bank tmaskdst 1 o
+bank tmaskdst 2 papair
+bank tmaskdst 3 idx
+bank tmaskdst 4 sa
+bank tmaskdst 5 g
+bank tmaskdst 6 idx
+bank tmaskdst 7 i
+
+test h27-31=0x09 combine:h7:p zero:h8-9:p sign:h10-11:p cond:h10-11,h8-9,h7:enum:testcond:p aluop:l14-19:enum:testalu:p pdst:h2-3:pred:pdst:p src1:reg:bank=l30-31+h17,num=l7-13,table=tpair:c src2:reg:bank=l28-29+h16,num=l0-6,table=tpair:c chan:h4-6:enum:chan8:g h12_15:h12-15:g skipinv:h23:p nosched:h22:p db:h0-1:m de:h19:m dn:l21-27:m dw:l20:m f2_0:h21:m fmt:h18:m pred:h24-26:pred:m syncs:h20:m
+# testmask writes its mask into a register, never a predicate: h2-3 reads 0
+# (usse2-isa.md "test and testmask"). Its sources and destination count pairs
+# in bank r on hardware; the other banks follow the same open question as test.
+testmask h27-31=0x0f h2-3=0 combine:h7:p zero:h8-9:p sign:h10-11:p cond:h10-11,h8-9,h7:enum:testcond:p aluop:l14-19:enum:testalu:p type:h4-5:enum:testmasktype:p h12_15:h12-15:g skipinv:h23:p nosched:h22:p dw:l20:m f2_0:h21:m fmt:h18:m pred:h24-26:pred:m syncs:h20:m dst:reg:bank=h0-1+h19,num=l21-27,table=tmaskdst:c src1:reg:bank=l30-31+h17,num=l7-13,table=tpair:c src2:reg:bank=l28-29+h16,num=l0-6,table=tpair:c
+
+# --------------------------------------------------------------------------
+# 0x05, the select.
+#
+# The page's "0x05: select (C 2026-12-14)" section is the record. In short:
+# this class carries the word an if-converted `if`/`else` needs after its
+# testmask, and it is NOT the SGX545's move class laid out the same way --
+# the SGX545's hw 05 puts a form in h8-10 (0 mov, 1-5 movc, 6,7 op0xf3) and
+# h8-10 reads 0 in 28 of these words, which no select can be.
+#
+# What the corpus does settle, and what the form below therefore names:
+#
+#   - The word follows a testmask (0x0f) in every if/if-else/nested-if the
+#     compiler if-converts.
+#   - Flipping the comparison changes only the testmask. The class-0x05 word
+#     is byte-identical across the six comparisons (fif/fif_not, the six
+#     fcmp_*, fifelse/fifelse_swap, fnest2/fnest2_flip), so the operator is
+#     not in this word: the condition reaches it as the mask the testmask
+#     wrote, not as a sign or zero test of its own.
+#   - The mask register is the word's l21-27 field. The testmask's dst
+#     (l21-27) equals the following select word's l21-27 in 22 of 23
+#     testmasks whose next word is class 0x05 (the exception is fstep), and
+#     126/125 are the internal registers r124-r127 = i0-i3. So the select
+#     reads the mask out of that register and writes the chosen value back
+#     into it, as ISA.md's movc idiom `movc.nz.i32 d, d, c52, c48` does.
+#   - Register numbers count SINGLE registers here, not pairs. The field
+#     holds 125 and 126, both above 63, and pair numbering would need r250
+#     and r252, past the end of the register file; l21 is also set in most
+#     words, so the field's low bit is a register bit. A fieldmap over a
+#     `-s` sweep of a UniFlex source prints n[0..3] at l1-l4 with the number
+#     unhalved (2..11 into the field as 2..11), the same reading.
+#
+# The two value operands are NOT named, and no field of this word moved in
+# any sweep: changing the initial value's uniform left eight shaders' words
+# byte-identical, because libusc allocates its own temporaries and the shader
+# register numbers do not reach the word. h4, h8, h12-15 and h18 vary and are
+# left raw rather than guessed.
+# --------------------------------------------------------------------------
+
+sel h27-31=0x05 dst:reg:bank=h0-1+h19,num=l21-27,table=sel:p skipinv:h23:p
+
+# --------------------------------------------------------------------------
+# 0x14, 0x15, 0x1a, the integer classes: ima16, imae, ima32.
+#
+# The page settles the operation, dst = src0 * src1 + src2, and gives five
+# corpus words. The register numbers check out against all five -- 'imae.sgn
+# pa0, pa1, #16, sa10' reads dst 0, src0 1, src1 16, src2 10 -- so the slots
+# are the SGX545's. The page names no bank bits for these classes and none of
+# the corpus words' banks came out right, so the banks stay raw; nor does it
+# place the .sgn, t2=u32 and f1=u8 modifiers, which are left raw too.
+# --------------------------------------------------------------------------
+
+# imae: 'imae.sgn pa0, pa1, #16, sa10', 'imae pa26, pa26, g45, g17',
+# 'imae pa0, r124, pa26, pa0'. The hardware run settled that 'imae d, a, #1, b'
+# adds, and that without t2=u32 the addend is b's low 16 bits zero-extended.
+imae h27-31=0x15 dst:l21-27:p src0:l14-20:p src1:l7-13:p src2:l0-6:p db:h0-1:p de:h19:p s0b:h2:p s1b:l30-31:p s1e:h17:p s2b:l28-29:p s2e:h16:p t2:h6-7:enum:imaet2:p cout:h8:p cin:h9:p sat:h10:p sgn:h11:p rpt:h12-14:enum:rpt8:p ci:h15:enum:imaeci:p s2hi:h20:p s1hi:h21:p s0hi:h24:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+# ima16: 'ima16.sgn idx1, r124, #2, sa10 [f1=u8]'.
+ima16 h27-31=0x14 dst:l21-27:p src0:l14-20:p src1:l7-13:p src2:l0-6:p db:h0-1:p de:h19:p s0b:h2:p s1b:l30-31:p s1e:h17:p s2b:l28-29:p s2e:h16:p s1hi:h20:p s2hi:h5:p s2neg:h21:p sat:h10:p sgn:h11:p rpt:h12-14:enum:rpt8:p f1:h6-7:enum:ima16f1:p f2:h8-9:enum:ima16f2:p dflag1:h24:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+# ima32: 'ima32 pa0, r124, pa10, pa0', the same when the stride passes 16 bits.
+ima32 h27-31=0x1a dst:l21-27:p src0:l14-20:p src1:l7-13:p src2:l0-6:p db:h0-1:p de:h19:p s0b:h2:p s0e:h15:p s1b:l30-31:p s1e:h17:p s2b:l28-29:p s2e:h16:p hi:h4-6:enum:ima32hi:p s2neg:h7:p negp:h8:p sgn:h9:p cin:h10-11:enum:ima32cin:p rpt:h12-14:enum:rpt8:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p s1hi:h20:c
+
+# --------------------------------------------------------------------------
+# 0x1d, 0x1e, the memory classes: ld and st.
+#
+# The page gives the fields and settles the address rule on the hardware: h21
+# (moe) decides, without it base + 4*(i+1), with it base + 4*i. Size 3 loads
+# 64 bits into two consecutive registers, also settled. h22 is nosched on
+# stores. The slots are the SGX545's (usse1-fit, all 106 words): dst l21-27
+# with the one-bit bank h7, base l14-20 with bank h2 and h18, the offset in
+# the src1 slot and the data (st) in the src2 slot. The page names no bank for
+# those two, so l28-31 stays raw.
+# --------------------------------------------------------------------------
+
+# st: 'st.l.d sa0, sa10, pa0 [moe rpt=16]', 'st.l.d sa1, #32, pa0 [moe]',
+# 'st.a.d' to a probe page with offsets #0 and #1.
+# h1 (f2_2, the Mesa table's name) is settled on the hardware for the dword
+# absolute load and store: each does what the plain one does (sgx544-a31.md
+# "The load's h1", "A store with h1"); the load ran about six times slower in a
+# polling loop and still read through the SLC. Other modes and sizes are
+# untried, so the field keeps the Mesa status.
+# h8 (preinc) and h9 (postinc) write the base back, settled on the hardware for
+# the dword absolute forms (usse2-isa.md "Round 4"): with moe each iteration's
+# base register gets 4 times the offset and postinc's address is the base;
+# without moe the last iteration's base register gets 4 times the count. Other
+# modes are untried, so both stay probable here.
+st h27-31=0x1e l21-27=0 mode:h10-11:enum:ldam:p size:h4-5:enum:ldsize:c rpt:h12-15:enum:rpt16:p drc:h0:enum:drc:p moe:h21:c nosched:h22:p skipinv:h23:p pred:h24-26:pred:p f2_2:h1:m f2_3:h19:m f2_9:h3:m postinc:h9:p preinc:h8:p range:h6:g syncs:h20:m src0:reg:bank=h2+h18,num=l14-20,table=src0:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p
+# ld: 'ld.l.d pa2, sa0, sa10 [moe rpt=2]', 'ld.a.q r0, sa0, c0 [rpt=2]',
+# 'ld.a.d r0, sa0, #0'. h22 is nosched on stores only (usse2-isa.md).
+# The non-range form carries no src2: its slot is the fixed unused pattern
+# (l0-6 = 0, bank 2, extension h16 set), and the page's text leaves it out.
+# A dword absolute load's h0 is its data return counter: 'a0800180 e8230001'
+# (ld.a.d r4, r0, #3 [drc=1 moe]) was answered by wdf [drc=1], and a plain wdf
+# did not wait for it (hardware, usse2-isa.md "Round 3"). That form comes
+# first, with the field confirmed; the other modes and sizes keep the probable.
+ld h27-31=0x1d h6=0 l0-6=0 l28-29=2 h16=1 h10-11=0 h4-5=0 mode:h10-11:enum:ldam:c size:h4-5:enum:ldsize:c rpt:h12-15:enum:rpt16:p drc:h0:enum:drc:c moe:h21:c skipinv:h23:p pred:h24-26:pred:p f2_2:h1:m f2_3:h19:m f2_9:h3:m postinc:h9:p preinc:h8:p range:h6:g syncs:h20:m dst:reg:bank=h7,num=l21-27,table=onebit:p src0:reg:bank=h2+h18,num=l14-20,table=src0:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p
+ld h27-31=0x1d h6=0 l0-6=0 l28-29=2 h16=1 mode:h10-11:enum:ldam:p size:h4-5:enum:ldsize:c rpt:h12-15:enum:rpt16:p drc:h0:enum:drc:p moe:h21:c skipinv:h23:p pred:h24-26:pred:p f2_2:h1:m f2_3:h19:m f2_9:h3:m postinc:h9:p preinc:h8:p range:h6:g syncs:h20:m dst:reg:bank=h7,num=l21-27,table=onebit:p src0:reg:bank=h2+h18,num=l14-20,table=src0:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p
+ld h27-31=0x1d h6=1 mode:h10-11:enum:ldam:p size:h4-5:enum:ldsize:c rpt:h12-15:enum:rpt16:p drc:h0:enum:drc:p moe:h21:c skipinv:h23:p pred:h24-26:pred:p f2_2:h1:m f2_3:h19:m f2_9:h3:m postinc:h9:p preinc:h8:p range:h6:g syncs:h20:m dst:reg:bank=h7,num=l21-27,table=onebit:p src0:reg:bank=h2+h18,num=l14-20,table=src0:p src1:reg:bank=l30-31+h17,num=l7-13,table=src:p src2:reg:bank=l28-29+h16,num=l0-6,table=src:p
+
+# --------------------------------------------------------------------------
+# 0x1c, the texture-sample class: smp.
+#
+# usse2-isa.md, "0x1c: texture reads (C 2026-12-14)". Every field sits where
+# ISA.md's hw 1c table puts it and the operands check against the shader: the
+# coordinate is the register pair the shader computed, the lod source is the
+# bias/lod/gradient register or the #0 unused pattern, the state is sa0.
+#
+# The register numbers count pairs of 32-bit registers, as the fma's do
+# (a.zw of a varying at pa0-pa3 reads pair 1), not ISA.md's "first register".
+# h12-15 is 0 in the fragment words and 0xc in the vertex, loop and
+# lod-with-add words; the SGX545's mask-1 default does not hold and the
+# field's meaning on USSE2 is open, so it stays raw. h4 (c10) is never set:
+# a lowp coordinate reads as F16 (h3), like mediump. drc is 0 in every word,
+# including two reads in one program.
+#
+# dim is probable (2D=1, cube=2, two values, the run warns on length); lod
+# is confirmed -- four distinct values, no warn, the only fit:
+#   lod[0..1] at h8-h9
+# --------------------------------------------------------------------------
+
+# smp: 'e0000000 e0010484' is the dependent 2D read smp.2d pa0, pa0, sa0, #0
+# (the coordinate pair the preceding multiply wrote); 'f0000005 e0000584'
+# adds a bias from sa5 (pair 5 = the uniform at sa10); 'e01f0000 e0010880'
+# is the cube read with its coordinate normalized into i0 (r124).
+smp h27-31=0x1c pred:h24-26:pred:p skipinv:h23:p dim:h10-11:enum:smpdim:p lod:h8-9:enum:smplod:c cfmt:h3-4:enum:smpcfmt:p coord:reg:bank=h2+h18,num=l14-20,table=src0:p state:reg:bank=l30-31+h17,num=l7-13,table=src:p lodsrc:reg:bank=l28-29+h16,num=l0-6,table=src:p dst:reg:bank=h7,num=l21-27,table=onebit:p drc:h0:enum:drc:p
+
+# --------------------------------------------------------------------------
+# 0x00-0x01, the float multiply-add family.
+#
+# The page re-measured this corner on 2026-12-13 and settles only the opcode:
+# class 0x00 is fma, class 0x01 is add (l12 set) or mul (l12 clear), both
+# confirmed. The modifier bits are confirmed too -- h3 negates the addend, h5
+# the product, h6 the first product operand's abs -- but where the two-word
+# form keeps them is unknown.
+#
+# The page's op map of 2026-12-14 and the census of the lab outputs below read
+# this class by the whole three-bit sub-op l12-14, not by l12 alone: 0x0 mul,
+# 0x1 add, 0x2 the fract/floor family, 0x3 dFdx, 0x4 dFdy, 0x5 min, 0x6 max.
+# fadd and fmul therefore fix l12-14, and the six forms below sit after them
+# but before nothing, since each fixes a value of l12-14 no earlier form takes.
+#
+# The source register numbers are pinned by fieldmap over a sweep that moved
+# one UniFlex source at a time (usse2/lab/qfma): the addend's number is l1-5 of
+# either word, and the two product operands sit at l7-11 and l13-17. A second
+# sweep over 64 attributes puts the number through 3..31 and fieldmap prints
+# 'N[0..4] at l1-l5', so the number is five bits; the compiler stops accepting
+# attributes at 32, so bit 5 is untested. The bank is not known -- only the
+# number was varied, and varying the source TYPE instead moves the number field
+# with it -- so these are plain fields, not registers. The two product slots
+# trade places between the pair's two words in the form whose destination is an
+# output, so prod0/prod1 name word 0's slots; word 1 reads them the other way
+# round there. The destination register number is still not pinned, and the
+# harness has no option that reaches a UniFlex destination.
+# --------------------------------------------------------------------------
+
+# fma: class 0x00, as the hardware runs it (usse2-isa.md, "fma on hardware
+# (C 2026-12-14)"). This replaces the corpus reading above for class 0x00 only.
+# One 64-bit word is one fma over a register PAIR: lane 0 and lane 1 are the
+# pair's two 32-bit registers, so every number below counts pairs (rpair1 is
+# r2 and r3). The compiler's vec4 fma is two such words, one per pair.
+#
+#   dst    bank h0-1 (0 r, 1 o, 2 pa), pair number l22-27. l22-24 are
+#          hardware (pairs 1 to 4, "Ops on hardware"); l25-27 come from two
+#          compiler words (pairs 5 and 6).
+#   addend bank l28-29 (0 r, 1 o, 2 pa), pair number l0-5.
+#   srcb   product operand, bank l30-31 (0 r, 1 o, 2 pa), pair number l6-11.
+#          Bits 0-2 of all three source numbers are hardware; the r pairs
+#          number the task's whole register window, so pair 5 is pa0.
+#   srca   product operand, bank h2 (0 r, 1 pa), pair number l12-17. h2 is this
+#          bank, not the "multiply form" the corpus read.
+#   sela   l18: srca's lane 0 reads the pair's lane 1, and its lane 1 reads 0.
+#   selb   l21: srcb's lane 0 reads the pair's lane 1; its lane 1 unchanged.
+#   h3 negates the addend, h4 is its abs, h5 negates the product, h6 is srcb's
+#   abs and h18 srca's.
+#   mask h7-8 is the destination pair's write mask, one bit per lane: h7 writes
+#   lane 0, h8 lane 1, the same pair-local mask the dot products use.
+#   srca_vec h21, srcb_vec h12 and addend_vec h15 each say their source is a
+#   vec4 rather than a broadcast scalar -- a broadcast needs no second lane of
+#   the pair, so the flag is clear. h21 is srca's and sits in the h19-26 group.
+#   addzero1 h13 (hardware, two probes): set, lane 1's addend reads 0.0;
+#   the products are untouched. Not the addend's lane select the compiler
+#   families suggested. mask and addend_vec are confirmed.
+# Bank code 1 in l28-29 and l30-31 reads o: o0 = 5 then 3 gave the expected
+# sums (G11-G14). l19 and l20 changed neither lane in the probes and stay raw.
+bank fpdst 0 rpair
+bank fpdst 1 opair
+bank fpdst 2 papair
+bank fpsrc 0 rpair
+bank fpsrc 1 opair
+bank fpsrc 2 papair
+bank fpsrc0 0 rpair
+bank fpsrc0 1 papair
+# The four-lane F16 multiply/add's B pair (class 0x02): bank 3 reads sa
+# (hardware, superopt4 probe r5, A31 2026-12-28; pair 10 = sa20, sa21). A and
+# the destination keep fpsrc/fpdst: their bank 3 did not run.
+bank f16src 0 rpair
+bank f16src 1 opair
+bank f16src 2 papair
+bank f16src 3 sa
+fma h27-31=0x00 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srca:reg:bank=h2,num=l12-17,table=fpsrc0:c srcb:reg:bank=l30-31,num=l6-11,table=fpsrc:c addend:reg:bank=l28-29,num=l0-5,table=fpsrc:c sela:l18:c selb:l21:c negadd:h3:enum:pneg:c absadd:h4:enum:pbar:c negprod:h5:enum:pneg:c absb:h6:enum:pbar:c absa:h18:enum:pbar:c mask:h7-8:enum:pmask:c srca_vec:h21:p srcb_vec:h12:p addend_vec:h15:enum:lanevec:c addzero1:h13:p
+# Class 0x01's operands, on hardware (usse2-isa.md, "Ops on hardware
+# (C 2026-12-14)"): the fma layout without srca, whose slot l12-17 holds the
+# sub-op. addend l0-5 with bank l28-29, srcb l6-11 with bank l30-31, dst l22-27
+# with bank h0-1, all pair numbers. l18 (lane1b) set: srcb's lane 1 reads the
+# pair's lane 1; clear: it reads lane 0, so the pair's first register goes to
+# both lanes. The addend reads per lane either way. h5 negates srcb (an add
+# with h5 is a - b, a min with h5 is min(addend, -srcb)). h3, which negates the
+# fma's addend, changed nothing in lane 0 of an add or a min here, so it is not
+# named. h6 (srcb's abs, by the fma) was not run in this class.
+# add: class 0x01 with the sub-op l12-14 = 1. The page's op map gives add and
+# fsub both this value, with h5 picking fsub; h5 is named, not fixed, so the
+# two print as one form with the bit shown.
+fadd h27-31=0x01 l12-14=0x1 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srcb:reg:bank=l30-31,num=l6-11,table=fpsrc:c addend:reg:bank=l28-29,num=l0-5,table=fpsrc:c lane1b:l18:enum:lanevec:c mulmod:h2:p negb:h5:enum:pneg:c absb:h6:p
+# mul: class 0x01 with the sub-op l12-14 = 0.
+fmul h27-31=0x01 l12-14=0x0 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srcb:reg:bank=l30-31,num=l6-11,table=fpsrc:c addend:reg:bank=l28-29,num=l0-5,table=fpsrc:c lane1b:l18:enum:lanevec:c mulmod:h2:p negb:h5:enum:pneg:c absb:h6:p
+# min: sub-op 5. Confirmed by the page: a fragment and a vertex shader of
+# 'min(u, v)' agree bit for bit, and the census holds 23 such words.
+fmin h27-31=0x01 l12-14=0x5 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srcb:reg:bank=l30-31,num=l6-11,table=fpsrc:c addend:reg:bank=l28-29,num=l0-5,table=fpsrc:c lane1b:l18:enum:lanevec:c mulmod:h2:p negb:h5:enum:pneg:c absb:h6:p
+# max: sub-op 6, the same evidence as min.
+fmax h27-31=0x01 l12-14=0x6 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srcb:reg:bank=l30-31,num=l6-11,table=fpsrc:c addend:reg:bank=l28-29,num=l0-5,table=fpsrc:c lane1b:l18:enum:lanevec:c mulmod:h2:p negb:h5:enum:pneg:c absb:h6:p
+# The fract/floor family: sub-op 2. The page calls it probable -- 'fract(u)'
+# and 'floor(u)' differ in nothing of l12-14, and the census's 95 words carry
+# it from the fragment and vertex fract, floor, trunc and ceil shaders. h5 is
+# set in only 2 of those 95, in two 'floor(u) + v' shaders where it is the
+# addend's negate the page already names for h5, so it is named and not fixed
+# here: nothing in the census makes h5 pick floor from ceil, which the page's
+# op map guesses.
+#
+# The rounding lab of 2026-12-14 (usse2/lab/round) settles that there is no bit
+# to split on, so this stays ONE form and is not divided into ffloor, fceil and
+# ftrunc. In a frame whose only change is the function, 'floor(a0)' and
+# 'ceil(a0)' compile to byte-identical words (4f00203c 08824f80) in five
+# separate shader sets, and 'fract(a0)' differs from them only in operand and
+# immediate fields -- never in l12-14 and never in a mode bit. The compiler's
+# op list does carry four distinct ops (FRC 13, FLR 14, RND 17, CEIL 18), but
+# rewriting FRC to RND makes fract's word floor's, while rewriting FLR or CEIL
+# to RND changes nothing, so no fourth rounding mode reaches the word. trunc is
+# not an op: it expands to ABS, FLR, SGN, MUL and SUB, with SGN in class 0x07,
+# and mod reaches sub-op 2 only as the FLR inside its own expansion.
+#
+# Follow-up the same day (usse2/lab/round/frc): what fract's different word is.
+# It is operands, not a mode. The ten bits that differ (l8-11, l18, l30, h2,
+# h17, h18, h21) all land in fields the hardware settled for the class 0x00 fma
+# -- srcb's number, sela, srcb's bank, srca's bank, absa, and the two the fma
+# runs never varied (h17, h21). Sub-op l12-14, dst l22-27, dst bank h0-1,
+# addend bank l28-29 and every modifier are equal in the two words, and negadd
+# h3 and negprod h5 are clear in both, so no x - floor(x) is folded inside one
+# word. Feeding the op from a temporary instead of an attribute, and swapping
+# the input and the multiply's operand across eight shaders, moved no bit. The
+# form stays one because there is still no bit to split on: h17 and h21 have no
+# name yet, and the hardware probe for them
+# (usse2/lab/round/probe/round.txt) has not been run.
+ffract h27-31=0x01 l12-14=0x2 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srcb:reg:bank=l30-31,num=l6-11,table=fpsrc:c addend:reg:bank=l28-29,num=l0-5,table=fpsrc:c lane1b:l18:enum:lanevec:c mulmod:h2:p negb:h5:enum:pneg:c absb:h6:p
+# dFdx: sub-op 3, and dFdy: sub-op 4. The page's op map put the derivatives at
+# l13 and l14 one bit each; the census does not: every one of the 31 words the
+# dFdx shaders produced reads l12-14 = 3 and every one of the 29 the dFdy
+# shaders produced reads 4, with l13 set in all 31 and l14 in all 29 as the
+# page has it. So the three bits are one sub-op, and the page's l13/l14 reading
+# is its low two bits. Both are probable -- fragment shaders only.
+fdsx h27-31=0x01 l12-14=0x3 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srcb:reg:bank=l30-31,num=l6-11,table=fpsrc:c addend:reg:bank=l28-29,num=l0-5,table=fpsrc:c lane1b:l18:enum:lanevec:c mulmod:h2:p negb:h5:enum:pneg:c absb:h6:p
+fdsy h27-31=0x01 l12-14=0x4 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srcb:reg:bank=l30-31,num=l6-11,table=fpsrc:c addend:reg:bank=l28-29,num=l0-5,table=fpsrc:c lane1b:l18:enum:lanevec:c mulmod:h2:p negb:h5:enum:pneg:c absb:h6:p
+# Sub-op 7, which no compiler emits (the census holds no class-0x01 word with
+# l12-14 = 7), is fdp2: a.x * b.x + a.y * b.y into the enabled lanes; l18 clear
+# broadcasts b.x, h5 negates b, h6 takes |b| (hardware, A31 2026-12-27,
+# usse2-isa.md "fdp2").
+fdp2 h27-31=0x01 l12-14=0x7 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srcb:reg:bank=l30-31,num=l6-11,table=fpsrc:c addend:reg:bank=l28-29,num=l0-5,table=fpsrc:c lane1b:l18:enum:lanevec:c mulmod:h2:p negb:h5:enum:pneg:c absb:h6:c
+
+# --------------------------------------------------------------------------
+# 0x02, the four-lane F16 ops (superopt4 probe r5, superopt5 probe r6 and
+# superopt6 probe r7, A31 pixel tasks, 2026-12-28): dst pair l22-27 (bank
+# h0-1), A pair l0-5 (bank l28-29), B pair l6-11 (bank l30-31). Each pair holds
+# four F16 lanes x y z w (first register low, high; second low, high). The op
+# is l12-14, all eight values run: 0 A * B (fmul16), 1 A + B (fadd16), 2
+# B - floor(A) (fsubfl16), 3 and 4 B - A (fsub16b and fsub16: the same values,
+# what tells them apart is open), 5 min(A, B) (fmin16), 6 max(A, B) (fmax16),
+# 7 the dot product A.B in every lane the mask enables (fdp4_16). The selects,
+# mask and modifiers were run on the multiply and the add only. b0-b3 pick B's
+# lane or a constant for each lane (2.0 is probable), mask is the lanes
+# written, asw A's swizzle as one code (only the codes named here are known).
+# nega may be the result's negate instead. The remaining bits are raw.
+enum f16sel 0 x
+enum f16sel 1 y
+enum f16sel 2 z
+enum f16sel 3 w
+enum f16sel 4 0.0
+enum f16sel 5 1.0
+enum f16sel 6 2.0
+enum f16sel 7 0.5
+enum f16asw 0 xxxx
+enum f16asw 4 xyzw
+enum f16asw 5 yzww
+enum f16asw 12 yzxz
+fmul16 h27-31=0x02 l12-14=0x0 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srca:reg:bank=l28-29,num=l0-5,table=fpsrc:c srcb:reg:bank=l30-31,num=l6-11,table=f16src:c mask:h7-10:enum:mask4:c asw:h12-16:enum:f16asw:c nega:h5:enum:pneg:p absa:h4:enum:pbar:c absb:h6:enum:pbar:c b0:l15-17:enum:f16sel:c b1:l18-20:enum:f16sel:c b2:l21,h2-3:enum:f16sel:c b3:h18,h21-22:enum:f16sel:c
+fadd16 h27-31=0x02 l12-14=0x1 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srca:reg:bank=l28-29,num=l0-5,table=fpsrc:c srcb:reg:bank=l30-31,num=l6-11,table=f16src:c mask:h7-10:enum:mask4:c asw:h12-16:enum:f16asw:c nega:h5:enum:pneg:p absa:h4:enum:pbar:c absb:h6:enum:pbar:c b0:l15-17:enum:f16sel:c b1:l18-20:enum:f16sel:c b2:l21,h2-3:enum:f16sel:c b3:h18,h21-22:enum:f16sel:c
+fsubfl16 h27-31=0x02 l12-14=0x2 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srca:reg:bank=l28-29,num=l0-5,table=fpsrc:c srcb:reg:bank=l30-31,num=l6-11,table=f16src:c mask:h7-10:enum:mask4:c asw:h12-16:enum:f16asw:c nega:h5:enum:pneg:p absa:h4:enum:pbar:c absb:h6:enum:pbar:c b0:l15-17:enum:f16sel:c b1:l18-20:enum:f16sel:c b2:l21,h2-3:enum:f16sel:c b3:h18,h21-22:enum:f16sel:c
+fsub16b h27-31=0x02 l12-14=0x3 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srca:reg:bank=l28-29,num=l0-5,table=fpsrc:c srcb:reg:bank=l30-31,num=l6-11,table=f16src:c mask:h7-10:enum:mask4:c asw:h12-16:enum:f16asw:c nega:h5:enum:pneg:p absa:h4:enum:pbar:c absb:h6:enum:pbar:c b0:l15-17:enum:f16sel:c b1:l18-20:enum:f16sel:c b2:l21,h2-3:enum:f16sel:c b3:h18,h21-22:enum:f16sel:c
+fsub16 h27-31=0x02 l12-14=0x4 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srca:reg:bank=l28-29,num=l0-5,table=fpsrc:c srcb:reg:bank=l30-31,num=l6-11,table=f16src:c mask:h7-10:enum:mask4:c asw:h12-16:enum:f16asw:c nega:h5:enum:pneg:p absa:h4:enum:pbar:c absb:h6:enum:pbar:c b0:l15-17:enum:f16sel:c b1:l18-20:enum:f16sel:c b2:l21,h2-3:enum:f16sel:c b3:h18,h21-22:enum:f16sel:c
+fmin16 h27-31=0x02 l12-14=0x5 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srca:reg:bank=l28-29,num=l0-5,table=fpsrc:c srcb:reg:bank=l30-31,num=l6-11,table=f16src:c mask:h7-10:enum:mask4:c asw:h12-16:enum:f16asw:c nega:h5:enum:pneg:p absa:h4:enum:pbar:c absb:h6:enum:pbar:c b0:l15-17:enum:f16sel:c b1:l18-20:enum:f16sel:c b2:l21,h2-3:enum:f16sel:c b3:h18,h21-22:enum:f16sel:c
+fmax16 h27-31=0x02 l12-14=0x6 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srca:reg:bank=l28-29,num=l0-5,table=fpsrc:c srcb:reg:bank=l30-31,num=l6-11,table=f16src:c mask:h7-10:enum:mask4:c asw:h12-16:enum:f16asw:c nega:h5:enum:pneg:p absa:h4:enum:pbar:c absb:h6:enum:pbar:c b0:l15-17:enum:f16sel:c b1:l18-20:enum:f16sel:c b2:l21,h2-3:enum:f16sel:c b3:h18,h21-22:enum:f16sel:c
+fdp4_16 h27-31=0x02 l12-14=0x7 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c srca:reg:bank=l28-29,num=l0-5,table=fpsrc:c srcb:reg:bank=l30-31,num=l6-11,table=f16src:c mask:h7-10:enum:mask4:c asw:h12-16:enum:f16asw:c nega:h5:enum:pneg:p absa:h4:enum:pbar:c absb:h6:enum:pbar:c b0:l15-17:enum:f16sel:c b1:l18-20:enum:f16sel:c b2:l21,h2-3:enum:f16sel:c b3:h18,h21-22:enum:f16sel:c
+
+# --------------------------------------------------------------------------
+# 0x04 with h22 clear, fdual (hardware, A31 2026-12-27; the S4 ran the same
+# words; usse2-isa.md "Class 0x04: fdual"): two ops in one word. The primary
+# (pop, l18-19 then h11) reads internal registers i<ai> and i<bi> in the lane
+# orders asw and bsw and i2.x, and writes r: mul two lanes into the pair dn,
+# the other ops one register dn. The secondary (sop, h12-14) reads r<s>
+# (h15 negates it) and writes the lanes smask (x y z) of i<sd>; route picks
+# which operand feeds it. neg (h26) negates the primary.
+fdual h27-31=0x04 h22=0 pop:l18-19,h11:enum:fdpop:c sop:h12-14:enum:fdsop:c dn:l21-27:c s:reg:bank=l30-31,num=l0-6,table=src:c sneg:h15:enum:pneg:c ai:l10-11:c asw:h6-8:c bi:l12-13:c bsw:h2-5:c sd:l28-29:c smask:l7-9:c route:l16-17:c neg:h26:c skipinv:h23:p
+
+# --------------------------------------------------------------------------
+# 0x07, the lane move (usse2-isa.md "0x07 on hardware"; c07probe on the A31's
+# event task, the pixel task of the clear on the A31, the S4 and the Fire).
+#
+# h22 clear, move: the source register is 4 * sv + c of bank sb (sv l7-11 in
+# fours, c = l6 * 2 + h3; banks 0 r, 1 o, 2 pa, 3 the constant bank); every lane
+# of the mask (l24-27) gets that one value. The destination d (l18-23) is i0-i3
+# at 60-63, else a pair (x, y write r(2d), r(2d+1)); its bank db (h0-1) 0 r/i,
+# 1 o, 2 pa. rpt (h12-13) is the count - 1. f32 (h8) clear reads the low F16
+# half; x1 (h9) writes lane x alone from r(2 sv + h3). end h18, stop h20; h24
+# skipped the word. h4, h5, h6, h10, h17 and h19 changed the result (open).
+#
+# h22 set, movp: the source is the pair s (l0-5) of bank sb (l28-29); x and y
+# take its two registers, z and w 0. f32 clear: the first register's halves.
+# The other bits (l6-17, l30-31, h2-7, h9-11, h14-17, h19) stay raw: h5, h3/h6,
+# h9, h10, h2/h14, l14-17 and h15-16 change the result in ways not settled.
+# --------------------------------------------------------------------------
+
+movp h27-31=0x07 h22=1 mask:l24-27:enum:mask4:c d:l18-23:c db:h0-1:enum:m07bank:c sb:l28-29:enum:m07bank:c s:l0-5:c rpt:h12-13:c f32:h8:c end:h18:c stop:h20:c
+move h27-31=0x07 h22=0 mask:l24-27:enum:mask4:c d:l18-23:c db:h0-1:enum:m07bank:c sb:l30-31:enum:m07bank:c sv:l7-11:c c:h3,l6:c rpt:h12-13:c f32:h8:c x1:h9:c end:h18:c stop:h20:c skip24:h24:c
+
+# --------------------------------------------------------------------------
+# 0x08, the conversions and the fragment color pack.
+#
+# Every fragment shader ends in one of these words. Four output lanes each
+# select their own input component (x=0 y=1 z=2 w=3), in four places of the low
+# word: lane 0's two bits are NOT adjacent, l0 the low bit and l7 the high one,
+# and lanes 1 to 3 are adjacent pairs at l16-17, l14-15 and l19-20. Each is
+# confirmed on its own (one lane varied, the other three fixed, four variants,
+# the only fit, no warn), and the eight swizzles that repeat no lane agree when
+# all four are read together. The broadcast swizzles (one component in all four
+# lanes) set h16 and clear l1 instead, so they do not fill these selects.
+#
+# The write mask is one-hot per lane at h2-h5: bit 2+k set when lane k is
+# written. Seven masks, the field's only fit, every word checked by hand.
+#
+# The float-to-unorm conversion is not an operand of this word: the same pack
+# comes out for a bare varying, a product and a sum, so nothing here names it.
+# Precision has two outcomes (highp, and mediump/lowp together), so h9, h10 and
+# h16 are not decoded. The source register number never reaches the word.
+# --------------------------------------------------------------------------
+
+# The move into an internal register (usse2-isa.md, "The dot products on
+# hardware (C 2026-12-14)"). A class 0x08 word whose destination is bank 0
+# (h0-1) with number 124 + k in l21-27 writes the 128-bit internal register
+# ik, which a dot product reads as its second operand. So l23-27 are all set
+# and l21-22 name the register: 124 i0, 125 i1 (both on hardware), 126 i2
+# (corpus only). Its four lanes come from two register pairs: lanes x and y
+# from the pair numbered in l8-13, lanes z and w from the pair numbered in
+# l1-6 (pairs 0 to 3 on hardware, two value sets each). The four selects are
+# the pack's own fields and pick from those four lanes; they are the only fit
+# of an eleven-swizzle compiler run, and the hardware ran the identity only.
+# Each pair has its own bank, as the fma's sources do: l30-31 for the x,y pair
+# and l28-29 for the z,w pair, 0 r and 2 pa (pa0 = 100, 1000 and 3, 5 read into
+# the lanes each bank named). The mask (h2-5: xy, xyz and xyzw in the
+# compiler's words) was not run on hardware.
+#
+# The pack below reads its lanes the same way as far as one hardware run shows
+# (l1-6 = 1 read r2 and r3 into bytes 2 and 3, l8-13 = 0 read r0 and r1), so
+# its two sources are named too, as probable. The broadcast pack clears l1
+# because it needs no z,w pair, not as a flag.
+movi h27-31=0x08 h0-1=0 l23-27=0x1f idst:l21-22:c db:h0-1:c dn:l21-27:c srcxy:reg:bank=l30-31,num=l8-13,table=fpsrc:c srczw:reg:bank=l28-29,num=l1-6,table=fpsrc:c sel0:l0,l7:enum:swz2:c sel1:l16-17:enum:swz2:c sel2:l14-15:enum:swz2:c sel3:l19-20:enum:swz2:c mask:h2-5:enum:mask4:p
+
+# A move (h22 set) to an ordinary register. The page never saw one; the
+# destination field is the pack's single register.
+vmov h27-31=0x08 h22=1 dst:reg:bank=h0-1,num=l21-27,table=sdst:p srcxy:reg:bank=l30-31,num=l8-13,table=fpsrc:p srczw:reg:bank=l28-29,num=l1-6,table=fpsrc:p sel0:l0,l7:enum:swz2:c sel1:l16-17:enum:swz2:c sel2:l14-15:enum:swz2:c sel3:l19-20:enum:swz2:c mask:h2-5:enum:mask4:p
+
+# The pack (h22 clear). Its destination is a single register in h0-1 (the
+# hardware settled the bank and single numbering), l21-27.
+# h18 ends the program after the write (usse2-isa.md, "So h18 ends the
+# program in class 0x10 and in the pack").
+pck h27-31=0x08 h22=0 dst:reg:bank=h0-1,num=l21-27,table=sdst:p srcxy:reg:bank=l30-31,num=l8-13,table=fpsrc:p srczw:reg:bank=l28-29,num=l1-6,table=fpsrc:p sel0:l0,l7:enum:swz2:c sel1:l16-17:enum:swz2:c sel2:l14-15:enum:swz2:c sel3:l19-20:enum:swz2:c mask:h2-5:enum:mask4:c broadcast:h16:c end:h18:c
+
+# --------------------------------------------------------------------------
+# 0x06, the scalar functions.
+#
+# The page's op map of 2026-12-14 puts the SGX545's hw1 scalar functions here,
+# with the same sub-op field the SGX545 has: h9-10 picks the function. Four
+# vertex and four fragment shaders agree bit for bit -- 1.0/x, inversesqrt,
+# log2 and exp2 differ in h9 and h10 and in nothing else -- so the field is
+# confirmed. sqrt has no word of its own; the compiler emits rsq then rcp.
+#
+# The operands, on hardware (usse2-isa.md, "Ops on hardware (C 2026-12-14)"):
+# one scalar in, written to the masked lanes of a pair.
+#   src   bank l30-31 (0 r, 2 pa), pair number l7-12 (l7 and l8 hardware);
+#         h3 picks the pair's lane 1, clear its lane 0. l6 changed nothing.
+#   dst   bank h0-1, pair number from l21 (l21 hardware: pair 1; the compiler
+#         writes pa pairs 7 and 8 there, so the field runs on, width probable).
+#   mask  l0 writes lane 0, l1 lane 1; both get the same value. 0 writes
+#         nothing.
+# --------------------------------------------------------------------------
+
+frcp h27-31=0x06 h9-10=0 dst:reg:bank=h0-1,num=l21-26,table=fpdst:p mask:l0-1:enum:pmask:c src:reg:bank=l30-31,num=l7-12,table=fpsrc:c srclane:h3:enum:plane:c
+frsq h27-31=0x06 h9-10=1 dst:reg:bank=h0-1,num=l21-26,table=fpdst:p mask:l0-1:enum:pmask:c src:reg:bank=l30-31,num=l7-12,table=fpsrc:c srclane:h3:enum:plane:c
+flog2 h27-31=0x06 h9-10=2 dst:reg:bank=h0-1,num=l21-26,table=fpdst:p mask:l0-1:enum:pmask:c src:reg:bank=l30-31,num=l7-12,table=fpsrc:c srclane:h3:enum:plane:c
+fexp2 h27-31=0x06 h9-10=3 dst:reg:bank=h0-1,num=l21-26,table=fpdst:p mask:l0-1:enum:pmask:c src:reg:bank=l30-31,num=l7-12,table=fpsrc:c srclane:h3:enum:plane:c
+# The SGX545's sub-ops 4 to 6 (sqrt, sin, cos) have no USSE2 word: sqrt is
+# rsq then rcp, and sin and cos expand to a polynomial with no class 0x06 word
+# at all. Nothing here to decode.
+
+# --------------------------------------------------------------------------
+# The rest of the SGX545's float classes, as USSE2 encodes them.
+#
+# USSE2 has no class of its own for dot products: they join class 0x03.
+# On hardware (usse2-isa.md, "The dot products on hardware (C 2026-12-14)"):
+#
+#   A        four lanes from two register pairs: the pair numbered in l0-5
+#            (bank l30-31, 0 r) and the next one. Pair bits 0-1 on hardware,
+#            bits 2-3 the only fit of a compiler run.
+#   sel0-3   l6-8, l9-11, l12-14, l15-17: which lane of A each product takes,
+#            x=0 y=1 z=2 w=3, and 4 reads zero (lanes 0 and 2 on hardware).
+#            The two-component dot is the three-lane one with sel2 = 4.
+#   ib       l28: the internal register B is read from, i0 or i1. B is filled
+#            by the class 0x08 move above (movi).
+#   bsw      l18-21: which lane of B each product takes, from a table (all
+#            sixteen on hardware): 0 xxxx, 1 yyyy, 2 zzzz, 3 wwww, 4 xyzw,
+#            5 yzww, 6 xyzz, 7 xxyz, 8 xyxy, 9 xywz, 10 zxyw, 11 zwzw,
+#            12 yzxz, 13 xxyy, 14 xzww, 15 xyzx.
+#   dst      the fma's: bank h0-1, pair number l22-27.
+#   wm       h7 writes lane 0 of the destination pair, h8 lane 1; both
+#            lanes get the same sum.
+#   width    h20-22 = 1 sums four products, 0 three (both on hardware). The
+#            class's other ops set h21 or h22.
+#   absa h5, absb h14 (B's), neg h6 (the sum's sign).
+#
+# The old reading here -- l15 the four-lane case, l14 the two-lane one -- took
+# swizzle bits for the width: l15 is sel3's low bit and l14 sel2's high bit.
+# --------------------------------------------------------------------------
+
+fdp4 h27-31=0x03 h20-22=1 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c wm:h7-8:enum:pmask:c srca:reg:bank=l30-31,num=l0-5,table=fpsrc:c sel0:l6-8:enum:dsel:c sel1:l9-11:enum:dsel:c sel2:l12-14:enum:dsel:c sel3:l15-17:enum:dsel:c ib:l28:c bsw:l18-21:enum:border:c absa:h5:enum:pbar:c absb:h14:enum:pbar:c neg:h6:enum:pneg:c w:h20-22:c
+fdp3 h27-31=0x03 h20-22=0 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c wm:h7-8:enum:pmask:c srca:reg:bank=l30-31,num=l0-5,table=fpsrc:c sel0:l6-8:enum:dsel:c sel1:l9-11:enum:dsel:c sel2:l12-14:enum:dsel:c sel3:l15-17:enum:dsel:c ib:l28:c bsw:l18-21:enum:border:c absa:h5:enum:pbar:c absb:h14:enum:pbar:c neg:h6:enum:pneg:c w:h20-22:c
+# The class's other width codes (W h20-22 other than 0 and 1): the Mesa
+# table prints them as c03, folded to fop03 in the scan, with the same fields.
+fop03 h27-31=0x03 dst:reg:bank=h0-1,num=l22-27,table=fpdst:c wm:h7-8:enum:pmask:c srca:reg:bank=l30-31,num=l0-5,table=fpsrc:c sel0:l6-8:enum:dsel:c sel1:l9-11:enum:dsel:c sel2:l12-14:enum:dsel:c sel3:l15-17:enum:dsel:c ib:l28:c bsw:l18-21:enum:border:c absa:h5:enum:pbar:c absb:h14:enum:pbar:c neg:h6:enum:pneg:c w:h20-22:c
+
+# --------------------------------------------------------------------------
+# min, max, fract and the derivatives: class 0x01, l12-14. ADDED, above, with
+# the rest of the class; this comment keeps the record of what was found and
+# of the one reading the census corrected.
+#
+# The page's op map of 2026-12-14 puts min at l12-14 = 5, max at 6, fract and
+# the floor family at 2, dFdx at l13 and dFdy at l14, all in class 0x01 -- the
+# class the fma section says carries add and mul. min and max are confirmed (a
+# fragment and a vertex shader of each agree bit for bit); fract, floor, ceil
+# and the two derivatives are probable, one stage only.
+#
+# They were left out at first because the fma section's fadd and fmul forms sat
+# earlier in this file and fixed only l12, which every one of these values also
+# satisfies, so the decoder took the first match and printed a min as fadd and
+# a max as fmul. fadd and fmul now fix l12-14 (1 and 0) and the six forms above
+# follow; each fixes a value of l12-14 no earlier form takes, so the order does
+# not decide between them.
+#
+# The census of the lab outputs (2026-12-14, class 0x01 words by l12-14) read
+# 706 words at 0, 284 at 1, 95 at 2, 31 at 3, 29 at 4, 23 at 5, 17 at 6 and
+# none at 7. That corrects one line of the page: the derivatives are not l13
+# and l14 one bit each, they are sub-op 3 and sub-op 4 of the same three-bit
+# field -- all 31 dFdx words read 3 and all 29 dFdy words read 4, l13 and l14
+# both set inside them as the page has it.
+#
+# What stayed out: no form names sub-op 7, which the census never shows, and
+# nothing splits floor from ceil inside sub-op 2. h5 is set in 2 of the 95
+# words there, both 'floor(u) + v', where it is the addend's negate the page
+# already names; it is printed, not fixed. The rounding lab of 2026-12-14 went
+# further than the census and closed it: floor and ceil compile to the SAME
+# word, so there is no split to make and ffract stays one form. See the comment
+# above it.
+#
+# abs and neg are not in l12-14 at all: in a fixed shape they are source
+# modifiers at h6 and h5, so they need no form of their own.
+# --------------------------------------------------------------------------
+
+# --------------------------------------------------------------------------
+# 0x10-0x12, 0x18, 0x19, the lowp (C10) math classes.
+#
+# usse1-fit: every word of these five classes in the corpus decodes with the
+# SGX545 tables (classes.py: 38 of 38 distinct words) and the operands match
+# the shader -- add_l a sopwm add, mad_l an fpma, dp4_l a dot4, mix_l a
+# sop3l. The layouts are therefore the SGX545's. The 2026-12-14 census
+# (usse2/lab/lowp) adds which fragment ops reach them: lowp add, mul, clamp
+# and a blend's first mul are sopwm; mix is the sop3 family; dot is dot3 or
+# dot4; mad and a blend are fpma. The vertex stage keeps lowp only for clamp
+# and mix. Class 0x10 (sop2) is the masked fragment output write
+# (vec4(a.x, 0.0, 0.0, 1.0)) in both lowp and highp, and lowp dFdx.
+#
+# The operand slots are the SGX545's generic ones, but with the C10 enable on
+# (setfc's second argument, on at program start) every number is 6 bits and
+# bit 6 of the slot is the per-operand format flag (C10 vs U8). Every form
+# below splits the slot that way: dst l21-26 + format l27, src0 l14-19 +
+# format l20, src1 l7-12 + format l13, src2 l0-5 + format l6. The split
+# assumes the enable is on and reads a 7-bit c/g or immediate number as a
+# 6-bit number plus a format flag.
+#
+# The select fields print the SGX545's derived value: a field written over
+# two ranges takes its low bits from the first, so c1:h6-8,h24 is
+# C1SEL | C1C<<3, one of the select enums, and one prints 8 (zero with the
+# complement bit set). Status: the SGX545 tables place every field and the
+# page's usse1-fit verdict backs them, so the table fields are probable;
+# arev, sat, f4, f6 and the sop3x pair print guessed, because the page
+# itself says unconfirmed or guess; sopwm's cop and aop stay confirmed,
+# settled by a four-variant fieldmap.
+#
+# l14 and l18-20 of the no-coissue dot print raw: the SGX545 bitsets fix
+# them to zero, but ISA.md's dot table names neither, and no corpus word
+# sets them. ISA.md does declare sopwm's h2 and l14-20 unused, so sopwm
+# fixes them in its pattern.
+# --------------------------------------------------------------------------
+
+# sop2 (0x10): the lowp select/move and the masked output write. Operands
+# are dst, src1 and src2 -- there is no src0, l14-20 hold the alpha
+# controls. cop (l18-19) and aop (l16-17) are 0 add, 1 sub, 2 min, 3 max;
+# rpt is h12-14 as rpt - 1, for sop2 does repeat.
+sop2 h27-31=0x10 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p c1:h6-8,h24:enum:sop2c1:p c2:h3-5,h15:enum:sop2c2:p cop:l18-19:enum:cop4:p cs1c:l20:p a1:h20-21,h11:enum:sop2a1:p a2:h9-10,h2:enum:sop2a2:p aop:l16-17:enum:aop4:p as1c:l15:p aneg:l14:p rpt:h12-14:enum:rpt8:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+
+# sop3 family (0x11): h21 picks the color op, h10 the coissued alpha op.
+# sop3 (h21=0, h10=0), sop3l (h21=0, h10=1), lrp1 (h21=1, h10=0), sop3x
+# (h21=1, h10=1). The corpus carries sop3, sop3l and lrp1; no word is sop3x.
+# All four take dst, src0 (r/pa), src1 and src2, the c1/c2 selects and the
+# shared flags; none repeats, so h12-14 are alpha fields here. arev prints
+# guessed: the page says its meaning is unconfirmed. sop3x's pair prints
+# guessed too -- the page says its name and meaning are guess.
+sop3 h27-31=0x11 h21=0 h10=0 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src0:reg:bank=h2,num=l14-19,table=src0:p src0fmt:l20:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p c1:h6-8,h24:enum:sop3c1:p c2:h3-5,h15:enum:sop3c2:p cop:h20:enum:cop2:p aop:h9:enum:aop2:p arev:h11:g a:h12-13,h14:enum:sop3a:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+sop3l h27-31=0x11 h21=0 h10=1 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src0:reg:bank=h2,num=l14-19,table=src0:p src0fmt:l20:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p c1:h6-8,h24:enum:sop3c1:p c2:h3-5,h15:enum:sop3c2:p cop:h20:enum:cop2:p a1:h13,h9:enum:sop3a1:p a2:h12,h14:enum:sop3a2:p cneg:h11:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+lrp1 h27-31=0x11 h21=1 h10=0 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src0:reg:bank=h2,num=l14-19,table=src0:p src0fmt:l20:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p c1:h6-8,h24:enum:sop3c1:p c2:h3-5,h15:enum:sop3c2:p aop:h9:enum:aop2:p cs:h11:enum:lrp1cs:p l2:h12,h14:enum:lrp1l2:p l1:h13,h20:enum:lrp1l1:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+sop3x h27-31=0x11 h21=1 h10=1 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src0:reg:bank=h2,num=l14-19,table=src0:p src0fmt:l20:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p c1:h6-8,h24:enum:sop3c1:p c2:h3-5,h15:enum:sop3c2:p a1:h13,h9:enum:sop3a1:p a2:h12,h14:enum:sop3a2:p p:h11,h20:enum:sop3xp:g end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+
+# sopwm (0x12): lowp add/sub/mul/div/min/max/sat/neg. cop (h20-21) and aop
+# (h9-10) are confirmed by a four-variant fieldmap (add/sub/min/max, no warn,
+# sole fit). The mask stores x y z w rotated -- bits 0-3 of the SGX545 mask
+# value live in h12, h13, h14, h11, so mask:h12-14,h11 prints that value and
+# 15 is the default. ISA.md says h2 and l14-20 are unused, so the form fixes
+# them to zero. There is no repeat.
+sopwm h27-31=0x12 h2=0 l14-20=0 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p c1:h6-8,h24:enum:sopwmc1:p c2:h3-5,h15:enum:sopwmc2:p mask:h12-14,h11:enum:rm15:p cop:h20-21:enum:cop4:c aop:h9-10:enum:aop4:c end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+
+# dot3 / dot4 (0x18): the lowp dot product. h24 picks the 4-vector case
+# (dot4); probable from the dp3_l/dp4_l pair. h5=0 is the no-coissue form:
+# l15 is s1ac, l16-17 the alpha scale, and there is no src0 -- l14 and
+# l18-20 print raw (see the section header). An h5=1 word is a dot3s/dot4s
+# in the SGX545 tables, with src0 in l14-20 (its bank h2) and no coissue
+# complement on a1; the Mesa table describes it the same way, so the forms
+# below follow it (no corpus word uses it). f4 and f6 print guessed: the page
+# says their meanings are unknown. This is the C10 dot, not the float fdp of
+# 0x03.
+dot3 h27-31=0x18 h24=0 h5=0 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p a1:h20-21,h2:enum:dota1:p a2:h9-10,h3:enum:dota2:p cs:h7-8:enum:dotcs:p s1c:h11:p s2c:h15:p f4:h4:g f6:h6:g rpt:h12-14:enum:rpt8:p s1ac:l15:p as:l16-17:enum:dotas:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+dot4 h27-31=0x18 h24=1 h5=0 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p a1:h20-21,h2:enum:dota1:p a2:h9-10,h3:enum:dota2:p cs:h7-8:enum:dotcs:p s1c:h11:p s2c:h15:p f4:h4:g f6:h6:g rpt:h12-14:enum:rpt8:p s1ac:l15:p as:l16-17:enum:dotas:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+dot3s h27-31=0x18 h24=0 h5=1 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src0:reg:bank=h2,num=l14-19,table=src0:p src0fmt:l20:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p a1:h20-21:enum:dota1:p a2:h9-10,h3:enum:dota2:p cs:h7-8:enum:dotcs:p s1c:h11:p s2c:h15:p f4:h4:g f6:h6:g rpt:h12-14:enum:rpt8:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+dot4s h27-31=0x18 h24=1 h5=1 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src0:reg:bank=h2,num=l14-19,table=src0:p src0fmt:l20:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p a1:h20-21:enum:dota1:p a2:h9-10,h3:enum:dota2:p cs:h7-8:enum:dotcs:p s1c:h11:p s2c:h15:p f4:h4:g f6:h6:g rpt:h12-14:enum:rpt8:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+
+# fpma (0x19): the lowp multiply-add (mad, and a blend's second half), the
+# SGX545's ima8 layout. dst = c0 * c1 + c2 per channel and alpha = a0 * s1a
+# + s2a; src0 is r/pa and h3 negates it. The control fields are constant
+# across the corpus but printed, not fixed. sat prints guessed: the page
+# says the name is a guess.
+fpma h27-31=0x19 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src0:reg:bank=h2,num=l14-19,table=src0:p src0fmt:l20:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p c0:h20-21,h10:enum:ima8c0:p c1:h5,h24:enum:ima8c1:p c2:h4,h15:enum:ima8c2:p a0:h9,h6:enum:ima8a0:p a1c:h7:p a2c:h8:p s0neg:h3:p sat:h11:g rpt:h12-14:enum:rpt8:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+
+# ima8 (0x13), the SGX545's, which no SGX544 compiler emits: fpma's layout; with
+# the default selects ima8 d, a, b, c = a + b * c per byte (hardware, A31
+# 2026-12-27, usse2-isa.md "The byte classes").
+ima8 h27-31=0x13 dst:reg:bank=h0-1+h19,num=l21-26,table=dst:p dstfmt:l27:p src0:reg:bank=h2,num=l14-19,table=src0:p src0fmt:l20:p src1:reg:bank=l30-31+h17,num=l7-12,table=src:p src1fmt:l13:p src2:reg:bank=l28-29+h16,num=l0-5,table=src:p src2fmt:l6:p c0:h20-21,h10:enum:ima8c0:p c1:h5,h24:enum:ima8c1:p c2:h4,h15:enum:ima8c2:p a0:h9,h6:enum:ima8a0:p a1c:h7:p a2c:h8:p s0neg:h3:p sat:h11:g rpt:h12-14:enum:rpt8:p end:h18:p nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+
+# adif / adifsum (0x16 with h20-21 = 0), the SGX545's: per byte |src1 - src2|;
+# adifsum (h6) adds the four and src0's low 16 bits (hardware, A31 2026-12-27).
+# The class's other forms (h20-21 = 1-3, the SGX545's op16s1, bilin, ssum16)
+# stay undescribed.
+adifsum h27-31=0x16 h20-21=0 h6=1 dst:reg:bank=h0-1+h19,num=l21-27,table=dst:c src0:reg:bank=h2,num=l14-20,table=src0:c src1:reg:bank=l30-31+h17,num=l7-13,table=src:c src2:reg:bank=l28-29+h16,num=l0-6,table=src:c rpt:h12-14:enum:rpt8:p s0f13:h15:g end:h18:g nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p
+adif h27-31=0x16 h20-21=0 h6=0 dst:reg:bank=h0-1+h19,num=l21-27,table=dst:c src1:reg:bank=l30-31+h17,num=l7-13,table=src:c src2:reg:bank=l28-29+h16,num=l0-6,table=src:c rpt:h12-14:enum:rpt8:p end:h18:g nosched:h22:p skipinv:h23:p pred:h25-26:pred:short:p

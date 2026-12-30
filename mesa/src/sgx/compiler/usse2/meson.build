@@ -5,5 +5,7 @@
 files_sgx_usse2 = files(
   'sgx2_compile.c',
   'sgx2_hoist.c',
+  'sgx_nir_usse2.c',
+  'sgx_nir_usse2.h',
   'sgx_usse2_compile.c',
 )

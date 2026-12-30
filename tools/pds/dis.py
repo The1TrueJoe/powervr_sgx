@@ -2,6 +2,8 @@
 
   dis.py CAPTURE.bin [--kick N] [--raw]
   dis.py --words 87000000 90000006 07000203 ...   (code words only, no capture)
+  dis.py --sgx544 --words 07000985 87800000 90800004 af000000
+                                                  (an SGX544 event or emitted program's code)
 
 A PDS program is a data segment (the constants it reads, 16-byte rows of
 DS0 DS0 DS1 DS1) followed by code (32-bit instructions ending in HALT).
@@ -16,6 +18,17 @@ Programs are found from the things that point at them:
 
 Field names and their status (confirmed / guess) are in PDS.md; bits the
 decoder does not explain are printed as {?name=value}.
+
+--sgx544 decodes words with the forms the SGX544's event and emitted programs
+have on the hardware (docs/porting/cores/sgx544-a31.md, "The emit's control
+word", "Event programs with several data rows", "A DOUTD in an emitted
+program", "Round 3"): a DOUTU or DOUTD takes its first word by MOVS b10-11 and
+its second by b8-9, as DOUTA its value and control word (0, 1 src1's row b18-23
+of DS0, 2, 3 src2's row b12-17 of DS1), rows 0x20 up are the inputs, BRA's b23
+inverts its condition and its target is b0-22, and the ALU's destination is b0-8
+(DS0 words) and its S1 DS0's 16-bit halves (usse2-isa.md "Round 3"). MOVS b5-7,
+whose meaning is open (0x45 and 0x85 ran alike), print as [b5-7=n]. Whether the SGX544's 3D-side programs read MOVS this way
+is open, so a capture is still decoded as the SGX545's.
 """
 import argparse
 import os
@@ -137,6 +150,65 @@ def decode(w):
         rd = [] if src >= 0x80 else [(src >> 6, src & 0x3f)]
         return Inst(text, reads=rd)
     return Inst(f".word {w:#010x}", known=False)
+
+
+# The SGX544 event and emitted programs (see the top)
+PDS544_MOVS_SRC1_ROW_SHIFT, PDS544_MOVS_SRC1_ROW_MASK = 18, 0x3f
+PDS544_MOVS_SRC2_ROW_SHIFT, PDS544_MOVS_SRC2_ROW_MASK = 12, 0x3f
+PDS544_DOUT_SEL0_SHIFT = 10            # DOUTU, DOUTD and DOUTA: the first word's select
+PDS544_DOUT_SEL1_SHIFT = 8             # the second word's
+PDS544_DOUT_UNUSED_SHIFT, PDS544_DOUT_UNUSED_MASK = 5, 0x7               # b5-7
+PDS544_SEL_MASK = 3
+PDS544_INPUT_ROW = 0x20
+PDS544_BRA_INV_FLAG = 1 << 23
+PDS544_BRA_TARGET_MASK = 0x7fffff
+PDS544_ALU_DST_MASK = 0x1ff
+PDS544_DOUT_DOUTD, PDS544_DOUT_DOUTU, PDS544_DOUT_DOUTA = 3, 5, 6
+
+
+def row_name544(bank, row, k):
+    """Word k of an SGX544 data row: rows 0x20 up are the inputs, from either source."""
+    if row >= PDS544_INPUT_ROW:
+        return f"in{num(2 * (row - PDS544_INPUT_ROW) + k)}"
+    return ds_name(bank, 2 * row + k)
+
+
+def decode544(w):
+    """One code word of an SGX544 event or emitted program (see the top)."""
+    op, s, cc = w >> 28, (w >> 27) & 1, (w >> 24) & 7
+    pred = "(p0) " if cc == 0 else ""
+    ccs = f".cc{cc}" if cc not in (0, 7) else ""
+    if w == HALT:
+        return Inst("halt")
+    if op in (0, 2) and (w & 0x1f) in (PDS544_DOUT_DOUTD, PDS544_DOUT_DOUTU, PDS544_DOUT_DOUTA):
+        dest = w & 0x1f
+        r1 = (w >> PDS544_MOVS_SRC1_ROW_SHIFT) & PDS544_MOVS_SRC1_ROW_MASK
+        r2 = (w >> PDS544_MOVS_SRC2_ROW_SHIFT) & PDS544_MOVS_SRC2_ROW_MASK
+        flags = (".x2" if op == 2 else "") + (".s27" if s else "") + ccs
+        sels = [(w >> PDS544_DOUT_SEL0_SHIFT) & PDS544_SEL_MASK,
+                (w >> PDS544_DOUT_SEL1_SHIFT) & PDS544_SEL_MASK]
+        outs = [row_name544(0, r1, x) if x < 2 else row_name544(1, r2, x - 2) for x in sels]
+        unused = (w >> PDS544_DOUT_UNUSED_SHIFT) & PDS544_DOUT_UNUSED_MASK
+        rows = (f" [r1={num(r1)}]" if r1 and all(x >= 2 for x in sels) else "") + \
+               (f" [r2={num(r2)}]" if r2 and all(x < 2 for x in sels) else "")
+        extra = f" [b5-7={num(unused)}]" if unused else ""
+        return Inst(f"{pred}{DOUT[dest]}{flags} {outs[0]}, {outs[1]}{rows}{extra}")
+    if op in (4, 6, 0xc, 0xd):
+        names = {(4, 0): "add", (6, 0): "mul16", (0xc, 0): "or", (0xc, 1): "and", (0xd, 0): "xor"}
+        dst, s2, s1 = w & PDS544_ALU_DST_MASK, (w >> 9) & 0x7f, (w >> 16) & 0xff
+        name = names.get((op, s), f"op{op:#x}.s{s}")
+        return Inst(f"{pred}{name}{ccs} {reg_u(dst)}, {reg_s1(s1)}, {reg_s2(s2)}",
+                    known=s == 0 or op in (0xc, 0xd))
+    if op == 9:
+        t = w & PDS544_BRA_TARGET_MASK
+        inv = bool(w & PDS544_BRA_INV_FLAG)
+        if inv and cc == 0:
+            pred, extra = "(!p0) ", ""
+        else:
+            extra = " {?b23=1}" if inv else ""
+        sx = f" {{?s27={s}}}" if s else ""
+        return Inst(f"{pred}bra{ccs} #{num(t)}{extra}{sx}", target=t, known=cc in (0, 7) and not s)
+    return decode(w)
 
 
 def plausible(w):
@@ -418,11 +490,16 @@ def main():
     ap.add_argument("--words", nargs="+", help="disassemble these hex code words")
     ap.add_argument("--kick", type=int, help="only this kick (default: every kick)")
     ap.add_argument("--raw", action="store_true", help="print all-zero data rows too")
+    ap.add_argument("--sgx544", action="store_true",
+                    help="with --words: an SGX544 event or emitted program's forms")
     a = ap.parse_args()
+    if a.sgx544 and not a.words:
+        ap.error("--sgx544 decodes --words only (a capture is the SGX545's)")
     if a.words:
+        dec = decode544 if a.sgx544 else decode
         for i, x in enumerate(a.words):
             w = int(x, 16)
-            print(f"{i:3d}: {w:08x}  {decode(w).text}")
+            print(f"{i:3d}: {w:08x}  {dec(w).text}")
         return
     log = pvrlog.load(a.capture)
     mm = memmap.build(log)

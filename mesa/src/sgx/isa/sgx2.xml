@@ -7,12 +7,10 @@ SPDX-License-Identifier: MIT
 <!--
 USSE2 instruction set (SGX544): the classes the microkernel uses, and
 the float classes as the page settles them (fma, class 0x00; the
-two-source ops, 0x01; the dot products, 0x03; the scalar functions, 0x06;
-the moves and the color pack, 0x08), from
-docs/porting/cores/usse2-isa.md. The page tags each field; a bitset's doc
-says which of its fields ran on the hardware. sgx544-a31.md, which emit
-and fa440700 also cite, is the SGX544MP2 fact sheet: it comes with the
-kernel's pull request.
+two-source ops, 0x01; the four-lane F16 multiply/add, 0x02; the dot
+products, 0x03; the scalar functions, 0x06; the moves and the color
+pack, 0x08), from docs/porting/cores/usse2-isa.md. The page tags each
+field; a bitset's doc says which of its fields ran on the hardware.
 
 Bit numbering and text notation as sgx.xml (README.md): bit n < 32 is l<n>,
 bit 32 + n is h<n>; an instruction is stored low word first; h27-31 is the
@@ -23,14 +21,16 @@ The described classes keep the SGX545's field layout (usse2-isa.md,
 page lists:
   - br's target is 20 bits, l0-19, signed (ba's is taken to be the same
     20 bits, unsigned: the page has no ba word);
-  - the bitwise classes' h12-15 is a repeat count (rpt=n is h12-15 = n - 1)
-    and h21 (the SGX545's rcnt) is never set;
-  - ld and st take size 3 (.q);
+  - the bitwise classes' h12-15 is a repeat count (rpt=n is h12-15 = n - 1),
+    and h21 (the SGX545's rcnt) changes nothing seen: it prints as h21;
+  - ld and st take size 3 (.q): a load of two dwords, whose immediate
+    offset counts bytes (hardware, usse2-isa.md "A load of two dwords");
   - test's h12-15 has no known meaning: it prints as h12_15=n;
   - without fmt, test's sources and testmask's operands count bank r
     in register pairs (MODE 3 below);
   - h18 ends the program in nop (hardware, usse2-isa.md "Settled on the
-    hardware"), which prints it as end; the other classes where the SGX545
+    hardware") and in the pack (class 0x08's pck), which print it as
+    end; the other classes where the SGX545
     has end at h18 print it as end_guess until a test settles them.
 
 The float classes don't keep that layout: their operands are register
@@ -39,12 +39,10 @@ registers, #sdst), and their bits with no known meaning are fields named
 by their bits, printed only when they differ from the value every word on
 the page has (or, where the words differ, a hardware word's).
 
-Every other class (the float and vector classes 0x02, 0x04
-and 0x0e, ima8 0x13, and 0x16, 0x17, 0x1b) decodes as
-"unknown <lo>, <hi>", the raw words. Within a described class only the forms the page describes
+Every other class (class 0x04 with h22 set, class 0x16 outside adif and
+adifsum, 0x17, 0x1b) decodes as "unknown <lo>, <hi>", the raw words. Within a described class only the forms the page describes
 decode: the special class has nop, br, ba, lapc, limm, wdf, emit, smlsi,
-ldr and str (the immediate-index forms) and the two words fa440700
-and f8200000;
+ldr and str (the immediate-index forms) and the one word fa440700;
 class 0x1d has ld only, class 0x1a ima32 only.
 
 ISA_GPU_ID() is core * 100 (54400 for SGX544): the root's <gen> range is
@@ -723,8 +721,12 @@ NUM | BANK << 7 | EXT << 9.
 
 <bitset name="#dst.ix" extends="#dst">
 	<doc>
-		Indexed: bank[idx&lt;k&gt;+off], number = ib &lt;&lt; (w - 2) | (k - 1) &lt;&lt; (w - 3)
-		| off, w = 7, or 6 under format select.
+		Indexed: bank[idx1+off]. Without a format select the number is
+		ib &lt;&lt; 5 | off, the offset 0-31 added to index register 1 in
+		registers (hardware, usse2-isa.md "Round 4": with idx1 = 5, 0x60
+		read sa5 and 0x70 sa21; 0x62 as a destination at idx1 = 6 wrote
+		sa8). Under a format select the SGX545's form, ib &lt;&lt; 4 |
+		(k - 1) &lt;&lt; 3 | off, is kept (not tried on the hardware).
 	</doc>
 	<override expr="#m-sel-f16">
 		<display>{IB}[idx{KK}+{OFF}].f16</display>
@@ -746,9 +748,8 @@ NUM | BANK << 7 | EXT << 9.
 		<field name="K" pos="3" type="uint"/>
 		<field name="IB" low="4" high="5" type="#ibank"/>
 	</override>
-	<display>{IB}[idx{KK}+{OFF}]</display>
-	<field name="OFF" low="0" high="3" type="uint"/>
-	<field name="K" pos="4" type="uint"/>
+	<display>{IB}[idx1+{OFF}]</display>
+	<field name="OFF" low="0" high="4" type="uint"/>
 	<field name="IB" low="5" high="6" type="#ibank"/>
 	<derived name="KK" type="uint">
 		<expr>{K} + 1</expr>
@@ -770,6 +771,11 @@ NUM | BANK << 7 | EXT << 9.
 </bitset>
 
 <bitset name="#dst.idx" extends="#dst">
+	<doc>
+		The index registers: idx1 is the one the indexed operands read
+		(hardware, usse2-isa.md "Round 4"); writing idx0 changed none of
+		them. The values survive the soft reset.
+	</doc>
 	<override expr="#m-sel-f16">
 		<display>idx{LNUM}.f16</display>
 		<field name="LNUM" low="0" high="5" type="uint"/>
@@ -904,9 +910,8 @@ l28-29, extension h16), rebuilt as NUM | BANK << 7 | EXT << 9.
 		<field name="K" pos="3" type="uint"/>
 		<field name="IB" low="4" high="5" type="#ibank"/>
 	</override>
-	<display>{IB}[idx{KK}+{OFF}]</display>
-	<field name="OFF" low="0" high="3" type="uint"/>
-	<field name="K" pos="4" type="uint"/>
+	<display>{IB}[idx1+{OFF}]</display>
+	<field name="OFF" low="0" high="4" type="uint"/>
 	<field name="IB" low="5" high="6" type="#ibank"/>
 	<derived name="KK" type="uint">
 		<expr>{K} + 1</expr>
@@ -986,6 +991,14 @@ depends on the class. Rebuilt as NUM | BANK << 7 | EXT << 8.
 </bitset>
 
 <bitset name="#src0.r" extends="#src0-reg" displayname="r">
+	<!-- emit.t2's control word (MODE 3): field n is r(2n) -->
+	<override expr="#m-pair">
+		<display>r{PREG}</display>
+		<field name="PN" low="0" high="6" type="uint"/>
+		<derived name="PREG" type="uint">
+			<expr>{PN} &lt;&lt; 1</expr>
+		</derived>
+	</override>
 	<override expr="#m-pair-all">
 		<display>r{PREG}</display>
 		<field name="PN" low="0" high="6" type="uint"/>
@@ -1623,8 +1636,207 @@ The dot's A lane selects (one per product): x, y, z, w, 4 reads zero;
 <bitset name="fmax" extends="#falu-neg">
 	<pattern low="12" high="14">110</pattern>
 </bitset>
-<bitset name="fop7" extends="#falu-neg">
-	<doc>Sub-op 7: never seen, its meaning unknown.</doc>
+<bitset name="fdp2" extends="#falu-neg">
+	<doc>
+		Sub-op 7, which no compiler emits: dst = a.x * b.x + a.y * b.y,
+		the two-lane dot product, into every lane the mask enables
+		(hardware, A31 2026-12-27, usse2-isa.md "fdp2": 8 * 4 + 0.25 *
+		0.5 = 32.125 and -3 * 0.7 + 2.5 * -6 = -17.1 in both lanes). l18
+		clear broadcasts b.x (a.x * b.x + a.y * b.x), h5 negates b and h6
+		takes |b|, as in the class's other sub-ops.
+	</doc>
+	<pattern low="12" high="14">111</pattern>
+</bitset>
+
+<!-- ===================================================================== -->
+<!-- 02 fmul16 fadd16 fsubfl16 fsub16b fsub16 fmin16 fmax16 fdp4_16: the     -->
+<!-- four-lane F16 ops (probes r5, r6, r7)                                  -->
+<!-- ===================================================================== -->
+
+<!-- B's lane selects, one per lane: B's four F16 halves, or a constant.
+     0 is 0.0, 1 is 1.0, 2 is 2.0 (probable), h is a half -->
+<enum name="#f16-bsel">
+	<value val="0" display="x"/>
+	<value val="1" display="y"/>
+	<value val="2" display="z"/>
+	<value val="3" display="w"/>
+	<value val="4" display="0"/>
+	<value val="5" display="1"/>
+	<value val="6" display="2"/>
+	<value val="7" display="h"/>
+</enum>
+
+<!-- A's swizzle codes (h12-16) the hardware showed; the others print as asw=n -->
+<enum name="#f16-asw">
+	<value val="0" display="xxxx"/>
+	<value val="4" display="xyzw"/>
+	<value val="5" display="yzww"/>
+	<value val="12" display="yzxz"/>
+</enum>
+
+<template name="F16_B">{BARB}{SRCB}.{BSEL0}{BSEL1}{BSEL2}{BSEL3}{BARB}</template>
+<template name="F16_UNNAMED">{C02_H11} {C02_H17} {C02_H19_20} {C02_H23_26}</template>
+
+<bitset name="#f16" extends="#instruction">
+	<doc>
+		Class 0x02: the four-lane F16 ops over register pairs (hardware,
+		A31, superopt4 probe r5, superopt5 probe r6 and superopt6 probe
+		r7, 2026-12-28, pixel tasks). The destination is the pair l22-27
+		(bank h0-1: 0 r and 2 pa ran); A the pair l0-5 (bank l28-29: 0
+		r and 2 pa ran); B the pair l6-11 (bank l30-31: 0 r and 3 sa
+		ran; bank 3 read sa, pair 10 = sa20, sa21). A pair is the two
+		registers 2n and 2n+1, its four F16 halves lanes x y z w: first
+		register low, high, then the second's low, high; the results go
+		to the destination pair's halves the same way.
+
+		The op is l12-14, all eight values run on two input sets each:
+		0 A * B (fmul16), 1 A + B (fadd16), 2 B - floor(A) (fsubfl16),
+		3 and 4 B - A (fsub16b and fsub16: the two gave the same
+		values; what tells them apart is open), 5 min(A, B) (fmin16),
+		6 max(A, B) (fmax16), 7 the four-lane dot product A.B written
+		to every lane the mask enables (fdp4_16). floor rounds towards
+		minus infinity (-1.5 -> -2, -3.25 -> -4). The selects, the mask
+		and the modifiers were run on the multiply and the add only.
+
+		The text is the op's mnemonic, dst.mask, A.swizzle, B.selects.
+		The mask is h7-10, lane k = bit k (none written: ._; all:
+		nothing). B has a three-bit select a lane (lane 0 l15-17, 1
+		l18-20, 2 l21 h2 h3, 3 h18 h21 h22, low bit first): x y z w, or
+		the constants 0.0 (0),
+		1.0 (1), 2.0 (2, probable: seen beside a 2.0 in x) and 0.5 (h).
+		h4 is A's abs, h6 B's abs. h5 (probable) is written as A's
+		negate: only the multiply ran with it, where the result's
+		negate is the same.
+
+		A's swizzle is one code, h12-16: 0 xxxx, 4 xyzw, 5 yzww, 12
+		yzxz ran. Another code prints as asw=n, A without a swizzle.
+		6's one run gave the
+		values of xyzz (open); 20 read another source.
+
+		Every other bit is the base high word 0x10a44784's and 0 in the
+		low word, named by its bits and printed when it differs: h11,
+		h23 and h25 changed nothing seen, h17 zeroed the lanes, h19
+		and h26 wrote nothing, h24 left lane 0, h20 faulted.
+	</doc>
+	<override>
+		<expr>({ASW} == 0) || ({ASW} == 4) || ({ASW} == 5) || ({ASW} == 12)</expr>
+		<display>
+			{NAME} {DST}{WMASK}, {NEGA}{BARA}{SRCA}.{ASWZ}{BARA}, {F16_B} [{F16_UNNAMED}]
+		</display>
+	</override>
+	<display>
+		{NAME} {DST}{WMASK}, {NEGA}{BARA}{SRCA}{BARA}, {F16_B} [asw={ASW} {F16_UNNAMED}]
+	</display>
+	<field name="AN" low="0" high="5" type="uint"/>
+	<field name="BN" low="6" high="11" type="uint"/>
+	<field name="BSEL0" low="15" high="17" type="#f16-bsel"/>
+	<field name="BSEL1" low="18" high="20" type="#f16-bsel"/>
+	<field name="BSEL2LO" pos="21" type="uint"/>
+	<field name="DN" low="22" high="27" type="uint"/>
+	<field name="AB" low="28" high="29" type="uint"/>
+	<field name="BB" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="BSEL2HI" low="34" high="35" type="uint"/>
+	<field name="BARA" pos="36" type="#pbar"/>
+	<field name="NEGA" pos="37" type="#pneg"/>
+	<field name="BARB" pos="38" type="#pbar"/>
+	<field name="WMASK" low="39" high="42" type="#mask4"/>
+	<field name="C02_H11" pos="43" type="custom"/>
+	<field name="ASW" low="44" high="48" type="uint"/>
+	<field name="C02_H17" pos="49" type="custom"/>
+	<field name="BSEL3LO" pos="50" type="uint"/>
+	<field name="C02_H19_20" low="51" high="52" type="custom"/>
+	<field name="BSEL3HI" low="53" high="54" type="uint"/>
+	<field name="C02_H23_26" low="55" high="58" type="custom"/>
+	<pattern low="59" high="63">00010</pattern>
+	<derived name="DST" type="#pdst" width="8">
+		<expr>{DN} | ({DB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="SRCA" type="#psrc" width="8">
+		<expr>{AN} | ({AB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="SRCB" type="#psrc" width="8">
+		<expr>{BN} | ({BB} &lt;&lt; 6)</expr>
+	</derived>
+	<derived name="ASWZ" type="#f16-asw">
+		<expr>{ASW}</expr>
+	</derived>
+	<derived name="BSEL2" type="#f16-bsel">
+		<expr>{BSEL2LO} | ({BSEL2HI} &lt;&lt; 1)</expr>
+	</derived>
+	<derived name="BSEL3" type="#f16-bsel">
+		<expr>{BSEL3LO} | ({BSEL3HI} &lt;&lt; 1)</expr>
+	</derived>
+	<encode>
+		<map name="DN">FIELD_GET(SGX2_ISA_PDST_NUM_MASK, SGX2_PDST())</map>
+		<map name="DB">FIELD_GET(SGX2_ISA_PDST_BANK_MASK, SGX2_PDST())</map>
+		<map name="AN">FIELD_GET(SGX2_ISA_PSRC_NUM_MASK, SGX2_PSRC(0))</map>
+		<map name="AB">FIELD_GET(SGX2_ISA_PSRC_BANK_MASK, SGX2_PSRC(0))</map>
+		<map name="BN">FIELD_GET(SGX2_ISA_PSRC_NUM_MASK, SGX2_PSRC(1))</map>
+		<map name="BB">FIELD_GET(SGX2_ISA_PSRC_BANK_MASK, SGX2_PSRC(1))</map>
+		<map name="BSEL0">src-&gt;sel[0]</map>
+		<map name="BSEL1">src-&gt;sel[1]</map>
+		<map name="BSEL2LO">FIELD_GET(SGX2_ISA_F16_BSEL_LO_MASK, src-&gt;sel[2])</map>
+		<map name="BSEL2HI">FIELD_GET(SGX2_ISA_F16_BSEL_HI_MASK, src-&gt;sel[2])</map>
+		<map name="BSEL3LO">FIELD_GET(SGX2_ISA_F16_BSEL_LO_MASK, src-&gt;sel[3])</map>
+		<map name="BSEL3HI">FIELD_GET(SGX2_ISA_F16_BSEL_HI_MASK, src-&gt;sel[3])</map>
+		<map name="BARA">src-&gt;src[0].abs</map>
+		<map name="NEGA">src-&gt;src[0].neg</map>
+		<map name="BARB">src-&gt;src[1].abs</map>
+		<map name="WMASK">src-&gt;wmask</map>
+		<map name="ASW">src-&gt;f16.asw</map>
+		<map name="C02_H11">SGX2_UNNAMED(C02_H11)</map>
+		<map name="C02_H17">SGX2_UNNAMED(C02_H17)</map>
+		<map name="C02_H19_20">SGX2_UNNAMED(C02_H19_20)</map>
+		<map name="C02_H23_26">SGX2_UNNAMED(C02_H23_26)</map>
+	</encode>
+</bitset>
+
+<bitset name="fmul16" extends="#f16">
+	<doc>l12-14 = 0: dst = A * B (hardware).</doc>
+	<pattern low="12" high="14">000</pattern>
+</bitset>
+<bitset name="fadd16" extends="#f16">
+	<doc>l12-14 = 1: dst = A + B (hardware).</doc>
+	<pattern low="12" high="14">001</pattern>
+</bitset>
+<bitset name="fsubfl16" extends="#f16">
+	<doc>
+		l12-14 = 2: dst = B - floor(A), floor towards minus infinity
+		(hardware: -1.5 -> -2, -3.25 -> -4, so not a truncation).
+	</doc>
+	<pattern low="12" high="14">010</pattern>
+</bitset>
+<bitset name="fsub16b" extends="#f16">
+	<doc>
+		l12-14 = 3: dst = B - A, the reversed operands (hardware). The
+		same values as fsub16 (l12-14 = 4) on both input sets; what
+		tells the two apart is open.
+	</doc>
+	<pattern low="12" high="14">011</pattern>
+</bitset>
+<bitset name="fsub16" extends="#f16">
+	<doc>
+		l12-14 = 4: dst = B - A, the reversed operands (hardware). The
+		same values as fsub16b (l12-14 = 3).
+	</doc>
+	<pattern low="12" high="14">100</pattern>
+</bitset>
+<bitset name="fmin16" extends="#f16">
+	<doc>l12-14 = 5: dst = min(A, B) (hardware).</doc>
+	<pattern low="12" high="14">101</pattern>
+</bitset>
+<bitset name="fmax16" extends="#f16">
+	<doc>l12-14 = 6: dst = max(A, B) (hardware).</doc>
+	<pattern low="12" high="14">110</pattern>
+</bitset>
+<bitset name="fdp4_16" extends="#f16">
+	<doc>
+		l12-14 = 7: the four-lane dot product A.B (the sum of the four
+		lane products) written to every lane the mask enables
+		(hardware: -4.625 on one input set and -24.5 on the other, in
+		all four lanes).
+	</doc>
 	<pattern low="12" high="14">111</pattern>
 </bitset>
 
@@ -1769,19 +1981,14 @@ The dot's A lane selects (one per product): x, y, z, w, 4 reads zero;
 	fields fixed: border 7, h2 set). A, B and C as the multiply-add's; the lane mask is
 	h7-10, x to w (wmask, then h9_10).
 	-->
-	<!--
-	Each form only where the fields its text leaves out hold what the
-	assembler writes (fmul4: C's register 0, code 6, no abs or negate;
-	fadd4: B is i0 with code 23, no abs), so another word decodes as c03.
-	-->
 	<override>
-		<expr>{W} == 6 &amp;&amp; {S2} == 0 &amp;&amp; {S3} == 3 &amp;&amp; ({C03_H2_4} &amp; 6) == 0</expr>
+		<expr>{W} == 6</expr>
 		<display>
 			fmul4 {DST}{WMASK}, {NEG}{BARA}{SRCA}.p{ASW}{BARA}, {BARB}i{BSEL}.p{BSW}{BARB} [{FMAD_UNNAMED}]
 		</display>
 	</override>
 	<override>
-		<expr>{W} == 2 &amp;&amp; {BORD} == 7 &amp;&amp; ({C03_H2_4} &amp; 1) == 1 &amp;&amp; {BI} == 0 &amp;&amp; {C03_L29} == 0 &amp;&amp; {ABSB} == 0</expr>
+		<expr>{W} == 2</expr>
 		<display>
 			fadd4 {DST}{WMASK}, {NEG}{BARA}{SRCA}.p{ASW}{BARA}, {NEGC}{BARC}i{CSEL}.p{CSW}{BARC} [{FMAD_UNNAMED}]
 		</display>
@@ -1879,6 +2086,127 @@ The dot's A lane selects (one per product): x, y, z, w, 4 reads zero;
 </bitset>
 
 <!-- ===================================================================== -->
+<!-- 04 fdual (usse2-isa.md "Class 0x04: fdual, two ops in one word")       -->
+<!-- ===================================================================== -->
+
+<!-- the primary op, l18-19 | h11 << 2 (A31 event-task probes, 2026-12-27) -->
+<enum name="#fdual2-pop">
+	<value val="0" display=".op0"/>
+	<value val="1" display=".dp3"/>
+	<value val="2" display=".ssq"/>
+	<value val="3" display=".mul"/>
+	<value val="4" display=".mad"/>
+	<value val="5" display=".add"/>
+	<value val="6" display=".mul1"/>
+	<value val="7" display=".sub"/>
+</enum>
+
+<!-- the secondary op, h12-14 -->
+<enum name="#fdual2-sop">
+	<value val="0" display=".mad"/>
+	<value val="1" display=".dp3"/>
+	<value val="2" display=".ssq"/>
+	<value val="3" display=".mul"/>
+	<value val="4" display=".add"/>
+	<value val="5" display=".mov"/>
+	<value val="6" display=".rsq"/>
+	<value val="7" display=".rcp"/>
+</enum>
+
+<template name="FDUAL_UNNAMED">{C04_L14_15} {C04_L20} {C04_L30_31} {C04_H0_1} {C04_H9} {C04_H10} {C04_H16_19} {C04_H20} {C04_H21} {C04_H23} {C04_H24_25}</template>
+
+<bitset name="fdual" extends="#instruction">
+	<doc>
+		Class 0x04 with h22 clear: two ops in one word (hardware, the A31's
+		event and pixel tasks and the S4's pixel task, 2026-12-27; the
+		SGX545's fdual idea, re-encoded). The primary reads internal
+		registers: A is i(ai) with the four-lane order asw (h6-8), B is
+		i(bi) with the order bsw (h2-5), C is i2.x. Op 3 (mul) writes
+		A.lane * B.lane to both lanes of the destination pair (dst names
+		the pair's first register, so it is even); the others write one
+		register: 1 dp3 = A.xyz . B.xyz, 2 ssq = A.xyz . A.xyz, 4 mad =
+		A0 * B0 + C, 5 add = A0 + B0, 6 mul1 = A0 * B0, 7 sub = A0 - B0,
+		0 wrote 0. neg (h26) negates the primary's result.
+		The secondary reads the register S (l0-6, single-numbered r) and
+		writes the internal register i(sd) (l28-29), the lanes in smask
+		(l7-9, x y z; 0 writes nothing, and the primary then writes nothing
+		either). Ops 7 rcp, 6 rsq, 5 mov; 4 add = S + B0, 3 mul = S * B0,
+		2 ssq, 1 dp3, 0 mad = S * B0 + i0.x (with 0-3 the primary took S in
+		A's place). The leading minus on S is h15, the secondary's negate.
+		route (l16-17): 0 the secondary reads S; 1 it reads A's lane 0 and
+		the primary takes S as A; 2 B's lane 0, S as B; 3 C, S as A.
+		Both ops read their sources before either writes: the primary sees
+		the old internal lane the secondary overwrites. The bits the page
+		has no meaning for are fields named by their bits; h23 is set in
+		every compiler word (no effect seen).
+	</doc>
+	<display>
+		{NAME}{POP}{SOP} r{DREG}, {SNEG}r{SN} [ai={AI} asw={ASW} bi={BI} bsw={BSW} sd={SD} smask={SMASK} route={ROUTE} {NEG} {FDUAL_UNNAMED}]
+	</display>
+	<field name="SN" low="0" high="6" type="uint"/>
+	<field name="SMASK" low="7" high="9" type="uint"/>
+	<field name="AI" low="10" high="11" type="uint"/>
+	<field name="BI" low="12" high="13" type="uint"/>
+	<field name="C04_L14_15" low="14" high="15" type="custom"/>
+	<field name="ROUTE" low="16" high="17" type="uint"/>
+	<field name="POP01" low="18" high="19" type="uint"/>
+	<field name="C04_L20" pos="20" type="custom"/>
+	<field name="DN" low="21" high="27" type="uint"/>
+	<field name="SD" low="28" high="29" type="uint"/>
+	<field name="C04_L30_31" low="30" high="31" type="custom"/>
+	<field name="C04_H0_1" low="32" high="33" type="custom"/>
+	<field name="BSW" low="34" high="37" type="uint"/>
+	<field name="ASW" low="38" high="40" type="uint"/>
+	<field name="C04_H9" pos="41" type="custom"/>
+	<field name="C04_H10" pos="42" type="custom"/>
+	<field name="POP2" pos="43" type="uint"/>
+	<field name="SOP" low="44" high="46" type="#fdual2-sop"/>
+	<field name="SNEG" pos="47" type="#pneg"/>
+	<field name="C04_H16_19" low="48" high="51" type="custom"/>
+	<field name="C04_H20" pos="52" type="custom"/>
+	<field name="C04_H21" pos="53" type="custom"/>
+	<pattern pos="54">0</pattern>
+	<field name="C04_H23" pos="55" type="custom"/>
+	<field name="C04_H24_25" low="56" high="57" type="custom"/>
+	<field name="NEG" pos="58" type="bool" display=" neg"/>
+	<pattern low="59" high="63">00100</pattern>
+	<derived name="POP" type="#fdual2-pop">
+		<expr>{POP01} | ({POP2} &lt;&lt; 2)</expr>
+	</derived>
+	<!-- op 3 writes a pair: dst names its first register -->
+	<derived name="DREG" type="uint">
+		<expr>{DN} &lt;&lt; (({POP01} == 3) &amp;&amp; ({POP2} == 0))</expr>
+	</derived>
+	<encode>
+		<map name="SN">src->src[1].num</map>
+		<map name="SNEG">src->src[1].neg</map>
+		<map name="DN">src->dst.num &gt;&gt; (src->fdual.pop == SGX2_ISA_FDUAL_POP_VAL_MUL)</map>
+		<map name="POP01">src->fdual.pop &amp; 3</map>
+		<map name="POP2">src->fdual.pop &gt;&gt; 2</map>
+		<map name="SOP">src->fdual.sop</map>
+		<map name="AI">src->fdual.ai</map>
+		<map name="ASW">src->fdual.asw</map>
+		<map name="BI">src->fdual.bi</map>
+		<map name="BSW">src->fdual.bsw</map>
+		<map name="SD">src->fdual.sd</map>
+		<map name="SMASK">src->fdual.smask</map>
+		<map name="ROUTE">src->fdual.route</map>
+		<map name="NEG">src->fdual.neg</map>
+		<map name="C04_L14_15">SGX2_UNNAMED(C04_L14_15)</map>
+		<map name="C04_L20">SGX2_UNNAMED(C04_L20)</map>
+		<map name="C04_L30_31">SGX2_UNNAMED(C04_L30_31)</map>
+		<map name="C04_H0_1">SGX2_UNNAMED(C04_H0_1)</map>
+		<map name="C04_H9">SGX2_UNNAMED(C04_H9)</map>
+		<map name="C04_H10">SGX2_UNNAMED(C04_H10)</map>
+		<map name="C04_H16_19">SGX2_UNNAMED(C04_H16_19)</map>
+		<map name="C04_H20">SGX2_UNNAMED(C04_H20)</map>
+		<map name="C04_H21">SGX2_UNNAMED(C04_H21)</map>
+		<map name="C04_H23">SGX2_UNNAMED(C04_H23)</map>
+		<map name="C04_H24_25">SGX2_UNNAMED(C04_H24_25)</map>
+	</encode>
+</bitset>
+
+<!-- ===================================================================== -->
 <!-- 05 sel (usse2-isa.md "0x05: select")                                   -->
 <!-- ===================================================================== -->
 
@@ -1938,103 +2266,232 @@ The dot's A lane selects (one per product): x, y, z, w, 4 reads zero;
 </bitset>
 
 <!-- ===================================================================== -->
-<!-- 07 the vector move (usse2-isa.md "0x07: vector moves")                -->
+<!-- 07 the lane move (usse2-isa.md "0x07 on hardware", c07probe)          -->
 <!-- ===================================================================== -->
 
-<enum name="#m07-sel">
-	<value val="0" display=""/>
-	<value val="1" display=".y"/>
-	<value val="2" display=".z"/>
-	<value val="3" display=".w"/>
+<enum name="#m07-mask">
+	<value val="0" display=".none"/>
+	<value val="1" display=".x"/>
+	<value val="2" display=".y"/>
+	<value val="3" display=".xy"/>
+	<value val="4" display=".z"/>
+	<value val="5" display=".xz"/>
+	<value val="6" display=".yz"/>
+	<value val="7" display=".xyz"/>
+	<value val="8" display=".w"/>
+	<value val="9" display=".xw"/>
+	<value val="10" display=".yw"/>
+	<value val="11" display=".xyw"/>
+	<value val="12" display=".zw"/>
+	<value val="13" display=".xzw"/>
+	<value val="14" display=".yzw"/>
+	<value val="15" display=".xyzw"/>
 </enum>
 
-<template name="MOVE07_UNNAMED">{C07_L0_5} {C07_L7_8} {C07_L9_11} {C07_L12_17} {C07_L18} {C07_L22_23} {C07_L24_25} {C07_L26_29} {C07_L30_31} {C07_H0_2} {C07_H4} {C07_H5} {C07_H6_7} {C07_H8} {C07_H9} {C07_H10} {C07_H11} {C07_H12_13} {C07_H14_22} {C07_H23} {C07_H24_26}</template>
+<!-- h8: set reads the source as F32 (every compiler word); clear as F16 -->
+<enum name="#m07-fmt">
+	<value val="0" display="f16"/>
+	<value val="1" display=""/>
+</enum>
+
+<template name="MOVE07M_UNNAMED">{C07M_L0_5} {C07M_L12_17} {C07M_L28_29} {C07M_H2} {C07M_H4} {C07M_H5} {C07M_H6} {C07M_H7} {C07M_H10} {C07M_H11} {C07M_H14_16} {C07M_H17} {C07M_H19} {C07M_H21} {C07M_H23} {C07M_H24} {C07M_H25_26}</template>
 
 <bitset name="move" extends="#instruction">
 	<doc>
-		The vector move: a write to gl_Position (slot 0) or to a varying
-		(slots 1-4, the varying writes that follow counting 1, 2, 3 and 4
-		in the order they appear), reading one component of a value the
-		hardware already knows the place of - the word carries the
-		slot, not a register number (the source's register never reaches
-		a class 0x07 move; what it reads from is open), and its component
-		select (l6 and h3: x = 0, y = 1, z = 2, w = 3; what the select
-		means for a whole-vector move is not known). The text is
-		move [slot=n sel=c]: the destination first, as everywhere.
+		Class 0x07 with h22 clear: a lane move. The source is register
+		4 * sv + c of bank sb (sv l7-11 counts fours, c is l6 * 2 + h3;
+		banks l30-31: 0 r, 1 o, 2 pa, 3 the constant (secondary
+		attribute) bank). Every lane of the mask (l24-27, x y z w) takes
+		that one value (a broadcast). The destination d (l18-23) is
+		i0-i3 at 60-63 (four lanes each); below that it counts pairs, x
+		and y writing r(2d) and r(2d + 1), z and w nothing. Its bank db
+		(h0-1): 0 r and i, 1 o, 2 pa, 3 nothing seen. rpt (h12-13) is the
+		count - 1: each further copy reads two registers on and writes
+		the next destination. x1 (h9): only lane x is written, from
+		register 2 * sv + h3 (l6 not read). f16 (h8 clear): the source's
+		low F16 half, widened. end (h18) ends the program, stop (h20)
+		the task. The text is
+		move.mask [db= d= sb= sv= c= rpt=] with f16, x1, end, stop.
 
-		Confirmed: the slot and the select (four broadcasts of one
-		component, four slots in one shader). Everything else is a field
-		named by its bits, printed when it differs from its usual value -
-		the usual value of the smallest vertex program's word
-		83000000 38801521 (gl_Position = a, the page quotes it twice);
-		where the quoted words differ (the words of fsel and
-		fbranch_vice differ in h0, h5, h11, h12,
-		l8-11, l18, l20-27 and l30-31), the page states h8, h10 and h23
-		are 1 and h6, h7, h21 and h22 are 0 in every word, so those hold
-		in every word here too. h13 never appears without h12, and h5
-		comes set on the word that follows another; l18, l24-25 and
-		l30-31 change with the shape of the write. There is no write
-		mask in the word.
-
-		SGX545's efo (the class the page's table carries here) is not
-		asked for on USSE2 and is not described.
+		Hardware (c07probe): the A31's event task for every field and
+		bit; the pixel task of the clear on the A31, the S4 and the
+		Fire for the broadcast, the r pair destination, pa (the top
+		pair of the task's window: pa0, pa1 = r2, r3 with four
+		temporaries; r34, r35 in the event task), o (o0 written by the
+		move, h18 ending the program), x1 and f16. Unnamed, as their
+		bits: h24 skipped the word (a predicate, p0 clear in every
+		probe); h4 wrote 0; h5 (probable) makes x and y take the
+		source and the next register and z and w 0 (gl_Position = a's
+		word, round 5: pa0-pa3 into o0-o3 with rpt=1; the A31's i0.w
+		read 0); h10
+		clear wrote 0 or values from the source's halves (open); h19
+		wrote nothing; h17 read a value of the constant bank's kind
+		(differs by chip, open); h6 picked the odd register as h3
+		does; l0-5, l12-17, l28-29, h2, h7, h11, h14-16, h21, h23 and
+		h25-26 changed nothing seen.
 	</doc>
 	<display>
-		{NAME}{SEL} [{SLOT} {MOVE07_UNNAMED}]
+		{NAME}{MASK} [db={DB} d={DN} sb={SB} sv={SV} c={COMP} rpt={RPT} {F16} {X1} {END} {STOP} {MOVE07M_UNNAMED}]
 	</display>
-	<field name="SELLO" pos="6" type="uint"/>
-	<field name="SLOT" low="19" high="21" type="custom"/>
-	<field name="C07_L0_5" low="0" high="5" type="custom"/>
-	<field name="C07_L7_8" low="7" high="8" type="custom"/>
-	<field name="C07_L9_11" low="9" high="11" type="custom"/>
-	<field name="C07_L12_17" low="12" high="17" type="custom"/>
-	<field name="C07_L18" pos="18" type="custom"/>
-	<field name="C07_L22_23" low="22" high="23" type="custom"/>
-	<field name="C07_L24_25" low="24" high="25" type="custom"/>
-	<field name="C07_L26_29" low="26" high="29" type="custom"/>
-	<field name="C07_L30_31" low="30" high="31" type="custom"/>
-	<field name="SELHI" pos="35" type="uint"/>
-	<field name="C07_H0_2" low="32" high="34" type="custom"/>
-	<field name="C07_H4" pos="36" type="custom"/>
-	<field name="C07_H5" pos="37" type="custom"/>
-	<field name="C07_H6_7" low="38" high="39" type="custom"/>
-	<field name="C07_H8" pos="40" type="custom"/>
-	<field name="C07_H9" pos="41" type="custom"/>
-	<field name="C07_H10" pos="42" type="custom"/>
-	<field name="C07_H11" pos="43" type="custom"/>
-	<field name="C07_H12_13" low="44" high="45" type="custom"/>
-	<field name="C07_H14_22" low="46" high="54" type="custom"/>
-	<field name="C07_H23" pos="55" type="custom"/>
-	<field name="C07_H24_26" low="56" high="58" type="custom"/>
+	<field name="C07M_L0_5" low="0" high="5" type="custom"/>
+	<field name="COMPHI" pos="6" type="uint"/>
+	<field name="SV" low="7" high="11" type="uint"/>
+	<field name="C07M_L12_17" low="12" high="17" type="custom"/>
+	<field name="DN" low="18" high="23" type="uint"/>
+	<field name="MASK" low="24" high="27" type="#m07-mask"/>
+	<field name="C07M_L28_29" low="28" high="29" type="custom"/>
+	<field name="SB" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="C07M_H2" pos="34" type="custom"/>
+	<field name="COMPLO" pos="35" type="uint"/>
+	<field name="C07M_H4" pos="36" type="custom"/>
+	<field name="C07M_H5" pos="37" type="custom"/>
+	<field name="C07M_H6" pos="38" type="custom"/>
+	<field name="C07M_H7" pos="39" type="custom"/>
+	<field name="F16" pos="40" type="#m07-fmt"/>
+	<field name="X1" pos="41" type="bool" display="x1"/>
+	<field name="C07M_H10" pos="42" type="custom"/>
+	<field name="C07M_H11" pos="43" type="custom"/>
+	<field name="RPT" low="44" high="45" type="uint"/>
+	<field name="C07M_H14_16" low="46" high="48" type="custom"/>
+	<field name="C07M_H17" pos="49" type="custom"/>
+	<field name="END" pos="50" type="bool" display="end"/>
+	<field name="C07M_H19" pos="51" type="custom"/>
+	<field name="STOP" pos="52" type="bool" display="stop"/>
+	<field name="C07M_H21" pos="53" type="custom"/>
+	<pattern pos="54">0</pattern>
+	<field name="C07M_H23" pos="55" type="custom"/>
+	<field name="C07M_H24" pos="56" type="custom"/>
+	<field name="C07M_H25_26" low="57" high="58" type="custom"/>
 	<pattern low="59" high="63">00111</pattern>
-	<derived name="SEL" type="#m07-sel">
-		<expr>{SELLO} | ({SELHI} &lt;&lt; 1)</expr>
+	<derived name="COMP" type="uint">
+		<expr>({COMPHI} &lt;&lt; 1) | {COMPLO}</expr>
 	</derived>
 	<encode>
-		<map name="SLOT">src->slot</map>
-		<map name="SELLO">src->osel &amp; 1</map>
-		<map name="SELHI">src->osel &gt;&gt; 1</map>
-		<map name="C07_L0_5">SGX2_UNNAMED(C07_L0_5)</map>
-		<map name="C07_L7_8">SGX2_UNNAMED(C07_L7_8)</map>
-		<map name="C07_L9_11">SGX2_UNNAMED(C07_L9_11)</map>
-		<map name="C07_L12_17">SGX2_UNNAMED(C07_L12_17)</map>
-		<map name="C07_L18">SGX2_UNNAMED(C07_L18)</map>
-		<map name="C07_L22_23">SGX2_UNNAMED(C07_L22_23)</map>
-		<map name="C07_L24_25">SGX2_UNNAMED(C07_L24_25)</map>
-		<map name="C07_L26_29">SGX2_UNNAMED(C07_L26_29)</map>
-		<map name="C07_L30_31">SGX2_UNNAMED(C07_L30_31)</map>
-		<map name="C07_H0_2">SGX2_UNNAMED(C07_H0_2)</map>
-		<map name="C07_H4">SGX2_UNNAMED(C07_H4)</map>
-		<map name="C07_H5">SGX2_UNNAMED(C07_H5)</map>
-		<map name="C07_H6_7">SGX2_UNNAMED(C07_H6_7)</map>
-		<map name="C07_H8">SGX2_UNNAMED(C07_H8)</map>
-		<map name="C07_H9">SGX2_UNNAMED(C07_H9)</map>
-		<map name="C07_H10">SGX2_UNNAMED(C07_H10)</map>
-		<map name="C07_H11">SGX2_UNNAMED(C07_H11)</map>
-		<map name="C07_H12_13">SGX2_UNNAMED(C07_H12_13)</map>
-		<map name="C07_H14_22">SGX2_UNNAMED(C07_H14_22)</map>
-		<map name="C07_H23">SGX2_UNNAMED(C07_H23)</map>
-		<map name="C07_H24_26">SGX2_UNNAMED(C07_H24_26)</map>
+		<map name="MASK">src->lmov.mask</map>
+		<map name="DN">src->lmov.d</map>
+		<map name="DB">src->lmov.db</map>
+		<map name="SB">src->lmov.sb</map>
+		<map name="SV">src->lmov.sv</map>
+		<map name="COMPHI">src->lmov.c &gt;&gt; 1</map>
+		<map name="COMPLO">src->lmov.c &amp; 1</map>
+		<map name="RPT">src->lmov.rpt</map>
+		<map name="F16">!src->lmov.f16</map>
+		<map name="X1">src->lmov.x1</map>
+		<map name="END">src->lmov.end</map>
+		<map name="STOP">src->lmov.stop</map>
+		<map name="C07M_L0_5">SGX2_UNNAMED(C07M_L0_5)</map>
+		<map name="C07M_L12_17">SGX2_UNNAMED(C07M_L12_17)</map>
+		<map name="C07M_L28_29">SGX2_UNNAMED(C07M_L28_29)</map>
+		<map name="C07M_H2">SGX2_UNNAMED(C07M_H2)</map>
+		<map name="C07M_H4">SGX2_UNNAMED(C07M_H4)</map>
+		<map name="C07M_H5">SGX2_UNNAMED(C07M_H5)</map>
+		<map name="C07M_H6">SGX2_UNNAMED(C07M_H6)</map>
+		<map name="C07M_H7">SGX2_UNNAMED(C07M_H7)</map>
+		<map name="C07M_H10">SGX2_UNNAMED(C07M_H10)</map>
+		<map name="C07M_H11">SGX2_UNNAMED(C07M_H11)</map>
+		<map name="C07M_H14_16">SGX2_UNNAMED(C07M_H14_16)</map>
+		<map name="C07M_H17">SGX2_UNNAMED(C07M_H17)</map>
+		<map name="C07M_H19">SGX2_UNNAMED(C07M_H19)</map>
+		<map name="C07M_H21">SGX2_UNNAMED(C07M_H21)</map>
+		<map name="C07M_H23">SGX2_UNNAMED(C07M_H23)</map>
+		<map name="C07M_H24">SGX2_UNNAMED(C07M_H24)</map>
+		<map name="C07M_H25_26">SGX2_UNNAMED(C07M_H25_26)</map>
+	</encode>
+</bitset>
+
+<template name="MOVE07P_UNNAMED">{C07P_L6_13} {C07P_L14_17} {C07P_L30_31} {C07P_H2} {C07P_H3} {C07P_H4} {C07P_H5} {C07P_H6} {C07P_H7} {C07P_H9} {C07P_H10} {C07P_H11} {C07P_H14} {C07P_H15_16} {C07P_H17} {C07P_H19} {C07P_H21} {C07P_H23} {C07P_H24} {C07P_H25_26}</template>
+
+<bitset name="movp" extends="#instruction">
+	<doc>
+		Class 0x07 with h22 set: a pair move. The source is the pair s
+		(l0-5, counting pairs) of bank sb (l28-29: 0 r, 1 o, 2 pa, 3 the
+		constant bank); lane x takes the pair's first register and lane
+		y its second, z and w take 0, each where the mask (l24-27)
+		enables it. Destination, its bank, rpt (each further copy the
+		next destination and the next source pair), f16 (h8 clear: the
+		first register's two F16 halves into x and y), end and stop as
+		in move. The text is movp.mask [db= d= sb= s= rpt=].
+
+		Hardware (c07probe): every bit flipped on the A31's event task
+		from the compilers' coefficient load with its bank set to pa;
+		the pixel task on the A31, the S4 and the Fire for the r source,
+		the lanes and f16. On the A31's pixel task lane x read other
+		values (another register's, a constant's) in three of five runs
+		where the S4 and the Fire read the pair every time: open.
+		Unnamed, as their bits (usual values the compilers' word's):
+		h5 clear gave both lanes the first register; h3 or h6 put the
+		second in x and 0 in y; h9 wrote x alone from the pair below;
+		h10 clear x alone with a mixed value; h2, h14 clear or l15 read
+		another bank (constant-like values); single bits of l14-17
+		zeroed x (l15 y too), all four clear read as usual; h15, h16
+		wrote 0; h19 wrote nothing; h24 skipped the word; l6-13,
+		l30-31, h4, h7, h11, h17, h21, h23, h25-26 changed nothing seen.
+	</doc>
+	<display>
+		{NAME}{MASK} [db={DB} d={DN} sb={SB} s={SP} rpt={RPT} {F16} {END} {STOP} {MOVE07P_UNNAMED}]
+	</display>
+	<field name="SP" low="0" high="5" type="uint"/>
+	<field name="C07P_L6_13" low="6" high="13" type="custom"/>
+	<field name="C07P_L14_17" low="14" high="17" type="custom"/>
+	<field name="DN" low="18" high="23" type="uint"/>
+	<field name="MASK" low="24" high="27" type="#m07-mask"/>
+	<field name="SB" low="28" high="29" type="uint"/>
+	<field name="C07P_L30_31" low="30" high="31" type="custom"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="C07P_H2" pos="34" type="custom"/>
+	<field name="C07P_H3" pos="35" type="custom"/>
+	<field name="C07P_H4" pos="36" type="custom"/>
+	<field name="C07P_H5" pos="37" type="custom"/>
+	<field name="C07P_H6" pos="38" type="custom"/>
+	<field name="C07P_H7" pos="39" type="custom"/>
+	<field name="F16" pos="40" type="#m07-fmt"/>
+	<field name="C07P_H9" pos="41" type="custom"/>
+	<field name="C07P_H10" pos="42" type="custom"/>
+	<field name="C07P_H11" pos="43" type="custom"/>
+	<field name="RPT" low="44" high="45" type="uint"/>
+	<field name="C07P_H14" pos="46" type="custom"/>
+	<field name="C07P_H15_16" low="47" high="48" type="custom"/>
+	<field name="C07P_H17" pos="49" type="custom"/>
+	<field name="END" pos="50" type="bool" display="end"/>
+	<field name="C07P_H19" pos="51" type="custom"/>
+	<field name="STOP" pos="52" type="bool" display="stop"/>
+	<field name="C07P_H21" pos="53" type="custom"/>
+	<pattern pos="54">1</pattern>
+	<field name="C07P_H23" pos="55" type="custom"/>
+	<field name="C07P_H24" pos="56" type="custom"/>
+	<field name="C07P_H25_26" low="57" high="58" type="custom"/>
+	<pattern low="59" high="63">00111</pattern>
+	<encode>
+		<map name="MASK">src->lmov.mask</map>
+		<map name="DN">src->lmov.d</map>
+		<map name="DB">src->lmov.db</map>
+		<map name="SB">src->lmov.sb</map>
+		<map name="SP">src->lmov.sv</map>
+		<map name="RPT">src->lmov.rpt</map>
+		<map name="F16">!src->lmov.f16</map>
+		<map name="END">src->lmov.end</map>
+		<map name="STOP">src->lmov.stop</map>
+		<map name="C07P_L6_13">SGX2_UNNAMED(C07P_L6_13)</map>
+		<map name="C07P_L14_17">SGX2_UNNAMED(C07P_L14_17)</map>
+		<map name="C07P_L30_31">SGX2_UNNAMED(C07P_L30_31)</map>
+		<map name="C07P_H2">SGX2_UNNAMED(C07P_H2)</map>
+		<map name="C07P_H3">SGX2_UNNAMED(C07P_H3)</map>
+		<map name="C07P_H4">SGX2_UNNAMED(C07P_H4)</map>
+		<map name="C07P_H5">SGX2_UNNAMED(C07P_H5)</map>
+		<map name="C07P_H6">SGX2_UNNAMED(C07P_H6)</map>
+		<map name="C07P_H7">SGX2_UNNAMED(C07P_H7)</map>
+		<map name="C07P_H9">SGX2_UNNAMED(C07P_H9)</map>
+		<map name="C07P_H10">SGX2_UNNAMED(C07P_H10)</map>
+		<map name="C07P_H11">SGX2_UNNAMED(C07P_H11)</map>
+		<map name="C07P_H14">SGX2_UNNAMED(C07P_H14)</map>
+		<map name="C07P_H15_16">SGX2_UNNAMED(C07P_H15_16)</map>
+		<map name="C07P_H17">SGX2_UNNAMED(C07P_H17)</map>
+		<map name="C07P_H19">SGX2_UNNAMED(C07P_H19)</map>
+		<map name="C07P_H21">SGX2_UNNAMED(C07P_H21)</map>
+		<map name="C07P_H23">SGX2_UNNAMED(C07P_H23)</map>
+		<map name="C07P_H24">SGX2_UNNAMED(C07P_H24)</map>
+		<map name="C07P_H25_26">SGX2_UNNAMED(C07P_H25_26)</map>
 	</encode>
 </bitset>
 
@@ -2044,7 +2501,7 @@ The dot's A lane selects (one per product): x, y, z, w, 4 reads zero;
 <!-- ===================================================================== -->
 
 <template name="MOVE_SRC">{SXY}.{SW0}{SW1}{SW2}{SW3}, {SZW}</template>
-<template name="MOVE_UNNAMED">{C08_H6} {C08_H9_11} {C08_H12_15} {C08_H16} {C08_H17_21} {C08_H23} {C08_H24_26}</template>
+<template name="MOVE_UNNAMED">{C08_H6} {C08_H9_11} {C08_H12_15} {C08_H16} {C08_H17} {C08_H19_21} {C08_H23} {C08_H24_26}</template>
 
 <bitset name="#move" extends="#instruction">
 	<doc>
@@ -2092,7 +2549,8 @@ The dot's A lane selects (one per product): x, y, z, w, 4 reads zero;
 	<field name="C08_H9_11" low="41" high="43" type="custom"/>
 	<field name="C08_H12_15" low="44" high="47" type="custom"/>
 	<field name="C08_H16" pos="48" type="custom"/>
-	<field name="C08_H17_21" low="49" high="53" type="custom"/>
+	<field name="C08_H17" pos="49" type="custom"/>
+	<field name="C08_H19_21" low="51" high="53" type="custom"/>
 	<field name="C08_H23" pos="55" type="custom"/>
 	<field name="C08_H24_26" low="56" high="58" type="custom"/>
 	<pattern low="59" high="63">01000</pattern>
@@ -2125,7 +2583,8 @@ The dot's A lane selects (one per product): x, y, z, w, 4 reads zero;
 		<map name="C08_H9_11">SGX2_UNNAMED(C08_H9_11)</map>
 		<map name="C08_H12_15">SGX2_UNNAMED(C08_H12_15)</map>
 		<map name="C08_H16">SGX2_UNNAMED(C08_H16)</map>
-		<map name="C08_H17_21">SGX2_UNNAMED(C08_H17_21)</map>
+		<map name="C08_H17">SGX2_UNNAMED(C08_H17)</map>
+		<map name="C08_H19_21">SGX2_UNNAMED(C08_H19_21)</map>
 		<map name="C08_H23">SGX2_UNNAMED(C08_H23)</map>
 		<map name="C08_H24_26">SGX2_UNNAMED(C08_H24_26)</map>
 		<map name="C08P_L18">SGX2_UNNAMED(C08P_L18)</map>
@@ -2138,13 +2597,16 @@ The dot's A lane selects (one per product): x, y, z, w, 4 reads zero;
 <bitset name="pck" extends="#move">
 	<doc>
 		The color pack: float to 8-bit unorm, lane 0 in the low byte
-		(hardware: 1.0, 0.5, 0.25, 0.0 gave 0x004080ff).
+		(hardware: 1.0, 0.5, 0.25, 0.0 gave 0x004080ff). h18 (end) ends
+		the program after the pack writes its destination (usse2-isa.md,
+		"So h18 ends the program in class 0x10 and in the pack").
 	</doc>
 	<display>
-		{NAME} {DST}{MASK}, {MOVE_SRC} [{C08P_L18} {C08P_H7_8} {MOVE_UNNAMED}]
+		{NAME} {DST}{MASK}, {MOVE_SRC} [{END} {C08P_L18} {C08P_H7_8} {MOVE_UNNAMED}]
 	</display>
 	<field name="C08P_L18" pos="18" type="custom"/>
 	<field name="C08P_H7_8" low="39" high="40" type="custom"/>
+	<field name="END" pos="50" type="bool" display="end"/>
 	<pattern pos="54">0</pattern>
 </bitset>
 
@@ -2157,17 +2619,18 @@ The dot's A lane selects (one per product): x, y, z, w, 4 reads zero;
 	<override>
 		<expr>({DB} == 0) &amp;&amp; ({DN} &gt;= 124)</expr>
 		<display>
-			movi i{IDX}{MASK}, {MOVE_SRC} [{C08V_L18} {C08V_H7_8} {MOVE_UNNAMED}]
+			movi i{IDX}{MASK}, {MOVE_SRC} [{END} {C08V_L18} {C08V_H7_8} {MOVE_UNNAMED}]
 		</display>
 		<derived name="IDX" type="uint">
 			<expr>{DN} - 124</expr>
 		</derived>
 	</override>
 	<display>
-		{NAME} {DST}{MASK}, {MOVE_SRC} [{C08V_L18} {C08V_H7_8} {MOVE_UNNAMED}]
+		{NAME} {DST}{MASK}, {MOVE_SRC} [{END} {C08V_L18} {C08V_H7_8} {MOVE_UNNAMED}]
 	</display>
 	<field name="C08V_L18" pos="18" type="custom"/>
 	<field name="C08V_H7_8" low="39" high="40" type="custom"/>
+	<field name="END" pos="50" type="bool" display="end_guess"/>
 	<pattern pos="54">1</pattern>
 </bitset>
 
@@ -2311,15 +2774,18 @@ How ops 32-47 (8-bit) count is not known: taken as single.
 
 <bitset name="#bitwise" extends="#instruction">
 	<doc>
-		h12-15 is the repeat count less one, over consecutive registers;
-		h21 is never set. An immediate src2 (bank 2 + extension) is 16
+		h12-15 is the repeat count less one, over consecutive registers.
+		h21 (b53) is never set by our compilers; TI's 1.17 driver sets it in
+		a repeated OR. On the hardware an OR with it copied the same words
+		as without it, at 1, 3, 4 and 6 iterations (usse2-isa.md "Round 5",
+		the S4), so it prints as h21 with no meaning known. An immediate src2 (bank 2 + extension) is 16
 		bits as on the SGX545 (l0-6, l14-20, h4-5; rot h6-10 rotates it
 		left, inv h11 inverts it); usse2-isa.md has that layout
 		unconfirmed (only #0 is seen).
 	</doc>
 	<override expr="#bw-imm">
 		<display>
-			{PRED}{NAME}{INV} {DST}, {SRC1}, {IMM16} [{SKIPINV} {NOSCHED} {SYNCS} {END} {RPT} {PARTIAL} {ROT}]
+			{PRED}{NAME}{INV} {DST}, {SRC1}, {IMM16} [{SKIPINV} {NOSCHED} {SYNCS} {END} {RPT} {PARTIAL} {ROT} {H21}]
 		</display>
 		<field name="IM1" low="14" high="20" type="uint"/>
 		<field name="IM2" low="36" high="37" type="uint"/>
@@ -2328,7 +2794,7 @@ How ops 32-47 (8-bit) count is not known: taken as single.
 		</derived>
 	</override>
 	<display>
-		{PRED}{NAME}{INV} {DST}, {SRC1}, {SRC2} [{SKIPINV} {NOSCHED} {SYNCS} {END} {RPT} {PARTIAL} {ROT}]
+		{PRED}{NAME}{INV} {DST}, {SRC1}, {SRC2} [{SKIPINV} {NOSCHED} {SYNCS} {END} {RPT} {PARTIAL} {ROT} {H21}]
 	</display>
 	<field name="S2N" low="0" high="6" type="uint"/>
 	<field name="S1N" low="7" high="13" type="uint"/>
@@ -2347,7 +2813,7 @@ How ops 32-47 (8-bit) count is not known: taken as single.
 	<field name="END" pos="50" type="bool" display=" end_guess"/>
 	<field name="DE" pos="51" type="uint"/>
 	<field name="SYNCS" pos="52" type="bool" display=" syncs"/>
-	<pattern pos="53">0</pattern>
+	<field name="H21" pos="53" type="bool" display=" h21"/>
 	<field name="NOSCHED" pos="54" type="bool" display=" nosched"/>
 	<field name="SKIPINV" pos="55" type="bool" display=" skipinv"/>
 	<field name="PRED" low="56" high="58" type="#pred3"/>
@@ -2368,11 +2834,64 @@ How ops 32-47 (8-bit) count is not known: taken as single.
 		<map name="PARTIAL">src->partial</map>
 		<map name="ROT">src->rot</map>
 		<map name="INV">src->inv</map>
+		<map name="H21">src->h21</map>
 		<map name="S2N">SGX2_IS_IMM(2) ? (src->src[2].num &amp; 0x7f) : (SGX2_SRC(2, 0) &amp; 0x7f)</map>
 		<map name="S2B">SGX2_IS_IMM(2) ? 2 : ((SGX2_SRC(2, 0) &gt;&gt; 7) &amp; 3)</map>
 		<map name="S2E">SGX2_IS_IMM(2) ? 1 : (SGX2_SRC(2, 0) &gt;&gt; 9)</map>
 		<map name="IM1">(src->src[2].num &gt;&gt; 7) &amp; 0x7f</map>
 		<map name="IM2">src->src[2].num &gt;&gt; 14</map>
+	</encode>
+</bitset>
+
+<bitset name="rlp" extends="#instruction">
+	<doc>
+		Class 0x0e, the SGX545's rlp, which no SGX544 compiler emits:
+		dst = src1 &lt;&lt; 1 with the predicate pN (l14-15) shifted in at
+		bit 0, repeated over consecutive registers as the bitwise classes
+		repeat (h12-15, the count less one). Hardware, A31 2026-12-27
+		(usse2-isa.md "The byte classes"): with p0 clear, 0x40302010 gave
+		0x80604020 and 100 gave 200; the SGX545 word's h12 made it two
+		iterations (the next register: 0x08070605 gave 0x100e0c0a). A set
+		predicate was not run. The src2 slot holds the SGX545's unused
+		pattern (0x300), the only form run.
+	</doc>
+	<display>
+		{PRED}{NAME} {DST}, {SRC1}, {PN} [{SKIPINV} {NOSCHED} {SYNCS} {END} {RPT} {PARTIAL} {H21}]
+	</display>
+	<pattern low="0" high="6">0000000</pattern>
+	<field name="S1N" low="7" high="13" type="uint"/>
+	<field name="PN" low="14" high="15" type="#pn"/>
+	<pattern low="16" high="20">00000</pattern>
+	<field name="DN" low="21" high="27" type="uint"/>
+	<pattern low="28" high="29">10</pattern>
+	<field name="S1B" low="30" high="31" type="uint"/>
+	<field name="DB" low="32" high="33" type="uint"/>
+	<field name="PARTIAL" pos="34" type="bool" display=" partial"/>
+	<pattern low="35" high="43">000000000</pattern>
+	<field name="RPT" low="44" high="47" type="#rpt16"/>
+	<pattern pos="48">1</pattern>
+	<field name="S1E" pos="49" type="uint"/>
+	<field name="END" pos="50" type="bool" display=" end_guess"/>
+	<field name="DE" pos="51" type="uint"/>
+	<field name="SYNCS" pos="52" type="bool" display=" syncs"/>
+	<field name="H21" pos="53" type="bool" display=" h21"/>
+	<field name="NOSCHED" pos="54" type="bool" display=" nosched"/>
+	<field name="SKIPINV" pos="55" type="bool" display=" skipinv"/>
+	<field name="PRED" low="56" high="58" type="#pred3"/>
+	<pattern low="59" high="63">01110</pattern>
+	<derived name="MODE0" expr="#zero" type="uint"/>
+	<derived name="DST" type="#dst" width="10">
+		<expr>{DN} | ({DB} &lt;&lt; 7) | ({DE} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<derived name="SRC1" type="#src" width="10">
+		<expr>{S1N} | ({S1B} &lt;&lt; 7) | ({S1E} &lt;&lt; 9)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="PN">src->pdst</map>
+		<map name="PARTIAL">src->partial</map>
+		<map name="H21">src->h21</map>
 	</encode>
 </bitset>
 
@@ -2497,11 +3016,15 @@ How ops 32-47 (8-bit) count is not known: taken as single.
 <bitset name="ima32" extends="#int">
 	<doc>
 		dst = src0 * src1 + src2, 32-bit; the high word to i0-i2 (hi), carry
-		in from i0-i2 (cin); src0 r/pa/o/sa with extension h15. h20 = 0
-		(the SGX545's op1adrc, h20 = 1, isn't described for USSE2).
+		in from i0-i2 (cin); src0 r/pa/o/sa with extension h15. src1 is
+		its low 16 bits; h20 (s1hi) takes its high 16 bits and shifts the
+		product up 16, so the plain form plus the s1hi form is the 32 x 32
+		product's low word (hardware, usse2-isa.md "Round 4": 0x12345678 by
+		0x9abcdef0 gave 0x740d2080 and 0xb0200000, the addend added in
+		full).
 	</doc>
 	<display>
-		{PRED}{NAME}{SGN} {DST}, {SRC0}, {SRC1}, {S2NEG}{SRC2} [{INT_FLAGS} {RPT} {HI} {CIN} {NEGP}]
+		{PRED}{NAME}{SGN} {DST}, {SRC0}, {SRC1}, {S2NEG}{SRC2} [{INT_FLAGS} {RPT} {HI} {CIN} {NEGP} {S1HI}]
 	</display>
 	<field name="S0N" low="14" high="20" type="uint"/>
 	<field name="S0B" pos="34" type="uint"/>
@@ -2513,7 +3036,8 @@ How ops 32-47 (8-bit) count is not known: taken as single.
 	<field name="CIN" low="42" high="43" type="#ima32-cin"/>
 	<field name="RPT" low="44" high="46" type="#rpt8"/>
 	<field name="S0E" pos="47" type="uint"/>
-	<pattern low="52" high="53">00</pattern>
+	<field name="S1HI" pos="52" type="bool" display=" s1hi"/>
+	<pattern pos="53">0</pattern>
 	<pattern pos="56">0</pattern>
 	<pattern low="59" high="63">11010</pattern>
 	<derived name="SRC0" type="#src0" width="9">
@@ -2784,6 +3308,17 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	<pattern low="59" high="63">11001</pattern>
 </bitset>
 
+<bitset name="ima8" extends="#ima8">
+	<doc>
+		Class 0x13, the SGX545's ima8, which no SGX544 compiler emits:
+		per byte, ima8 d, a, b, c = a + b * c with the default selects
+		(hardware, A31 2026-12-27, usse2-isa.md "The byte classes":
+		0x40302010, 0x08070605, 0x01020304 gave 0x483e3224; 100, 10, 3
+		gave 130). Overflow, the selects and the alpha fields not run.
+	</doc>
+	<pattern low="59" high="63">10011</pattern>
+</bitset>
+
 <!-- ===================================================================== -->
 <!-- 1c smp (usse2-isa.md "0x1c: texture reads")                            -->
 <!-- ===================================================================== -->
@@ -2901,6 +3436,15 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 		Address mode h10-11, size h4-5 (3 = .q is used on USSE2), base in
 		the src0 slot (bank h2, extension h18), offset in src1, range (ld)
 		or data (st) in src2; h12-15 the repeat count less one.
+		Hardware, the dword absolute form in EDM tasks (usse2-isa.md
+		"Round 4"): with moe the address is base + 4 off and the base
+		register steps by the MOE increment; without moe the address is
+		base + 4 (off + 1 + i), a store's base register steps by one and a
+		load's is held. preinc (h8) and postinc (h9) write the base back:
+		with moe each iteration's base register gets 4 off, and postinc's
+		address is the base itself; without moe postinc's address is
+		base + 4 (off + i), preinc's the plain one, and the last
+		iteration's base register gets 4 times the count.
 	</doc>
 	<field name="S1N" low="7" high="13" type="uint"/>
 	<field name="BN" low="14" high="20" type="uint"/>
@@ -2951,6 +3495,12 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 <template name="LDST_FLAGS">{SKIPINV} {NOSCHED} {SYNCS} {DRC} {PREINC} {POSTINC} {RANGE} {MOE} {RPT} {F2_2} {F2_3} {F2_9}</template>
 
 <bitset name="ld" extends="#ldst">
+	<doc>
+		h0 is the load's data return counter, as ldr's: a dword absolute
+		load with h0 (ld.a.d r4, r0, #3 [drc=1 moe], a0800180 e8230001) is
+		answered by wdf [drc=1], and a plain wdf does not wait for it
+		(hardware, usse2-isa.md "Round 3").
+	</doc>
 	<override>
 		<expr>!{RANGE}</expr>
 		<display>
@@ -3072,6 +3622,55 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	<field name="PRED" low="56" high="58" type="#pred3"/>
 </bitset>
 
+<bitset name="setl" extends="#flow">
+	<doc>
+		Sets the link register from a temporary (op 3; hardware,
+		sgx544-a31.md "setl and savl"): the source is l7-13, a plain r
+		number, and the value is an instruction index from the code base
+		(setl of 24, then lapc, went on at instruction 24). The predicate
+		is the flow group's (h24-26); only unpredicated words ran.
+	</doc>
+	<display>
+		{PRED}{NAME} r{LSN} [{NOSCHED}]
+	</display>
+	<pattern low="0" high="6">0000000</pattern>
+	<field name="LSN" low="7" high="13" type="uint"/>
+	<pattern low="14" high="31">000000000000000000</pattern>
+	<pattern low="32" high="37">000000</pattern>
+	<pattern low="38" high="40">011</pattern>
+	<pattern low="41" high="42">00</pattern>
+	<pattern low="44" high="51">00000000</pattern>
+	<pattern pos="55">0</pattern>
+	<field name="PRED" low="56" high="58" type="#pred3"/>
+	<encode>
+		<map name="LSN">src->src[1].num</map>
+	</encode>
+</bitset>
+
+<bitset name="savl" extends="#flow">
+	<doc>
+		Writes the link register to a temporary (op 4; hardware,
+		sgx544-a31.md "setl and savl"): the destination is l21-27, a plain
+		r number, and the value is an instruction index from the code base
+		(after a call at instruction 6, 7). Predicate as setl's.
+	</doc>
+	<display>
+		{PRED}{NAME} r{LDN} [{NOSCHED}]
+	</display>
+	<pattern low="0" high="20">000000000000000000000</pattern>
+	<field name="LDN" low="21" high="27" type="uint"/>
+	<pattern low="28" high="31">0000</pattern>
+	<pattern low="32" high="37">000000</pattern>
+	<pattern low="38" high="40">100</pattern>
+	<pattern low="41" high="42">00</pattern>
+	<pattern low="44" high="51">00000000</pattern>
+	<pattern pos="55">0</pattern>
+	<field name="PRED" low="56" high="58" type="#pred3"/>
+	<encode>
+		<map name="LDN">src->dst.num</map>
+	</encode>
+</bitset>
+
 <bitset name="nop" extends="#flow">
 	<doc>h23 sync-start, h18 end (hardware), l0 = f2_26, l1 = f3_5.</doc>
 	<display>
@@ -3084,7 +3683,7 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	<pattern low="38" high="40">101</pattern>
 	<pattern low="41" high="42">00</pattern>
 	<pattern low="44" high="49">000000</pattern>
-	<field name="END" pos="50" type="bool" display=" end"/>
+	<field name="END" pos="50" type="bool" display="end"/>
 	<pattern pos="51">0</pattern>
 	<field name="SYNCS" pos="55" type="bool" display=" syncs"/>
 	<pattern low="56" high="58">000</pattern>
@@ -3138,6 +3737,105 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	</encode>
 </bitset>
 
+<!--
+The MOE group's other ops (h20-22 = 1, h18 nosched), the SGX545's layouts (docs/ISA.md "MOE
+control"). Hardware, A31 2026-12-27 (usse2-isa.md "The MOE group's other ops"), around a
+[moe] store of r4 (src2) and a [moe] load into r4 (dst): smoa v3 = 2 and smbo v3 = 2 made the
+store's data r6, smbo v0 = 2 moved the load's destination to r6; imo v3 = 2 and v0 = 2 did
+the same but add to the offsets, so imo #0 does not undo them (a later limm's destination
+moved too). smr with 2 in v0, v2 or v3 changed nothing seen. The modes (smoa's am0-am3),
+smoa's v0..v2, smbo's v1/v2 and imo's v1/v2 were not run.
+-->
+
+<bitset name="smoa" extends="#instruction">
+	<doc>Four signed 10-bit values and four 2-bit modes.</doc>
+	<display>
+		{NAME} #{V0}, #{V1}, #{V2}, #{V3} [{NOSCHED} {AM0} {AM1} {AM2} {AM3}]
+	</display>
+	<field name="V3" low="0" high="9" type="int"/>
+	<field name="V2" low="10" high="19" type="int"/>
+	<field name="V1" low="20" high="29" type="int"/>
+	<field name="V0LO" low="30" high="31" type="uint"/>
+	<field name="V0HI" low="32" high="39" type="uint"/>
+	<field name="AM3" low="40" high="41" type="custom"/>
+	<field name="AM2" low="42" high="43" type="custom"/>
+	<field name="AM1" low="44" high="45" type="custom"/>
+	<field name="AM0" low="46" high="47" type="custom"/>
+	<pattern low="48" high="49">00</pattern>
+	<field name="NOSCHED" pos="50" type="bool" display=" nosched"/>
+	<pattern pos="51">0</pattern>
+	<pattern low="52" high="54">001</pattern>
+	<pattern pos="55">0</pattern>
+	<pattern low="56" high="58">000</pattern>
+	<pattern low="59" high="63">11111</pattern>
+	<derived name="V0" type="int" width="10">
+		<expr>{V0LO} | ({V0HI} &lt;&lt; 2)</expr>
+	</derived>
+	<encode>
+		<map name="V3">src->v[3]</map>
+		<map name="V2">src->v[2]</map>
+		<map name="V1">src->v[1]</map>
+		<map name="V0LO">src->v[0] &amp; 3</map>
+		<map name="V0HI">(src->v[0] &gt;&gt; 2) &amp; 0xff</map>
+		<map name="AM0">src->am4[0]</map>
+		<map name="AM1">src->am4[1]</map>
+		<map name="AM2">src->am4[2]</map>
+		<map name="AM3">src->am4[3]</map>
+	</encode>
+</bitset>
+
+<bitset name="#moe12" extends="#instruction">
+	<doc>smr / smbo / imo: four 12-bit values, v0 h4-15, v1 l24-31 + h0-3, v2 l12-23, v3 l0-11.</doc>
+	<display>
+		{NAME} #{V0}, #{V1}, #{V2}, #{V3} [{NOSCHED}]
+	</display>
+	<field name="V1LO" low="24" high="31" type="uint"/>
+	<field name="V1HI" low="32" high="35" type="uint"/>
+	<pattern low="48" high="49">00</pattern>
+	<field name="NOSCHED" pos="50" type="bool" display=" nosched"/>
+	<pattern pos="51">0</pattern>
+	<pattern low="52" high="54">001</pattern>
+	<pattern pos="55">0</pattern>
+	<pattern low="59" high="63">11111</pattern>
+	<encode>
+		<map name="V3">src->v[3] &amp; 0xfff</map>
+		<map name="V2">src->v[2] &amp; 0xfff</map>
+		<map name="V1LO">src->v[1] &amp; 0xff</map>
+		<map name="V1HI">(src->v[1] &gt;&gt; 8) &amp; 0xf</map>
+		<map name="V0">src->v[0] &amp; 0xfff</map>
+	</encode>
+</bitset>
+
+<bitset name="smr" extends="#moe12">
+	<field name="V3" low="0" high="11" type="uint"/>
+	<field name="V2" low="12" high="23" type="uint"/>
+	<field name="V0" low="36" high="47" type="uint"/>
+	<derived name="V1" type="uint">
+		<expr>{V1LO} | ({V1HI} &lt;&lt; 8)</expr>
+	</derived>
+	<pattern low="56" high="58">001</pattern>
+</bitset>
+
+<bitset name="smbo" extends="#moe12">
+	<field name="V3" low="0" high="11" type="uint"/>
+	<field name="V2" low="12" high="23" type="uint"/>
+	<field name="V0" low="36" high="47" type="uint"/>
+	<derived name="V1" type="uint">
+		<expr>{V1LO} | ({V1HI} &lt;&lt; 8)</expr>
+	</derived>
+	<pattern low="56" high="58">011</pattern>
+</bitset>
+
+<bitset name="imo" extends="#moe12">
+	<field name="V3" low="0" high="11" type="int"/>
+	<field name="V2" low="12" high="23" type="int"/>
+	<field name="V0" low="36" high="47" type="int"/>
+	<derived name="V1" type="int" width="12">
+		<expr>{V1LO} | ({V1HI} &lt;&lt; 8)</expr>
+	</derived>
+	<pattern low="56" high="58">100</pattern>
+</bitset>
+
 <!-- other (h20-21 = 2): op h24-26 -->
 
 <bitset name="#other" extends="#instruction">
@@ -3150,8 +3848,76 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	</encode>
 </bitset>
 
+<bitset name="idf" extends="#other">
+	<doc>
+		Op 0 of the other group, the SGX545's idf (hardware, usse2-isa.md
+		"Settled on the hardware" and "Round 2"): h0 is its data return
+		counter (00000000 f8200001 followed by wdf [drc=1] returned), h14
+		the path: path 0 changes nothing seen, path 1 (00000000 f8204000)
+		counts as a memory operation against an event task's ten and a
+		wdf after it never returned.
+	</doc>
+	<display>
+		{NAME} [{DRC} {PATH}]
+	</display>
+	<pattern low="0" high="31">00000000000000000000000000000000</pattern>
+	<field name="DRC" pos="32" type="#drc"/>
+	<pattern low="33" high="45">0000000000000</pattern>
+	<field name="PATH" pos="46" type="bool" display=" path=1"/>
+	<pattern low="47" high="51">00000</pattern>
+	<pattern low="54" high="55">00</pattern>
+	<pattern low="56" high="58">000</pattern>
+	<encode>
+		<map name="PATH">src->path</map>
+	</encode>
+</bitset>
+
+<bitset name="#lock" extends="#other">
+	<doc>
+		Op 5 of the other group: the SGX545's lock #n (l0 clear) and
+		release #n (l0 set), n in l4-6 (hardware, A31 2026-12-27,
+		usse2-isa.md "lock and release"). Eight locks, shared by every
+		task of the GPU: lock #n waits while n is held, by another task
+		or by the same one (it is not recursive), and takes it; release #n
+		frees it, and a release of a free lock goes on. A held lock stays
+		held after its task ends and across the soft reset; only a
+		release (or the GPU's power-up) frees it, and the CPU's SLC
+		command (0x4d2c) does not. Round 4 read lock #0 as a wait for that
+		command: its earlier case had left lock 0 held. 4096 pixel tasks
+		each adding 1 to a word under lock #0, with h1 loads and stores,
+		added 1022 and 1024 (one per task of four instances); without the
+		lock 7 to 16. h0 (written drc=1, as on idf and wdf) behaved the
+		same; what it selects is unknown.
+	</doc>
+	<display>
+		{NAME} #{NVAL} [{DRC}]
+	</display>
+	<pattern low="1" high="3">000</pattern>
+	<field name="NVAL" low="4" high="6" type="uint"/>
+	<pattern low="7" high="31">0000000000000000000000000</pattern>
+	<field name="DRC" pos="32" type="#drc"/>
+	<pattern low="33" high="51">0000000000000000000</pattern>
+	<pattern low="54" high="55">00</pattern>
+	<pattern low="56" high="58">101</pattern>
+	<encode>
+		<map name="NVAL">src->n</map>
+	</encode>
+</bitset>
+
+<bitset name="lock" extends="#lock">
+	<pattern pos="0">0</pattern>
+</bitset>
+
+<bitset name="release" extends="#lock">
+	<pattern pos="0">1</pattern>
+</bitset>
+
 <bitset name="wdf" extends="#other">
-	<doc>Wait for the data fence of DRC h0.</doc>
+	<doc>
+		Wait for the data fence of DRC h0: wdf [drc=1] waits for an ldr,
+		idf or dword absolute load on DRC 1, and a plain wdf does not
+		(hardware, usse2-isa.md "Round 2" and "Round 3").
+	</doc>
 	<display>
 		{NAME} [{NOSCHED} {DRC} {TEXF32}]
 	</display>
@@ -3190,14 +3956,28 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 		[end f3_20] (a0200000 fb2f4000): f12 marks a vertex emit, so the
 		r0 emit without f12 hangs the TA (sgx544-a31.md "TA bring-up").
 
-		An event task starts a worker with emit.t2 r0, r1, r2 [f12 f13
-		imm=2115] (00c00082 fb20b108), where r0 holds the control word and
-		r2 the PDS program's address &gt;&gt; 4 (usse2-isa.md "Settled on the
-		hardware"). 00c00082 fb20b188 is the same word with immediate bit 10
-		set (h7); the hardware showed no difference.
+		An event task starts a worker with emit.t2 r0, r2, r4 [f12 f13
+		imm=2115] (00c00082 fb20b108; usse2-isa.md "Settled on the
+		hardware"). In emit.t2 the three operand fields count temporaries
+		in pairs (hardware, usse2-isa.md "Round 3"): the control word is
+		r(2 x src0), the PDS program's address &gt;&gt; 4 r(2 x src1) and a
+		third word r(2 x src2), which reaches the program as in0 (its
+		b0-23) and in2 (its b24-31). The text names the registers, as
+		for the other fields that count pairs (MODE 3): that word is
+		emit.t2 r0, r2, r4, and a temporary there must be even. Only
+		temporaries have run there; the other banks keep their fields'
+		numbers.
+
+		h7 (sa) sends the emitted program's DOUTD words to the core's
+		secondaries, from the register its control word names, where they
+		stay for later tasks; without it they go to the started task's
+		primaries (hardware, sgx544-a31.md "Round 3"; 00c00082 fb20b188 is
+		emit.t2 r0, r2, r4 [f12 f13 sa imm=2115]). It was immediate bit 10
+		before, which the immediate now leaves out; the assembler still
+		takes imm with that bit as sa.
 	</doc>
 	<display>
-		{NAME}{TGT} {SRC0}, {SRC1}, {SRC2} [{NOSCHED} {END} {EN} {F10} {F12} {F13} {F3_20} {EIMM}]
+		{NAME}{TGT} {SRC0}, {SRC1}, {SRC2} [{NOSCHED} {END} {EN} {F10} {F12} {F13} {F3_20} {SA} {EIMM}]
 	</display>
 	<field name="S2N" low="0" high="6" type="uint"/>
 	<field name="S1N" low="7" high="13" type="uint"/>
@@ -3208,7 +3988,9 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	<field name="S1B" low="30" high="31" type="uint"/>
 	<field name="NLO" low="32" high="33" type="uint"/>
 	<field name="S0B" pos="34" type="uint"/>
-	<field name="IMMB" low="35" high="40" type="uint"/>
+	<field name="IMMB" low="35" high="38" type="uint"/>
+	<field name="SA" pos="39" type="bool" display=" sa"/>
+	<field name="IMMD" pos="40" type="uint"/>
 	<field name="NHI" pos="41" type="uint"/>
 	<field name="F10" pos="42" type="bool" display=" f10"/>
 	<field name="NOSCHED" pos="43" type="bool" display=" nosched"/>
@@ -3217,30 +3999,42 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	<field name="TGT" low="46" high="47" type="#emit-tgt"/>
 	<field name="S2E" pos="48" type="uint"/>
 	<field name="S1E" pos="49" type="uint"/>
-	<field name="END" pos="50" type="bool" display=" end"/>
+	<field name="END" pos="50" type="bool" display="end"/>
 	<field name="S0E" pos="51" type="uint"/>
 	<field name="IMMC" low="54" high="55" type="uint"/>
 	<pattern low="56" high="58">011</pattern>
 	<derived name="EN" type="custom" width="3">
 		<expr>{NLO} | ({NHI} &lt;&lt; 2)</expr>
 	</derived>
-	<derived name="MODE0" expr="#zero" type="uint"/>
+	<!-- emit.t2's bank r fields count register pairs (MODE 3, see the doc) -->
+	<derived name="EMODE" type="uint">
+		<expr>({TGT} == 2) ? 3 : 0</expr>
+	</derived>
 	<derived name="EIMM" type="custom" width="14">
-		<expr>{IMMA} | ({IMMB} &lt;&lt; 6) | ({IMMC} &lt;&lt; 12)</expr>
+		<expr>{IMMA} | ({IMMB} &lt;&lt; 6) | ({IMMD} &lt;&lt; 11) | ({IMMC} &lt;&lt; 12)</expr>
 	</derived>
 	<derived name="SRC0" type="#src0" width="9">
 		<expr>{S0N} | ({S0B} &lt;&lt; 7) | ({S0E} &lt;&lt; 8)</expr>
-		<param name="MODE0" as="MODE"/>
+		<param name="EMODE" as="MODE"/>
 	</derived>
 	<derived name="SRC1" type="#src" width="10">
 		<expr>{S1N} | ({S1B} &lt;&lt; 7) | ({S1E} &lt;&lt; 9)</expr>
-		<param name="MODE0" as="MODE"/>
+		<param name="EMODE" as="MODE"/>
 	</derived>
 	<derived name="SRC2" type="#src" width="10">
 		<expr>{S2N} | ({S2B} &lt;&lt; 7) | ({S2E} &lt;&lt; 9)</expr>
-		<param name="MODE0" as="MODE"/>
+		<param name="EMODE" as="MODE"/>
 	</derived>
 	<encode>
+		<map name="S0N">SGX2_ESRC0() &amp; 0x7f</map>
+		<map name="S0B">(SGX2_ESRC0() &gt;&gt; 7) &amp; 1</map>
+		<map name="S0E">SGX2_ESRC0() &gt;&gt; 8</map>
+		<map name="S1N">SGX2_ESRC(1) &amp; 0x7f</map>
+		<map name="S1B">(SGX2_ESRC(1) &gt;&gt; 7) &amp; 3</map>
+		<map name="S1E">SGX2_ESRC(1) &gt;&gt; 9</map>
+		<map name="S2N">SGX2_ESRC(2) &amp; 0x7f</map>
+		<map name="S2B">(SGX2_ESRC(2) &gt;&gt; 7) &amp; 3</map>
+		<map name="S2E">SGX2_ESRC(2) &gt;&gt; 9</map>
 		<map name="TGT">src->tgt</map>
 		<map name="F10">src->f10</map>
 		<map name="F12">src->f12</map>
@@ -3249,55 +4043,104 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 		<map name="NLO">src->n &amp; 3</map>
 		<map name="NHI">src->n &gt;&gt; 2</map>
 		<map name="IMMA">src->imm &amp; 0x3f</map>
-		<map name="IMMB">(src->imm &gt;&gt; 6) &amp; 0x3f</map>
+		<map name="IMMB">(src->imm &gt;&gt; 6) &amp; 0xf</map>
+		<map name="SA">src->emit_sa</map>
+		<map name="IMMD">(src->imm &gt;&gt; 11) &amp; 1</map>
 		<map name="IMMC">src->imm &gt;&gt; 12</map>
 	</encode>
 </bitset>
 
+<!--
+Op 6, the core registers (hardware, sgx544-a31.md "ldr with a register index",
+"The core register store's forms" and "ldr and idf with h0"). h16 is the src2
+slot's extension bit and h19 makes the word a store. The index is either an
+immediate, l0-6 with l14-20 as its bits 7-13 and the slot's bank (l28-29) 2
+with h16, or the value of the register in the src2 slot (l0-6, bank l28-29,
+h16 clear), a word index either way. A load writes the temporary in l21-27 and
+h0 is its data return counter; a store's data is r(l7-13), or with h17 and
+l30-31 = 2 the immediate l7-13. Follow a load with wdf before the value is used.
+-->
+
 <bitset name="ldr" extends="#other">
 	<doc>
-		Core register read (hardware, usse2-isa.md "Settled on the
-		hardware", ldr (immediate)): the register's word index (byte offset
-		/ 4) in l0-6 and l14-20 (index bits 7-13). The destination field
-		l22-28 counts register pairs: field n writes r(2n), so only even
-		temporaries are written here; how to load an odd one is unknown.
-		l29 is set in every word that ran (meaning unknown). Follow it with
-		wdf before the value is used.
+		Core register read, immediate index (usse2-isa.md "Settled on the
+		hardware"). The destination is l21-27, one temporary each.
 	</doc>
 	<display>
-		{NAME} r{DREG}, #{IDX}
+		{NAME} r{DREG}, #{IDX} [{DRC}]
 	</display>
 	<field name="IDX0" low="0" high="6" type="uint"/>
 	<pattern low="7" high="13">0000000</pattern>
 	<field name="IDX1" low="14" high="20" type="uint"/>
-	<pattern pos="21">0</pattern>
-	<field name="DP" low="22" high="28" type="uint"/>
+	<field name="DST" low="21" high="27" type="uint"/>
+	<pattern pos="28">0</pattern>
 	<pattern pos="29">1</pattern>
 	<pattern low="30" high="31">00</pattern>
-	<pattern low="32" high="51">00010000000000000000</pattern>
+	<field name="DRC" pos="32" type="#drc"/>
+	<pattern low="33" high="47">000000000000000</pattern>
+	<pattern pos="48">1</pattern>
+	<pattern low="49" high="51">000</pattern>
 	<pattern low="54" high="55">00</pattern>
 	<pattern low="56" high="58">110</pattern>
 	<derived name="IDX" type="uint" width="14">
 		<expr>{IDX0} | ({IDX1} &lt;&lt; 7)</expr>
 	</derived>
 	<derived name="DREG" type="uint" width="8">
-		<expr>{DP} &lt;&lt; 1</expr>
+		<expr>{DST}</expr>
 	</derived>
 	<encode>
 		<map name="IDX0">src->imm &amp; 0x7f</map>
 		<map name="IDX1">(src->imm &gt;&gt; 7) &amp; 0x7f</map>
-		<map name="DP">src->dst.num &gt;&gt; 1</map>
+		<map name="DST">src->dst.num</map>
+	</encode>
+</bitset>
+
+<bitset name="ldr.r" extends="#other" displayname="ldr">
+	<doc>
+		Core register read, register index (high word fe200000): the word
+		index is the value of the src2 slot's register. r and pa ran (r5 =
+		8 read CORE_ID); sa did not hold a value in an EDM task, so it is
+		untested, and o is untried.
+	</doc>
+	<display>
+		{NAME} r{DREG}, {SRC2} [{DRC}]
+	</display>
+	<field name="S2N" low="0" high="6" type="uint"/>
+	<pattern low="7" high="20">00000000000000</pattern>
+	<field name="DST" low="21" high="27" type="uint"/>
+	<field name="S2B" low="28" high="29" type="uint"/>
+	<pattern low="30" high="31">00</pattern>
+	<field name="DRC" pos="32" type="#drc"/>
+	<pattern low="33" high="51">0000000000000000000</pattern>
+	<pattern low="54" high="55">00</pattern>
+	<pattern low="56" high="58">110</pattern>
+	<derived name="DREG" type="uint" width="8">
+		<expr>{DST}</expr>
+	</derived>
+	<derived name="MODE0" expr="#zero" type="uint"/>
+	<derived name="SRC2" type="#src" width="10">
+		<expr>{S2N} | ({S2B} &lt;&lt; 7)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="S2N">SGX2_SRC(2, 0) &amp; 0x7f</map>
+		<map name="S2B">(SGX2_SRC(2, 0) &gt;&gt; 7) &amp; 3</map>
+		<map name="DST">src->dst.num</map>
 	</encode>
 </bitset>
 
 <bitset name="str" extends="#other">
 	<doc>
-		Core register write (hardware, usse2-isa.md "Settled on the
-		hardware", str (immediate)): the index as ldr's, the source
-		temporary in l7-13, plain numbering. l29 set as in ldr.
+		Core register write, immediate index, register data (high word
+		fe290000): the source temporary is l7-13, plain numbering. This
+		form takes a predicate, pred2 in h9-10 (hardware, usse2-isa.md
+		"Round 4": 1 stored with p0 set and was skipped with it clear);
+		h11 is left clear, its part unknown. The other three forms were
+		not tried with one and keep the field clear; ldr ran whatever the
+		field held, so its forms keep it clear too.
 	</doc>
 	<display>
-		{NAME} #{IDX}, r{SN}
+		{SPRED}{NAME} #{IDX}, r{SN}
 	</display>
 	<field name="IDX0" low="0" high="6" type="uint"/>
 	<field name="SN" low="7" high="13" type="uint"/>
@@ -3305,7 +4148,69 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	<pattern low="21" high="28">00000000</pattern>
 	<pattern pos="29">1</pattern>
 	<pattern low="30" high="31">00</pattern>
-	<pattern low="32" high="51">10010000000000000000</pattern>
+	<pattern low="32" high="40">000000000</pattern>
+	<field name="SPRED" low="41" high="42" type="#pred2"/>
+	<pattern pos="43">0</pattern>
+	<pattern low="44" high="51">10010000</pattern>
+	<pattern low="54" high="55">00</pattern>
+	<pattern low="56" high="58">110</pattern>
+	<derived name="IDX" type="uint" width="14">
+		<expr>{IDX0} | ({IDX1} &lt;&lt; 7)</expr>
+	</derived>
+	<encode>
+		<map name="SPRED">src->pred</map>
+		<map name="IDX0">src->imm &amp; 0x7f</map>
+		<map name="IDX1">(src->imm &gt;&gt; 7) &amp; 0x7f</map>
+		<map name="SN">src->src[1].num</map>
+	</encode>
+</bitset>
+
+<bitset name="str.r" extends="#other" displayname="str">
+	<doc>
+		Core register write, register index (high word fe280000): the index
+		is the value of the src2 slot's register (r and pa, as ldr.r's);
+		l14-20 are not read (0x33 there changed nothing), so they are 0
+		here.
+	</doc>
+	<display>
+		{NAME} {SRC2}, r{SN}
+	</display>
+	<field name="S2N" low="0" high="6" type="uint"/>
+	<field name="SN" low="7" high="13" type="uint"/>
+	<pattern low="14" high="27">00000000000000</pattern>
+	<field name="S2B" low="28" high="29" type="uint"/>
+	<pattern low="30" high="31">00</pattern>
+	<pattern low="32" high="51">10000000000000000000</pattern>
+	<pattern low="54" high="55">00</pattern>
+	<pattern low="56" high="58">110</pattern>
+	<derived name="MODE0" expr="#zero" type="uint"/>
+	<derived name="SRC2" type="#src" width="10">
+		<expr>{S2N} | ({S2B} &lt;&lt; 7)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="S2N">SGX2_SRC(2, 0) &amp; 0x7f</map>
+		<map name="S2B">(SGX2_SRC(2, 0) &gt;&gt; 7) &amp; 3</map>
+		<map name="SN">src->src[1].num</map>
+	</encode>
+</bitset>
+
+<bitset name="str.i" extends="#other" displayname="str">
+	<doc>
+		Core register write, immediate index, immediate data (high word
+		fe2b0000, h17 with l30-31 = 2): the data is l7-13 as a number.
+		Whether the hardware takes more than those 7 bits is unknown.
+	</doc>
+	<display>
+		{NAME} #{IDX}, #{SN}
+	</display>
+	<field name="IDX0" low="0" high="6" type="uint"/>
+	<field name="SN" low="7" high="13" type="uint"/>
+	<field name="IDX1" low="14" high="20" type="uint"/>
+	<pattern low="21" high="28">00000000</pattern>
+	<pattern pos="29">1</pattern>
+	<pattern low="30" high="31">10</pattern>
+	<pattern low="32" high="51">10110000000000000000</pattern>
 	<pattern low="54" high="55">00</pattern>
 	<pattern low="56" high="58">110</pattern>
 	<derived name="IDX" type="uint" width="14">
@@ -3314,6 +4219,34 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	<encode>
 		<map name="IDX0">src->imm &amp; 0x7f</map>
 		<map name="IDX1">(src->imm &gt;&gt; 7) &amp; 0x7f</map>
+		<map name="SN">src->src[1].num</map>
+	</encode>
+</bitset>
+
+<bitset name="str.ri" extends="#other" displayname="str">
+	<doc>
+		Core register write, register index, immediate data (high word
+		fe2a0000, h17 with l30-31 = 2).
+	</doc>
+	<display>
+		{NAME} {SRC2}, #{SN}
+	</display>
+	<field name="S2N" low="0" high="6" type="uint"/>
+	<field name="SN" low="7" high="13" type="uint"/>
+	<pattern low="14" high="27">00000000000000</pattern>
+	<field name="S2B" low="28" high="29" type="uint"/>
+	<pattern low="30" high="31">10</pattern>
+	<pattern low="32" high="51">10100000000000000000</pattern>
+	<pattern low="54" high="55">00</pattern>
+	<pattern low="56" high="58">110</pattern>
+	<derived name="MODE0" expr="#zero" type="uint"/>
+	<derived name="SRC2" type="#src" width="10">
+		<expr>{S2N} | ({S2B} &lt;&lt; 7)</expr>
+		<param name="MODE0" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="S2N">SGX2_SRC(2, 0) &amp; 0x7f</map>
+		<map name="S2B">(SGX2_SRC(2, 0) &gt;&gt; 7) &amp; 3</map>
 		<map name="SN">src->src[1].num</map>
 	</encode>
 </bitset>
@@ -3370,22 +4303,22 @@ complement flag ("1-x"). The enum names keep the SGX545's #ima8-* /
 	<pattern low="32" high="63">11111010010001000000011100000000</pattern>
 </bitset>
 
-<!-- h20-22 = 2, op h24-26 = 0: one word, its meaning unknown -->
-
-<bitset name="f8200000" extends="#instruction">
+<bitset name="suspend" extends="#instruction">
 	<doc>
-		00000000 f8200000, op 0 of the other group: the SGX545's idf word,
-		named by its high word because what it does on USSE2 is unknown. It
-		executes, and after stores it changes nothing seen (hardware,
-		usse2-isa.md "Settled on the hardware", idf); the open microkernel's
-		SGX544 image runs it where the SGX545's runs idf. Only this word
-		decodes: every bit is fixed.
+		00000000 fac80000 (h20-22 = 4, op 2, with h19 and h23; fa440700's
+		family): the task starts again from its first instruction, at
+		once and over and over, its temporaries kept; nothing after the
+		word runs, there is no fault, 0x0b10 does not count the runs, and
+		a limited task is not stopped by the ten memory operations
+		(hardware, sgx544-a31.md "Round 4"; round 2 read the stores after
+		it never landing as a stop). Only this word decodes: every bit is
+		fixed.
 	</doc>
 	<display>
 		{NAME}
 	</display>
 	<pattern low="0" high="31">00000000000000000000000000000000</pattern>
-	<pattern low="32" high="63">11111000001000000000000000000000</pattern>
+	<pattern low="32" high="63">11111010110010000000000000000000</pattern>
 </bitset>
 
 <!--
@@ -3462,8 +4395,8 @@ h20-22 = 3: atst8, the visibility test (docs/ISA.md's SGX545 table and
 		depth and alpha test words. h18 ends the phase (on the SGX545 the
 		program). The other bits are those of the one word known, the
 		stock driver's: h3 (sel36) and h6 (write p0) clear. Hardware (the
-		stock discard program, usse2-isa.md "The stock form", capture
-		and hardware): (p1) atst8 pa0, pa0, sa3, sa4 [end] in a two-phase
+		stock discard program, usse2-isa.md "The stock form",
+		capture and hardware): (p1) atst8 pa0, pa0, sa3, sa4 [end] in a two-phase
 		program kills the pixels with p1 false under ISPA pass type 4.
 	</doc>
 	<display>
@@ -3479,7 +4412,7 @@ h20-22 = 3: atst8, the visibility test (docs/ISA.md's SGX545 table and
 	<pattern low="35" high="40">000000</pattern>
 	<field name="PRED" low="41" high="42" type="#pred2"/>
 	<pattern low="43" high="49">0000000</pattern>
-	<field name="END" pos="50" type="bool" display=" end"/>
+	<field name="END" pos="50" type="bool" display="end"/>
 	<pattern pos="51">0</pattern>
 	<pattern low="52" high="54">011</pattern>
 	<pattern pos="55">0</pattern>
@@ -3491,6 +4424,49 @@ h20-22 = 3: atst8, the visibility test (docs/ISA.md's SGX545 table and
 		<map name="ACN">src->src[0].num</map>
 		<map name="ADN">src->dst.num</map>
 		<map name="ADB">src->dst.file == SGX2_ISA_FILE_B3 ? 3 : src->dst.file == SGX2_ISA_FILE_PA ? 2 : src->dst.file == SGX2_ISA_FILE_O ? 1 : 0</map>
+	</encode>
+</bitset>
+
+<bitset name="depthf" extends="#instruction">
+	<doc>
+		The pixel's depth from a pa register (l14-20, h2 set) in place of
+		the interpolated one: atst8's group (h20-22 = 3) with op 3 in
+		h24-26, no destination (l21-27 and h0-1 clear), the two sa test
+		words in l7-13 and l0-6 (l28-31 = 0xf), the PRED2 predicate in
+		h9-10, h18 the end of phase 0. Hardware (sgx544-a31.md "Several
+		color targets", D1, 2026-12-27): `(p1) depthf pa1, sa3, sa4 [end]`
+		in place of a discarding program's atst8, with a depth in pa1 and
+		the draw in ISP pass type 5 or 4, makes a later triangle at 0.3
+		under LESS fail for 0.2 and 0.25 and pass for 0.35 and 0.75; pass
+		type 0 writes nothing. No predicate (always) does the same. A false
+		predicate kills the pixel as atst8's does: neither depth nor color
+		is written (A31, 2026-12-27, a discard's rows under pass type 5).
+		The depth the pixel tests and stores is the one written: read back
+		exactly through a depth texture at 16, 24 and 32F bits.
+	</doc>
+	<display>
+		{PRED}{NAME} pa{ACN}, sa{ASA0}, sa{ASA1} [{END}]
+	</display>
+	<field name="ASA1" low="0" high="6" type="uint"/>
+	<field name="ASA0" low="7" high="13" type="uint"/>
+	<field name="ACN" low="14" high="20" type="uint"/>
+	<pattern low="21" high="27">0000000</pattern>
+	<pattern low="28" high="31">1111</pattern>
+	<pattern low="32" high="33">00</pattern>
+	<pattern pos="34">1</pattern>
+	<pattern low="35" high="40">000000</pattern>
+	<field name="PRED" low="41" high="42" type="#pred2"/>
+	<pattern low="43" high="49">0000000</pattern>
+	<field name="END" pos="50" type="bool" display="end"/>
+	<pattern pos="51">0</pattern>
+	<pattern low="52" high="54">011</pattern>
+	<pattern pos="55">0</pattern>
+	<pattern low="56" high="58">011</pattern>
+	<pattern low="59" high="63">11111</pattern>
+	<encode>
+		<map name="ASA1">src->src[2].num</map>
+		<map name="ASA0">src->src[1].num</map>
+		<map name="ACN">src->src[0].num</map>
 	</encode>
 </bitset>
 
@@ -3514,25 +4490,107 @@ h20-22 = 3: atst8, the visibility test (docs/ISA.md's SGX545 table and
 	</encode>
 </bitset>
 
-<bitset name="unknown.c02" extends="#unknown" displayname="unknown">
-	<pattern low="59" high="63">00010</pattern>
-	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 268435456</expr></derived>
-</bitset>
-<bitset name="unknown.c04" extends="#unknown" displayname="unknown">
+<!-- class 0x04 with h22 set (the compilers' h20-22 = 4 words): raw. fdual's h22 = 1
+     wrote 0 to the primary's and the secondary's destinations (A31, 2026-12-27) -->
+<bitset name="unknown.c04" extends="#instruction" displayname="unknown">
+	<doc>
+		Class 0x04 with h22 set, raw like #unknown (h22 is the pattern that
+		keeps these apart from fdual).
+	</doc>
+	<display>
+		{NAME} {RAWLO}, {RAWHI}
+	</display>
+	<field name="RAWLO" low="0" high="31" type="custom"/>
+	<field name="HILO" low="32" high="53" type="uint"/>
+	<field name="HIHI" low="55" high="58" type="uint"/>
+	<pattern pos="54">1</pattern>
 	<pattern low="59" high="63">00100</pattern>
-	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 536870912</expr></derived>
+	<derived name="RAWHI" type="custom" width="32"><expr>{HILO} | 4194304 | ({HIHI} &lt;&lt; 23) | 536870912</expr></derived>
+	<encode>
+		<map name="RAWLO">src->raw &amp; 0xffffffff</map>
+		<map name="HILO">(src->raw &gt;&gt; 32) &amp; 0x3fffff</map>
+		<map name="HIHI">(src->raw &gt;&gt; 55) &amp; 0xf</map>
+	</encode>
 </bitset>
-<bitset name="unknown.c0e" extends="#unknown" displayname="unknown">
-	<pattern low="59" high="63">01110</pattern>
-	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 1879048192</expr></derived>
-</bitset>
-<bitset name="unknown.c13" extends="#unknown" displayname="unknown">
-	<pattern low="59" high="63">10011</pattern>
-	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 2550136832</expr></derived>
-</bitset>
-<bitset name="unknown.c16" extends="#unknown" displayname="unknown">
+<bitset name="adif" extends="#int">
+	<doc>
+		Class 0x16 with h20-21 = 0 and h6 clear, the SGX545's adif: per
+		byte |src1 - src2| (hardware, A31 2026-12-27, usse2-isa.md "The
+		byte classes": 0x40302010, 0x08070605 gave 0x38291a0b; 100, 10
+		gave 90). No src0.
+	</doc>
+	<display>
+		{PRED}{NAME} {DST}, {SRC1}, {SRC2} [{INT_FLAGS} {RPT}]
+	</display>
+	<pattern low="14" high="20">0000000</pattern>
+	<pattern low="34" high="43">0000000000</pattern>
+	<field name="RPT" low="44" high="46" type="#rpt8"/>
+	<pattern pos="47">0</pattern>
+	<pattern low="52" high="53">00</pattern>
+	<pattern pos="56">0</pattern>
 	<pattern low="59" high="63">10110</pattern>
-	<derived name="RAWHI" type="custom" width="32"><expr>{HI} | 2952790016</expr></derived>
+</bitset>
+
+<bitset name="adifsum" extends="#int">
+	<doc>
+		adif with h6 set and src0 (r/pa): the sum of the four bytes'
+		|src1 - src2| plus src0's low 16 bits (hardware, A31 2026-12-27:
+		134 + 0x0304 = 906 for src0 0x01020304; 90 + 3 = 93). h15
+		(s0f13) not run.
+	</doc>
+	<display>
+		{PRED}{NAME} {DST}, {SRC0}, {SRC1}, {SRC2} [{INT_FLAGS} {RPT} {S0F13}]
+	</display>
+	<field name="S0N" low="14" high="20" type="uint"/>
+	<field name="S0B" pos="34" type="uint"/>
+	<pattern low="35" high="37">000</pattern>
+	<pattern pos="38">1</pattern>
+	<pattern low="39" high="43">00000</pattern>
+	<field name="RPT" low="44" high="46" type="#rpt8"/>
+	<field name="S0F13" pos="47" type="bool" display=" s0f13"/>
+	<pattern low="52" high="53">00</pattern>
+	<pattern pos="56">0</pattern>
+	<pattern low="59" high="63">10110</pattern>
+	<derived name="SRC0" type="#src0" width="9">
+		<expr>{S0N} | ({S0B} &lt;&lt; 7)</expr>
+		<param name="IMODE" as="MODE"/>
+	</derived>
+	<encode>
+		<map name="S0F13">src->s0f13</map>
+	</encode>
+</bitset>
+
+<!-- class 0x16's other forms (h20-21 = 1-3: the SGX545's op16s1, bilin, ssum16): bilin and
+     firv (0x17) wrote values whose meaning is open, ssum16 wrote nothing seen (A31 2026-12-27) -->
+<bitset name="#unknown16" extends="#instruction">
+	<doc>
+		Class 0x16 outside adif and adifsum, raw like #unknown; h20-21
+		(b52-53) are the pattern that keeps these apart from adif.
+	</doc>
+	<display>
+		{NAME} {RAWLO}, {RAWHI}
+	</display>
+	<field name="RAWLO" low="0" high="31" type="custom"/>
+	<field name="HILO" low="32" high="51" type="uint"/>
+	<field name="HIHI" low="54" high="58" type="uint"/>
+	<pattern low="59" high="63">10110</pattern>
+	<encode>
+		<map name="RAWLO">src->raw &amp; 0xffffffff</map>
+		<map name="HILO">(src->raw &gt;&gt; 32) &amp; 0xfffff</map>
+		<map name="HIHI">(src->raw &gt;&gt; 54) &amp; 0x1f</map>
+	</encode>
+</bitset>
+<bitset name="unknown.c16" extends="#unknown16" displayname="unknown">
+	<field name="H20" pos="52" type="uint"/>
+	<pattern pos="53">1</pattern>
+	<derived name="RAWHI" type="custom" width="32"><expr>{HILO} | ({H20} &lt;&lt; 20) | 2097152 | ({HIHI} &lt;&lt; 22) | 2952790016</expr></derived>
+	<encode>
+		<map name="H20">(src->raw &gt;&gt; 52) &amp; 1</map>
+	</encode>
+</bitset>
+<bitset name="unknown.c16b" extends="#unknown16" displayname="unknown">
+	<pattern low="52" high="53">01</pattern>
+	<derived name="RAWHI" type="custom" width="32"><expr>{HILO} | 1048576 | ({HIHI} &lt;&lt; 22) | 2952790016</expr></derived>
 </bitset>
 <bitset name="unknown.c17" extends="#unknown" displayname="unknown">
 	<pattern low="59" high="63">10111</pattern>
