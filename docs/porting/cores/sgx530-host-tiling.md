@@ -62,8 +62,9 @@ own pixel program over the background object, and the render completes
   7. three vertices: X and Y as 12.4 fixed point plus a 0x4000 bias (x in the high half, C
      2026-12-01), then Z as a float.
 
-  The stream entry points at word A. Word A's fields are img-sgx's (L): depth compare, depth
-  write, tag write, pass type.
+  The stream entry points at word A. Its depth compare, depth write and pass type are the
+  SGX545's ISPA fields (STATE.md) and work here (dEQP-GLES2's depth, stencil and blend cases pass
+  on the board); its tag-write bit is untested on this core and open.
 - **The PDS control word** (an object's middle PDS word, and the background's) needs a
   nonzero `PDSTASK` (b25-29). 8 blocks works over the whole target; 16 stalls after a few
   tiles.

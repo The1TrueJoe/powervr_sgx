@@ -615,6 +615,7 @@ struct sgxws_dev_options {
                              render at its end (0: one kick a frame) */
    bool state_always;     /* every draw its own programs and TA state */
    bool grow_rings;       /* frame rings start small and grow (sgx_frame.c) */
+   bool no_ring_cap;      /* SGX_DEBUG=noringcap: no cap on a ring's chunks over all slots */
    unsigned pb_pages;     /* the parameter buffer's size; the device's first
                              render context sizes it for everyone (0: the
                              kernel's default) */
@@ -786,6 +787,9 @@ uint32_t sgxws_f16(float x);
  * Recording into another target first flushes the current frame. */
 int sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
                 const struct sgxws_target *t);
+/* The frame being recorded is rt's, into va (sgxws_begin would go on) */
+bool sgxws_goes_on(const struct sgxws_ctx *c, const struct sgxws_rt *rt,
+                   uint32_t va);
 bool sgxws_recording(struct sgxws_ctx *c);
 /* The frame being recorded needn't store its depth and stencil (on): their
  * contents are undefined (invalidate_resource).  Off again when something is
@@ -862,6 +866,7 @@ struct sgxws_ht_tex {
     * levels blended */
    bool mips, mip_linear;
    uint8_t wrap_s, wrap_t;
+   uint8_t lod_down; /* eighths of a level below the TPU's LOD (T0 b21-26) */
 };
 /* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */
 void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);
@@ -878,6 +883,8 @@ int sgxws_ht_tri_tex(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3]
 struct sgxws_ht_prog {
    uint32_t code;
    uint8_t psize, n_sets, n_iters;
+   /* its temporaries (r0 on), the color out's included */
+   uint8_t temps;
    /* the secondary attributes' first register: SGXWS_HT_SA_BASE, or
     * SGXWS_BLEND_CONST_SA for a constant-color blend (the color, then the
     * program's constants from SGXWS_HT_SA_BASE) */

@@ -32,6 +32,7 @@ firmware search path:
 |---|---|---|
 | SGX545 | `powervr_sgx/sgx545.usse` | the CE5300, Cedarview and Clover Trail entries of the core table |
 | SGX530 | `powervr_sgx/sgx530.usse` | the OMAP3630 entry |
+| SGX535 | `powervr_sgx/sgx535.usse` | the CE4100 entry (experimental, `powervr_sgx.sgx535=1`) |
 | SGX544 | `powervr_sgx/sgx544.usse` | the SGX544 port (`ukernel/cores/sgx544`); its core table entry comes with the driver's SGX544 support |
 
 The rule is `powervr_sgx/sgx<core>.usse`, where `<core>` is the core's number
@@ -231,7 +232,7 @@ shipped image without breaking released kernels is in
 **Core rules.** An image's `isa` MUST be its core's instruction set (see
 [Header](#header)). On a single-context core (the SGX530) an image MUST set
 `SINGLE_CONTEXT` and MUST NOT set `SECURE`: the core can't keep the firmware
-out of client directories. On a multi-context core (the SGX545 and the SGX544)
+out of client directories. On a multi-context core (the SGX545, the SGX535 and the SGX544)
 an image MUST set `SECURE` and MUST NOT set `SINGLE_CONTEXT`, and its patch
 table MUST NOT name `pdtable`.
 

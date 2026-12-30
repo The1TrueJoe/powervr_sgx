@@ -21,10 +21,17 @@
 #define SGX_BANK_BYTES			0x4000
 #define SGX_BANK_WORDS			(SGX_BANK_BYTES / 4)
 #define SGX_MASTER_BANK_OFF		0x4000
-/* core i at (i + 2) * 16 KiB */
+/*
+ * core i at (i + 2) * 16 KiB, the window (n + 2) * 16 KiB for n cores (C on two and
+ * three). SGX_MAX_CORES is the SGX544 family's most, for the virtual parts
+ * (profile.c, "virtual-mpN"): sixteen cores end at 0x48000.
+ */
 #define SGX_CORE_BANK_FIRST		2
-#define SGX_MAX_CORES			4
-#define SGX_WINDOW_MP_BYTES		0x10000
+#define SGX_MAX_CORES			16
+#define SGX_WINDOW_BYTES(cores)		(((cores) + SGX_CORE_BANK_FIRST) * SGX_BANK_BYTES)
+#define SGX_WINDOW_MP_BYTES		SGX_WINDOW_BYTES(2)
+/* the cores the bit masks of kicked cores hold (uint32_t) */
+_Static_assert(SGX_MAX_CORES <= 32, "a kicked-cores mask is 32 bits");
 
 /* ---- clock gating (sgx544-a31.md, "Unit clock gating") ------------------- */
 #define SGX_CR_CLKGATECTL		0x0000
@@ -109,6 +116,10 @@
 #define SGX544_CR_EDM_BUSY_B		0x0b1c
 #define   SGX544_CR_EDM_BUSY_IDLE_RAW		0x00010000
 #define   SGX544_CR_EDM_BUSY_A_ENDS_MASK	GENMASK(15, 0)
+/* polled for b0 after an idf; reads b0 set in every bank (round 3), what it is not known */
+#define SGX544_CR_0B04			0x0b04
+#define   SGX544_CR_0B04_B0_SHIFT		0
+#define   SGX544_CR_0B04_B0_FLAG		BIT(SGX544_CR_0B04_B0_SHIFT)
 
 /* ---- the PDS cache invalidates (sgxsim.py install_hw_model) ------------- */
 #define SGX_CR_PDS_INV0			0x0ad0
@@ -223,6 +234,9 @@
 #define SGX_CR_OTPM			0x024c
 #define   SGX_CR_OTPM_INVAL_SHIFT		0
 #define   SGX_CR_OTPM_INVAL_FLAG		BIT(SGX_CR_OTPM_INVAL_SHIFT)
+/* the state load's bit (0x024c = 2 after the DPM loads), done in EVENT_STATUS b21 below */
+#define   SGX_CR_OTPM_LOAD_SHIFT		1
+#define   SGX_CR_OTPM_LOAD_FLAG			BIT(SGX_CR_OTPM_LOAD_SHIFT)
 #define   SGX_CR_OTPM_CLEAR_SHIFT		3
 #define   SGX_CR_OTPM_FLUSH_SHIFT		2	/* our kernel's store: 0x024c = 4 */
 #define   SGX_CR_OTPM_FLUSH_FLAG		BIT(SGX_CR_OTPM_FLUSH_SHIFT)
@@ -231,6 +245,9 @@
 #define   SGX_CR_EVENT_STATUS_OTPM_FLUSHED_FLAG	BIT(SGX_CR_EVENT_STATUS_OTPM_FLUSHED_SHIFT)
 #define   SGX_CR_EVENT_STATUS_OTPM_INVAL_SHIFT	20
 #define   SGX_CR_EVENT_STATUS_OTPM_INVAL_FLAG	BIT(SGX_CR_EVENT_STATUS_OTPM_INVAL_SHIFT)
+/* C (2026-12-15, A31): after 0x0694 = 4, 0x0698 = 4, 0x024c = 2, EVENT_STATUS reads 0x00200100 */
+#define   SGX_CR_EVENT_STATUS_OTPM_LOADED_SHIFT	21
+#define   SGX_CR_EVENT_STATUS_OTPM_LOADED_FLAG	BIT(SGX_CR_EVENT_STATUS_OTPM_LOADED_SHIFT)
 #define   SGX_CR_EVENT_STATUS2_OTPM_CLEAR_SHIFT	12
 #define   SGX_CR_EVENT_STATUS2_OTPM_CLEAR_FLAG	BIT(SGX_CR_EVENT_STATUS2_OTPM_CLEAR_SHIFT)
 /* the invalidate's second event: our kernel's first-kick clear waits for it after
@@ -255,12 +272,35 @@
 #define   SGX544_CR_DPM_3D_RETURN_KEEP_VAL	0
 
 /* ---- the master (pvrsgx_hw.h; sgx544-a31.md "Core clocks before the first core access") */
+/*
+ * MASTER_CORE: the enabled cores - 1. b0-1 C (the A31's 1, the MP3's 2); ASSUMPTION: b0-3
+ * for the virtual parts past four cores (docs/porting/sgx544-emulator.md, "Virtual parts").
+ */
 #define SGX544_CR_MASTER_CORE		0x4000
-#define   SGX544_CR_MASTER_CORE_ENABLED_MASK	GENMASK(1, 0)
+#define   SGX544_CR_MASTER_CORE_ENABLED_MASK	GENMASK(3, 0)
 #define   SGX544_CR_MASTER_CORE_RESET_RAW	0x00000003
+/*
+ * 0x4004: a 2-bit gate field per core, b(2c)-b(2c+1); 2 automatic (0xa on the MP2, 0x2a the
+ * MP3's). C: on the MP3, 0xa left core 2's bank stalling the bus. ASSUMPTION: any nonzero
+ * field lets its core's bank answer, a zero field hangs it, for every core.
+ */
 #define SGX544_CR_MASTER_CLKGATECTL_4004	0x4004
+#define   SGX544_CR_MASTER_CLKGATECTL_4004_CORE_BITS	2
+#define   SGX544_CR_MASTER_CLKGATECTL_4004_CORE_MASK(c)	\
+	GENMASK(SGX544_CR_MASTER_CLKGATECTL_4004_CORE_BITS * (c) + 1, \
+		SGX544_CR_MASTER_CLKGATECTL_4004_CORE_BITS * (c))
+/*
+ * 0x4008: core c's clock status at b(c), the bits b(n)-b3 above an n-core part's cores
+ * reading 1: the A31's 0xc (C), the MP3's 0x8 (C), 0 from four cores (ASSUMPTION). The
+ * cores' bits read 0, idle, as their CLKGATESTATUS does between tasks (model).
+ */
 #define SGX544_CR_MASTER_CLKGATESTATUS_4008	0x4008
-#define   SGX544_CR_MASTER_CLKGATESTATUS_4008_RAW	0x0000000c
+#define   SGX544_CR_MASTER_CLKGATESTATUS_4008_ABOVE_LAST	3
+#define   SGX544_CR_MASTER_CLKGATESTATUS_4008_RAW_FOR(cores)	\
+	((cores) > SGX544_CR_MASTER_CLKGATESTATUS_4008_ABOVE_LAST ? 0u : \
+	 GENMASK(SGX544_CR_MASTER_CLKGATESTATUS_4008_ABOVE_LAST, (cores)))
+#define   SGX544_CR_MASTER_CLKGATESTATUS_4008_RAW	SGX544_CR_MASTER_CLKGATESTATUS_4008_RAW_FOR(2)
+/* the count in b8-11 (C on two and three); ASSUMPTION: sixteen reads 0 there */
 #define SGX544_CR_MASTER_CORE_ID	0x4010
 #define   SGX544_CR_MASTER_CORE_ID_CORES_MASK	GENMASK(11, 8)
 #define SGX544_CR_MASTER_CORE_REVISION	0x4014
@@ -276,10 +316,19 @@
 /* the SLC step our kernel runs with the first kick's invalidates: a command, a poll of
  * the status's b2, an acknowledge (drm/powervr_sgx/pvrsgx_ta.c, sgx544_ta_first_seq b7) */
 #define SGX544_CR_MASTER_SLC_STATUS	0x4d10
+/* hardware (round 4): 5 at rest (b0 and b2); b1 set by a write to 0x4d2c */
+#define   SGX544_CR_MASTER_SLC_STATUS_RESET_RAW	0x00000005
+#define   SGX544_CR_MASTER_SLC_STATUS_FLUSHED_SHIFT	1
+#define   SGX544_CR_MASTER_SLC_STATUS_FLUSHED_FLAG	BIT(SGX544_CR_MASTER_SLC_STATUS_FLUSHED_SHIFT)
 #define   SGX544_CR_MASTER_SLC_STATUS_DONE_SHIFT	2
 #define   SGX544_CR_MASTER_SLC_STATUS_DONE_FLAG	BIT(SGX544_CR_MASTER_SLC_STATUS_DONE_SHIFT)
+#define   SGX544_CR_MASTER_SLC_STATUS_ACK_MASK	(SGX544_CR_MASTER_SLC_STATUS_FLUSHED_FLAG | \
+						 SGX544_CR_MASTER_SLC_STATUS_DONE_FLAG)
 #define SGX544_CR_MASTER_SLC_ACK	0x4d14
+/* the SLC command a task's other-group op 5 waits on (hardware, round 4; usse2.c K_SLCWAIT) */
+#define SGX544_CR_MASTER_SLC_FLUSH	0x4d2c
 #define SGX544_CR_MASTER_SLC_CMD	0x4d34
+#define   SGX544_CR_MASTER_SLC_CMD_RESET_RAW	0x000000f0	/* hardware: read at rest */
 /* the master's command handshake on its scene buffer (pvrsgx_ta.c, ta_master_cmd): a
  * command (1 clear, 2 load, 4 store), polls of 0x4360 b0 and of the command's bit in
  * 0x436c, then an acknowledge of the same bits */
@@ -303,7 +352,10 @@
 /* b28 starts the MADD cache invalidate, done in EVENT_STATUS b26 (sgxsim.py cr804) */
 #define   SGX_CR_0804_MADD_INVAL_SHIFT		28
 #define   SGX_CR_0804_MADD_INVAL_FLAG		BIT(SGX_CR_0804_MADD_INVAL_SHIFT)
-/* the clock writes switch the cores on: the master's 0x4000 = 1 is the one the model checks */
+/*
+ * the clock writes switch the cores on: the A31's 0x4000 = 1; the model takes any write of
+ * 0x4000 that enables at most the part's cores as the one
+ */
 #define SGX544_CR_MASTER_CORE_CLOCKS_ON_RAW	0x00000001
 
 /* ---- TI's OCP wrapper (sgx544-omap4470.md) ------ */
@@ -345,7 +397,18 @@
 #define SGX544_CR_ISP_BG_OBJECT			0x04c4	/* word 0: 0x2000000 | block offset >> 4 */
 #define   SGX544_BG_OBJECT_BLOCK_MASK		GENMASK(23, 0)
 #define   SGX544_BG_OBJECT_BLOCK_UNIT_BYTES	16
-#define SGX544_CR_RGN_WALK			0x0510	/* the master's: the region array core 1 walks */
+#define SGX544_CR_RGN_WALK			0x0510	/* the master's: core 1's region array, then core 2's... */
+/*
+ * Core c's region-array word in the master (c >= 1): 0x0510 + 4 (c - 1) for cores 1-3
+ * (cores 1 and 2 C), then past the stride word at 0x051c (SGX544_MASTER_RGN_STRIDE in
+ * drm/powervr_sgx/pvrsgx_transfer.c) from 0x0520 (ASSUMPTION).
+ */
+#define SGX544_CR_RGN_WALK_CORES_BEFORE_STRIDE	4
+#define SGX544_CR_RGN_WALK_PAST_STRIDE		0x0520
+#define SGX544_CR_RGN_WALK_CORE(c)					\
+	((c) < SGX544_CR_RGN_WALK_CORES_BEFORE_STRIDE ?			\
+	 SGX544_CR_RGN_WALK + 4u * ((c) - 1) :				\
+	 SGX544_CR_RGN_WALK_PAST_STRIDE + 4u * ((c) - SGX544_CR_RGN_WALK_CORES_BEFORE_STRIDE))
 #define SGX544_CR_PIXEL_EVENT_PDS		0x0a5c	/* word 9: the pixel-event program's address */
 #define SGX544_CR_PIXEL_EVENT_ROWS		0x0a60	/* word 10: its data rows */
 #define SGX_CR_BIF_TA_REQ_BASE			0x0c90	/* the TA's request base */
@@ -399,6 +462,13 @@
 #define   SGX544_TA_LAST_TILE_Y_MASK		GENMASK(23, 12)
 #define SGX544_CR_TA_FLAGS			0x0218
 #define SGX544_CR_TA_RGN			0x021c	/* the region headers the TA marks */
+/* the region-header clear (sgx544_ta.c sgxemu_ta_region_clear): b0 starts it, it reads 0 */
+#define SGX544_CR_TA_RGN_CLEAR			0x0380
+#define   SGX544_TA_RGN_CLEAR_RUN_SHIFT		0
+#define   SGX544_TA_RGN_CLEAR_RUN_FLAG		BIT(SGX544_TA_RGN_CLEAR_RUN_SHIFT)
+/* EVENT_STATUS2 b5: the clear is done (hardware, with no OTPM write) */
+#define   SGX544_EVENT_STATUS2_RGN_CLEARED_SHIFT	5
+#define   SGX544_EVENT_STATUS2_RGN_CLEARED_FLAG	BIT(SGX544_EVENT_STATUS2_RGN_CLEARED_SHIFT)
 #define SGX544_CR_TA_VDM			0x0238	/* the VDM control stream */
 #define SGX544_CR_TA_SCREEN			0x0248	/* pixels less one: width b0 up, height b12 up */
 #define   SGX544_TA_SCREEN_WIDTH_MASK		GENMASK(11, 0)

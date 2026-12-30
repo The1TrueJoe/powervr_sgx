@@ -1749,10 +1749,42 @@ static const struct fcase cases[] = {
 		.err = "sel:",
 	},
 	{
-		.name = "move 0x07 not modeled",
+		/* round 5 (the S4): gl_Position = a's move copies pa0-pa3 to its slot's o */
+		.name = "move 0x07 vec4 copy, slot 0",
 		.ncode = 1,
 		.code = {
 			{ 0x3880152183000000ull, "move" },
+		},
+		.ninits = 4,
+		.inits = {
+			{ 2, 0, 0x0a0a0000u }, { 2, 1, 0x0a0a0001u },
+			{ 2, 2, 0x0a0a0002u }, { 2, 3, 0x0a0a0003u },
+		},
+		.nchecks = 4,
+		.checks = {
+			{ 1, 0, 0, 0x0a0a0000u }, { 1, 1, 0, 0x0a0a0001u },
+			{ 1, 2, 0, 0x0a0a0002u }, { 1, 3, 0, 0x0a0a0003u },
+		},
+	},
+	{
+		.name = "move 0x07 vec4 copy, slot 1",
+		.ncode = 1,
+		.code = {
+			{ 0x3880152183080000ull, "move [slot=1]" },
+		},
+		.ninits = 2,
+		.inits = { { 2, 0, 0x0a0a0000u }, { 2, 3, 0x0a0a0003u } },
+		.nchecks = 3,
+		.checks = {
+			{ 1, 4, 0, 0x0a0a0000u }, { 1, 7, 0, 0x0a0a0003u }, { 1, 0, 0, 0u },
+		},
+	},
+	{
+		/* a varying's move (h13 set): what it reads is still open */
+		.name = "move 0x07 not modeled",
+		.ncode = 1,
+		.code = {
+			{ 0x3880352183000000ull, "move [h12_13=3]" },
 		},
 		.ninits = 0,
 		.nchecks = 0,
