@@ -475,6 +475,7 @@ struct sgx_pipe_shader {
     * fragment NIR for texture variants (sgx_fs_for_ht). */
    struct nir_shader *ht_nir;
    struct draw_vertex_shader *ht_dvs;
+   uint32_t ht_shadow; /* fragment: ht_nir's shadow units (sgx_fs_for_ht) */
    /* and a compiled fragment program's: the winsys's record, and the VAR
     * slot each of its varying sets (four components) comes from */
    struct sgxws_ht_prog ht_prog;
