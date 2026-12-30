@@ -1405,7 +1405,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    /* a draw whose program or texture the frame has no room for starts the
     * next frame (its depth and stencil kept, ZLS) */
    if (!sgxws_ht_fits(ctx->hw, kind == SGX_SHADER_COMPILED ? &st->prog_hw : NULL,
-                      st->textured ? &st->tex : NULL))
+                      kind == SGX_SHADER_FS_TEXTURE ? &st->tex : NULL))
       sgx_flush_frame(ctx);
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    /* polygon offset is the draw module's (draw_pipe_offset), on the z the
