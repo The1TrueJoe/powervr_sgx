@@ -68,7 +68,6 @@ static const struct sgx_core sgx_core_sgx531 = {
    .ht_tile_mask = 0x07fff800,
    /* the count in DOUTU words 1 and 2, as the SGX535 [HW] */
    .ht_doutu1_temps = true,
-   .ht_exact_temps = true, /* [HW] */
    .ht_explicit_lod_cut = true, /* [HW] */
    .twiddle_square_morton = true,
    .tex_old_layouts = true,

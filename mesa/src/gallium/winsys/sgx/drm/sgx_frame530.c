@@ -122,7 +122,7 @@ doutu_temps(const struct sgxws_ctx *c, unsigned temps, uint32_t prim[3])
       return;
    if (ht_hook(HT_HOOK_TEMPS_ADD) != UINT32_MAX)
       temps = MIN2(temps + ht_hook(HT_HOOK_TEMPS_ADD), 63);
-   else if (!c->dev->core->ht_exact_temps)
+   else
       temps = MIN2(MAX2(ALIGN_POT(2 * temps, 4), 31), 63);
    prim[1] |= (temps & 31u) << 27;
    prim[2] |= temps >> 5;

@@ -143,7 +143,6 @@ struct sgx_core {
    bool ht_explicit_lod_cut; /* an smp's explicit LOD, unlike an implicit
                                one, comes 1/8 of a level early and is cut,
                                not rounded, to a level [HW] */
-   bool ht_exact_temps;     /* grant the compiled count, without padding */
    bool ht_doutu1_temps;    /* a pixel task's temporaries are granted by
                                its DOUTU words, the count's b0-4 in word 1
                                b27-31 and b5 in word 2 b0 [HW]; else (the
