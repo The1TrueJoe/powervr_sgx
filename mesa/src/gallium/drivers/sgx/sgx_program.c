@@ -9852,6 +9852,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
            struct pipe_sampler_state *const *samplers, struct tex_key *k)
 {
    bool any_swz = false, any_buf = false, any_cmp = false, host_tiled = false;
+   bool any_compare = false;
    unsigned unit;
 
    memset(k, 0, sizeof(*k));
@@ -10202,8 +10203,10 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
           * lower_shadow_in_shader): PIPE_FUNC + 1, 0 LEQUAL.  Every shadow
           * unit's, as that program compares its 2D samples there too;
           * cleared below where the compares are the sampler's */
-         if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE)
+         if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE) {
             k->compare[unit] = ss->compare_func + 1;
+            any_compare = true;
+         }
          /* a shadow sample: a fixed-point depth's reference is clamped (an
           * F32 one's isn't), and a LINEAR sampler's four comparisons are the
           * shader's (lower_shadow_sample, lower_shadow_filter) */
@@ -10292,7 +10295,8 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
     * its GL_CLAMP axes keep the edge clamp (the taps would put the border
     * in past the edge) */
    k->border_lin &= ~k->srgb_filter;
-   for (unsigned u = 0; u < SGX_K_BORDER_UNITS; u++) {
+   /* (each pass below only clears: with nothing to clear it is skipped) */
+   for (unsigned u = 0; k->gl_clamp && u < SGX_K_BORDER_UNITS; u++) {
       if (!(k->border_lin >> u & 1)) {
          k->border &= ~(k->gl_clamp & (7ull << (3 * u)));
          k->gl_clamp &= ~(7ull << (3 * u));
@@ -10301,7 +10305,7 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
    /* (depth alone, as before: a depth unit is not B, G, R, A either) */
    /* (a .pcf compare's function is T3's: no variant a function, but where
     * the program compares with the border, lower_shadow_border) */
-   if (!any_cmp && !host_tiled) {
+   if (any_compare && !any_cmp && !host_tiled) {
       for (unsigned u = 0; u < PIPE_MAX_SAMPLERS; u++) {
          if (u >= SGX_K_BORDER_UNITS || !(k->border >> (3 * u) & 7))
             k->compare[u] = 0;
@@ -10826,7 +10830,7 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
        * would cut (sgx_draw530.c). */
       if (sgx_tex_npot_cube(v->texture))
          m |= 1u << unit;
-      else if (core->ht_lod_bias && (fs->dep_lod_units >> unit & 1) && s &&
+      else if (core->ht_explicit_lod_cut && (fs->dep_lod_units >> unit & 1) && s &&
                s->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
                (s->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR ||
                 s->min_img_filter == s->mag_img_filter) &&

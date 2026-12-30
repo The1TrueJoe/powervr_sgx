@@ -1229,6 +1229,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (base && !twiddled)
       return false;
    memset(t, 0, sizeof(*t));
+   t->lod_bias = -(int)sgx_screen(ctx->base.screen)->core->ht_lod_down;
    t->mips = mips;
    t->mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
    t->w = w, t->h = h;
@@ -1435,19 +1436,18 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          memcpy(st->sa, block + SGXWS_HT_SA_BASE, st->n_sa * 4);
       /* its dependent samples' texture states, the units' now */
       for (unsigned k = 0; k < fs->n_deps; k++) {
-         const struct sgx_core *core = screen->core;
          struct sgxws_ht_tex t;
 
          if (!ht_texture(ctx, fs->dep_sampler[k], &t)) {
             ht_cant_sample(ctx);
             return;
          }
-         /* An explicit LOD is cut to a level: half a level more rounds it to
-          * the nearest. That moves the turn from mag to min as well, so not
-          * when those filters differ. */
-         if (fs->dep_explicit_lod[k] && core->ht_lod_bias)
-            t.lod_bias = core->ht_lod_bias +
-                         (t.mips && !t.mip_linear && t.linear == t.min_linear ? 4 : 0);
+         /* 1/8 less for the level it comes early, and as it is cut to a
+          * level, half a level more to round it to the nearest. That moves
+          * the turn from mag to min as well, so not when those filters
+          * differ. */
+         if (fs->dep_explicit_lod[k] && screen->core->ht_explicit_lod_cut)
+            t.lod_bias += t.mips && !t.mip_linear && t.linear == t.min_linear ? 3 : -1;
          sgxws_ht_tex_words(&t, st->sa + fs->dep_sa[k] - SGXWS_HT_SA_BASE);
       }
       break;

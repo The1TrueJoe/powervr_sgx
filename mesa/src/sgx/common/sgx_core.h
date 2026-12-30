@@ -140,14 +140,17 @@ struct sgx_core {
    bool ht_one_tile_ends;   /* the last-tile bit (in1 b2) isn't set on a
                                frame's only tile, so a one-tile frame's tile
                                word ends the render itself [HW] */
-   uint8_t ht_lod_bias;     /* T0's LOD bias field (b21-26) for no bias on an
-                               explicit-LOD smp, which cuts the LOD to a level
-                               [HW]; 0: as an implicit LOD's, 32 */
+   bool ht_explicit_lod_cut; /* an smp's explicit LOD, unlike an implicit
+                               one, comes 1/8 of a level early and is cut,
+                               not rounded, to a level [HW] */
    bool ht_exact_temps;     /* grant the compiled count, without padding */
    bool ht_doutu1_temps;    /* a pixel task's temporaries are granted by
                                its DOUTU words, the count's b0-4 in word 1
                                b27-31 and b5 in word 2 b0 [HW]; else (the
                                SGX530's) by the object's pixel size */
+   unsigned ht_lod_down;    /* eighths of a level each sample's LOD is
+                               lowered by (T0 b21-26 below 32): the TPU's
+                               level boundaries come that much early [HW] */
 
    /* ---- textures ---- */
    bool twiddle_square_morton; /* a twiddled level's tiles are in Morton order
