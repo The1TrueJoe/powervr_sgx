@@ -747,6 +747,7 @@ where a fact carries its own tag.
 
 `tools/tex/blitest.c` runs the transfer queue on a context it builds itself:
 no DDK library and no capture. Every word comes from `sgxtex`:
+
 - the 0xb4-byte HW transfer context (`sgxtex_xctx_words`);
 - the secondary PDS program, a DOUTU to a `nop [end]` shader;
 - the pixel-event program (the same code `tools/gen` assembles);
@@ -772,6 +773,7 @@ DDK writes for its two transfer contexts in the p64 capture; all match
 The context buffer is `{1, 0, PD (kernel), CCB, CCB control, 0 ...}` with the
 PID at word 0x2a; the DDK leaves the rest uninitialized (**unconfirmed**).
 Register it with PD offset 8. Per blit, the client:
+
 1. writes the 0x1c0-byte command at the CCB write offset:
    - words 0-15;
    - +0xa4 = 0x1c0;
@@ -783,11 +785,13 @@ Register it with PD offset 8. Per blit, the client:
 4. waits on the destination sync.
 
 Two traps:
+
 - surfaces need sync objects, so allocate them without attribs b3
   (`PVRSRV_MEM_NO_SYNCOBJ`);
 - a sync object can only be mmapped once per process.
 
 **Sources and filters.**
+
 - Twiddled (T1 layout 0) and linear (layout 3) sources take either filter.
   T0 is `001e0090` (clamp, no mips) plus `0x1400` for LINEAR.
 - Strided sources (layout 6) keep their pitch where the minification filter
@@ -801,6 +805,7 @@ the same for v). The DDK always writes (0,0), (1,0), (0,1); words 18, 20 and
 21 hold the vertices themselves, in a fixed-point form not decoded further
 (**capture**).
 A sub-rectangle copy (`sgxtex_blit_build_rect`) does three things:
+
 - sets the coordinates so destination pixel (x, y) samples source texel
   (sx − dx + x, sy − dy + y), scaled;
 - clips the PBE (words 0 and 1) to the destination rectangle;
@@ -813,6 +818,7 @@ takes the tile row length from the clip width. A 16-wide clip at x 8..23 of a
 64-wide texture wrote all 256 pixels, each to where a 16-wide texture would
 have it (256 of 256 fit that model). Full-width bands are exact. Any other
 rectangle of a twiddled texture takes three blits:
+
 1. read the texture back into a linear scratch surface;
 2. copy the rectangle into the scratch;
 3. upload the scratch.
@@ -857,6 +863,7 @@ all run on the GPU.
 The DDK never converts a render-to-texture target: it renders it in the
 layout the sampler reads (section 4; **capture**). The open driver renders
 its texture targets the same two ways (**hardware, open driver**).
+
 - **Power-of-two** sizes are rendered twiddled: PBE sideband b13, PBE pitch
   = the width, sampled as T1 layout 0.
 - **Other sizes** are rendered linear, with the pitch rounded up to 8
@@ -871,9 +878,37 @@ words work for a TA/3D render's end-of-tile program and for a transfer-queue
 blit, and render to texture is replay-proven for RGBA8888 and RGB565
 (section 4; **hardware**).
 
+**Mipmaps of a render target, on the SGX544 (hardware, open driver: superopt11, 2026-12-29).** The
+open driver's SGX544 path renders a texture target's levels as rows (the PBE writes rows; each level
+at its own offset), while a mipmapped texture is sampled twiddled from a separate sampled copy. Two
+GPU passes keep a rendered mip chain off the CPU:
+
+- glGenerateMipmap's level-to-level blits (level l to l+1 of the same B8G8R8A8 target) run as draws
+  that sample level l's rows in place, through a one-level view, LINEAR, into level l+1's rows. On the
+  A31 the levels match a 2x2 box of the level before within 1 in each channel, at 256x256, 512x128,
+  64x256, 2048x1536, 1024x1 and 512x512 (`sgx_rtmip544`).
+- The sampled copy is made from the rows by one draw a level: the program reads, for each copy word,
+  the row texel it holds (x from the odd Morton bits, y from the even ones, through a 2048-texel table
+  of the bits) and writes the copy's words as the rows of a target 2048 texels wide. Each level sampled
+  1:1 with NEAREST_MIPMAP_NEAREST gives back its rows exactly (`sgx_rtmip544`, all sizes, on the A31).
+glmark2 terrain under Weston fullscreen (it mipmaps its render targets every frame) went from about
+3100 to 1447 ms a frame on the A31 and 844 to 610 on the S4. (The Fire's "251 to about 100" of that
+round was wrong: those runs logged "the GPU is lost" and drew nothing. With the GPU working, terrain
+there is about 1400 ms a frame on the CPU path and 1620-1690 on the GPU one at 192 MHz, so on the
+Fire's single core the GPU path is about 20% slower; superopt12 step 1.)
+
+The first glGenerateMipmap of a texture gives it new storage (the state tracker), with level 0 copied
+over by resource_copy_region. Since superopt12 that copy is a 1:1 NEAREST GPU blit when the source is a
+rendered one-level 2D target and the new storage a mip chain of rows of the same format (`copy_region_gpu`,
+`SGX_RT_COPY_GPU=0` turns it off). The new level 0 is then a rendered level, so the chain's blits and the
+sampled copy after it run on the GPU too: `sgx_rtmip544` went from 67 CPU blits to none, with the same
+level checksums at all 8 sizes (the A31). The sampled copy now wants every level of the chain rendered,
+not just one.
+
 ## 12. Tear-free presentation
 
 **Back buffer plus swap blit** (**hardware**). `blitest present`:
+
 - wraps the real `/dev/fb0` the way the DDK's EGL does;
 - fills a 720×480 BGRA8888 back buffer (pitch 736);
 - blits it to fb0 on its own transfer context.
@@ -889,6 +924,7 @@ can't work.
 
 **Vsync: not established.** The display controller (VDC, 8086:2e61,
 BAR 0xdfb00000) has the i9xx layout (**hardware**, register reads):
+
 - pipe A's timing reads 857×525 total and 720×480 active (`035902cf`,
   `020c01df`);
 - pipe A's config (+0x70008) read `80000000` (enabled);
@@ -897,6 +933,7 @@ BAR 0xdfb00000) has the i9xx layout (**hardware**, register reads):
 That status is where an i9xx pipe keeps its vblank bit (b1, write 1 to
 clear; **unconfirmed** on this controller). Two cautions for anyone
 continuing (**hardware**):
+
 - A read-only scan of the whole 1 MB BAR hung the board outright, with no ping
   and a power cycle needed: holes in this window are not safe to read. Read
   only known registers.
@@ -1078,17 +1115,17 @@ minification, which still clamps to the edge.
     rule (section 1) with a third axis.
   - **A side of 1** (t = 1) is rows and slices too, a side over 1 rounded
     up to even when another side is over 1: a 49x1x4 level reads slice z
-    50 * z texels on, a 1x129x9 one 130 * z (piglit texelFetch
+    50 *z texels on, a 1x129x9 one 130* z (piglit texelFetch
     `sampler3D` size sweeps, 98x1x9 to 98x3x9 at level 1 and 1x129x9 at
     level 0, read the next texels over when the slices were w * h apart).
     One slice deep, it is section 1's rule.
   - **Levels follow one another with no padding** (`.lod`, 8x8x8, 4x4x16,
-    16x4x4, 32x32x2: level 1 at w * h * d texels, and so on down to 1x1x1).
+    16x4x4, 32x32x2: level 1 at w *h* d texels, and so on down to 1x1x1).
     A level's depth halves with it, to 1.
   - **NPOT volumes** are addressed in their rounded-up cubes (12x4x6 is
     cubes of 4, three across and two deep), with the coordinate scaled by
     the real size: a texel center reads its texel. But the sampler puts the
-    next level only w * h * d texels on (12x4x6: level 1 at 288, inside
+    next level only w *h* d texels on (12x4x6: level 1 at 288, inside
     level 0's cubes, which reach texel 351), so an NPOT volume's levels
     overlap where the sampler mipmaps through them. The driver stores an
     NPOT volume's levels apart, each in its cubes, and samples one level of
@@ -1312,7 +1349,7 @@ until it is confirmed.
 - Rendering into a volume's layer (glFramebufferTextureLayer): render the
   slice into a 2D scratch target and put it into the volume afterwards, or
   find a PBE mode that writes the volume order.
-- An NPOT volume's mipmaps: the sampler's level offsets (w * h * d texels)
+- An NPOT volume's mipmaps: the sampler's level offsets (w *h* d texels)
   overlap the levels' cubes; a level-offset or layout field that changes
   this isn't known. The program picks the level instead (`npot_levels`).
 

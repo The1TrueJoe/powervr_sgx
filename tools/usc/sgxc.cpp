@@ -265,8 +265,13 @@ main(int argc, char **argv)
    memset(&opts, 0, sizeof(opts));
    bool lowp16 = false, driver_uniforms = false, info = false, host_tiled = false;
    unsigned glsl_version = 100;
-   while ((c = getopt(argc, argv, "vpFLDMHPJS2C:G:B:U:u:a:s:o:V:")) != -1) {
+   while ((c = getopt(argc, argv, "vpFLDMHPJ2SC:G:B:U:u:a:s:o:V:")) != -1) {
       switch (c) {
+      case '2':                                     /* the SGX544 (USSE2) backend, as the driver sets it up */
+         opts.usse2 = true;
+         if (!opts.core)
+            opts.core = sgx_core_by_name("SGX544");
+         break;
       case 'C':                                     /* the core */
          if (!(opts.core = sgx_core_by_name(optarg))) {
             fprintf(stderr, "sgxc: -C: no core '%s' (sgx_core.c)\n", optarg);
@@ -275,7 +280,6 @@ main(int argc, char **argv)
          host_tiled = opts.core->host_tiled;
          break;
       case 'S': info = true; break;                 /* prefix.<stage>.info too */
-      case '2': opts.usse2 = true; break;           /* the SGX544 (USSE2) backend */
       case 'F': opts.front_sa = 5; break;   /* gl_FrontFacing as the gallium driver reads it */
       case 'L': driver_uniforms = true; break;
       case 'D': opts.driver_consts = opts.pds_samples_alone = true; break; /* our driver: its constant formats, PDS samples without the plain iteration */
@@ -299,7 +303,7 @@ main(int argc, char **argv)
       case 's': named(&pins, SGX_LAYOUT_SAMPLER, optarg); break;
       case 'o': prefix = optarg; break;
       default:
-         fprintf(stderr, "usage: sgxc [-v] [-p] [-C core] [-S] [-L] [-D] [-M] [-2] [-G version] [-U k] [-B unitmask] [-H] [-P] [-V slot=fmt] [-u name=k] [-a name=slot] [-s name=unit] -o prefix a.vert b.frag\n");
+         fprintf(stderr, "usage: sgxc [-v] [-p] [-C core] [-S] [-2] [-L] [-D] [-M] [-G version] [-U k] [-B unitmask] [-H] [-P] [-V slot=fmt] [-u name=k] [-a name=slot] [-s name=unit] -o prefix a.vert b.frag\n");
          return 2;
       }
    }

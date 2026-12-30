@@ -75,6 +75,9 @@ struct sgx544_code_heap {
 #define SGX544_NOP_TASK_WORDS       4u
 #define SGX544_END_TASK_WORDS       2u
 #define SGX544_EOT_TASK_WORDS       (2u * (1u + SGX544_EOT_REGS + 1u))
+/* an end-of-tile task of several targets (sgx544_eot_task_targets): its emits, each limm r0-r5 and the
+ * emit, after the first word pair */
+#define SGX544_EOT_TARGETS_TASK_WORDS (2u * (1u + SGX544_EOT_EMITS_MAX * (SGX544_EOT_REGS + 1u)))
 #define SGX544_EOR_TASK_WORDS       (2u * (1u + SGX544_EOR_REGS + 1u))
 #define SGX544_SECONDARY_DATA_ROWS  1u
 #define SGX544_SECONDARY_WORDS      (SGX544_PDS_ROW_WORDS * SGX544_SECONDARY_DATA_ROWS + 2u)
@@ -107,8 +110,12 @@ struct sgx544_code_heap {
 #define SGX544_TA_ATTRS_MAX         (SGX544_TA_STREAMS_MAX * SGX544_TA_STREAM_ATTRS_MAX)
 /* the vertex task registers an attribute takes, whatever dwords it is fetched as */
 #define SGX544_VTX_ATTR_REGS        4u
+/* the index masks one vertex program's streams may AND their index with (struct
+ * sgx544_vertex_stream index_mask): DS1 words after the strides */
+#define SGX544_VERTEX_PDS_MASKS_MAX 2u
+/* (a masked stream's AND is a third code word) */
 #define SGX544_VERTEX_PDS_WORDS_MAX (SGX544_PDS_ROW_WORDS * (SGX544_TA_STREAMS_MAX + 1u) + \
-                                     2u * SGX544_TA_STREAMS_MAX + 2u)
+                                     3u * SGX544_TA_STREAMS_MAX + 2u)
 /* the terminate frame: the empty update, three updates, the terminate, the
  * end */
 #define SGX544_TA_TERM_FRAME_WORDS  (SGX544_VDM_ENTRY_WORDS * \
@@ -126,6 +133,10 @@ struct sgx544_vertex_stream {
    uint32_t stride;    /* bytes from one vertex to the next */
    unsigned dwords;    /* dwords a vertex */
    unsigned reg;       /* the first PA register they land in */
+   /* 0: the index as it is; else the index ANDed with it first (a batch of instances whose
+    * indices are instance << k | vertex: the vertex's bits, or the instance's with the stride
+    * times 2^k) */
+   uint32_t index_mask;
 };
 
 /* ---- the builders ---- */
@@ -217,8 +228,38 @@ bool sgx544_object(const uint32_t pds_words[SGX544_OBJ_PDS_WORDS], unsigned temp
  * with 4 samples each pixel's are averaged */
 unsigned sgx544_eot_task(uint32_t dst_va, unsigned w, unsigned h, unsigned pitch, unsigned samples,
                          uint32_t out[SGX544_EOT_TASK_WORDS]);
+/* a target of an end-of-tile task of several (sgx544_eot_task_targets) */
+struct sgx544_eot_target {
+   uint32_t va;
+   unsigned pitch; /* in pixels, a multiple of 2 */
+};
+/* the end-of-tile task storing each tile's o0 to n targets of w x h, one PBE emit each (padded with an
+ * empty emit to an odd count: SGX544_EMIT_HI_END_FLAG's comment), 1 sample; its words, 0 when n is
+ * 0 or the emits pass SGX544_EOT_EMITS_MAX */
+unsigned sgx544_eot_task_targets(const struct sgx544_eot_target *t, unsigned n, unsigned w, unsigned h,
+                                 uint32_t out[SGX544_EOT_TARGETS_TASK_WORDS]);
 /* the end-of-render task */
 unsigned sgx544_eor_task(uint32_t out[SGX544_EOR_TASK_WORDS]);
+
+/*
+ * A hand-written probe task (SGX544_PROBE_PIXEL, SGX544_PROBE_EOT: sgx544-a31.md "Several color
+ * targets"), read from a file of lines, '#' and a blank to the end of a line a comment:
+ *   LO HI                   one instruction's two words in hex, low first
+ *   limm REG VALUE [FLAGS]  `limm REG, #VALUE FLAGS` (REG r5, o1, pa4, ...); VALUE terms joined
+ *                           by '|' or '+': hex numbers and the names RT (the render's target),
+ *                           RT2 to RT5 (the targets of the one to four renders before it,
+ *                           latest first), EXT (the extents word,
+ *                           width - 1 | height - 1 << 12) and HPITCH (the pitch in pixels / 2 - 1)
+ *   asm TEXT                one instruction in the assembler's text
+ * Its words into out (at most max), or 0 when the file or a line is wrong (said).
+ */
+#define SGX544_PROBE_PREV_TARGETS 4u
+struct sgx544_probe_names {
+   uint32_t rt, prev[SGX544_PROBE_PREV_TARGETS], ext, hpitch;
+};
+#define SGX544_PROBE_TASK_WORDS_MAX 256u
+unsigned sgx544_probe_task(const char *path, const struct sgx544_probe_names *v, uint32_t *out,
+                           unsigned max);
 /* the second store task (SGX544_STORE2_*): the end-of-tile task with r4 = 1 and r5 = 0 */
 unsigned sgx544_store2_task(uint32_t dst_va, unsigned w, unsigned h, unsigned pitch,
                             uint32_t out[SGX544_EOT_TASK_WORDS]);
@@ -259,6 +300,8 @@ unsigned sgx544_nop_task(uint32_t out[SGX544_NOP_TASK_WORDS]);
 uint32_t sgx544_o0_word(uint32_t argb, unsigned chan);
 /* argb: the target's BGRA8888 word */
 unsigned sgx544_clear_program(uint32_t argb, uint32_t out[SGX544_CLEAR_PROGRAM_WORDS]);
+/* the nops after a pixel program's end (SGX544_CLEAR_PROGRAM_TAIL_NOPS), their word count */
+unsigned sgx544_tail_nops(uint32_t out[2u * SGX544_CLEAR_PROGRAM_TAIL_NOPS]);
 /* The background load's pixel task, for a render that doesn't start with a color clear: the
  * background's primary iterates the pixel's position (SGX544_LOAD_POS_SET: x, y at pixel
  * centers in the target's row order) into pa0-pa1, and the task reads the target's own memory
@@ -317,6 +360,9 @@ struct sgx544_sample {
     * the one DOUTI also iterates set iter_set (iter_comps components, F16) into the
     * registers before the sample's (probable): one sample only in either case */
    bool f16, iterate;
+   /* the sample returns F32 (four pa registers): the second of two beside a varying the first's
+    * DOUTI iterates (pds_two_samples; set by the recorder for both) */
+   bool f32;
    bool iter_f16; /* with iterate: the varying is F16 (mediump), else F32 and the sample returns F32 */
    uint8_t iter_set, iter_comps;
    uint32_t tex[SGX544_TEX_WORDS_PER_SAMPLE];
@@ -353,6 +399,8 @@ unsigned sgx544_primary_merged(uint32_t task_w0, const struct sgx544_iter *it, u
                                unsigned *data_words);
 /* a primary program's state word: the address and its data words over 4 */
 uint32_t sgx544_pds_sized_word(uint32_t pds_va, unsigned data_words);
+/* the state word of a primary of n_iters plain iterations (sgx544_primary_iterated) */
+uint32_t sgx544_pds_iterated_word(uint32_t pds_va, unsigned n_iters);
 
 /* ---- the TA stage's builders ---- */
 
@@ -554,6 +602,10 @@ struct sgx544_frame {
    /* SGX_DEBUG=norgncache, nostreamcache: off, the region array and the tile streams are
     * built afresh every frame; on, a frame like the last one keeps them (rgn_kept, streams_kept) */
    bool reuse_region, reuse_streams;
+   /* a probed render (SGX544_PROBE_FROM): bits set and cleared in the background's pixel control
+    * word, and the end-of-tile task's temporaries (0: SGX544_EOT_TEMPS) */
+   uint32_t probe_pctl_or, probe_pctl_clear;
+   unsigned probe_eot_temps;
 
    /* what the stages write, for the caller to put at va */
    uint32_t bg[SGX544_BG_WORDS];

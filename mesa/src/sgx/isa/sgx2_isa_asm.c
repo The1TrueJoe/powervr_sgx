@@ -58,7 +58,9 @@ static const char *const emit_tgt[] = {"t0", "t1", "t2", "t3"};
 static const char *const smp_dim[] = {"1d", "2d", "3d", "dim3"};
 static const char *const smp_lod[] = {NULL, "bias", "lod", "grad"};
 static const char *const smp_cfmt[] = {NULL, "f16", "c10", "cfmt3"};
-static const char *const move_sel[] = {"x", "y", "z", "w"};
+/* the lane move's masks (sgx2.xml #m07-mask), x y z w = bits 0-3 */
+static const char *const lmov_mask[] = {"none", "x",  "y",  "xy",  "z",  "xz",  "yz",  "xyz",
+                                        "w",    "xw", "yw", "xyw", "zw", "xzw", "yzw", "xyzw"};
 
 static const char *const test_alu[64] = {
    [0x00] = "fadd",    [0x03] = "fsubflr", [0x04] = "frcp",
@@ -179,8 +181,13 @@ counts_pairs(const struct sgx2_isa_instr *I, unsigned k,
    }
    if (I->opc == SGX2_ISA_OPC_SMP)
       return k != 0; /* the destination is a register number, the sources count pairs */
-   if (I->opc == SGX2_ISA_OPC_LDR)
-      return k == 0 && o->file == SGX2_ISA_FILE_R; /* the destination counts pairs */
+   /* fdual.mul's destination is a pair (l21-27 = n writes r(2n), r(2n + 1)) */
+   if (I->opc == SGX2_ISA_OPC_FDUAL)
+      return k == 0 && I->fdual.pop == SGX2_ISA_FDUAL_POP_VAL_MUL && o->file == SGX2_ISA_FILE_R;
+   /* emit.t2: the control word, the program's address and the third word
+    * are r(2n) (hardware, usse2-isa.md "Round 3") */
+   if (I->opc == SGX2_ISA_OPC_EMIT)
+      return I->tgt == SGX2_ISA_EMIT_TGT_VAL_T2 && k != 0 && o->file == SGX2_ISA_FILE_R;
    return pairs_r(I, k) && o->file == SGX2_ISA_FILE_R;
 }
 
@@ -190,6 +197,9 @@ counts_pairs(const struct sgx2_isa_instr *I, unsigned k,
  * lane selects and write mask.
  */
 #define SWIZZLE_CHARS "xyzw0567"
+/* class 0x02's B selects, by code: B's lanes, then 0.0, 1.0, 2.0 and 0.5 */
+#define F16_BSEL_CHARS "xyzw012h"
+#define F16_BSEL_CONST_CHARS "012h"
 /* fmad4's code suffix (p4, a pattern): the letter, then the number */
 #define FMAD_CODE_CHAR 'p'
 
@@ -251,7 +261,7 @@ parse_operand(struct asm_ctx *c, char *s, struct sgx2_isa_src *o)
       else if (!strcmp(sfx, "_"))
          o->lane = SGX2_ISA_LANE_NONE;
       else if (!o->sfx[0] && strlen(sfx) < sizeof(o->sfx) &&
-               (strspn(sfx, SWIZZLE_CHARS) == strlen(sfx) ||
+               (strspn(sfx, SWIZZLE_CHARS F16_BSEL_CONST_CHARS) == strlen(sfx) ||
                 (sfx[0] == FMAD_CODE_CHAR && sfx[1] &&
                  strspn(sfx + 1, "0123456789") == strlen(sfx + 1))))
          /* a swizzle or a mask, or fmad4's code (p4): the forms that take one read it */
@@ -366,6 +376,7 @@ is_lowp(enum sgx2_isa_opc opc)
    case SGX2_ISA_OPC_DOT3S:
    case SGX2_ISA_OPC_DOT4S:
    case SGX2_ISA_OPC_FPMA:
+   case SGX2_ISA_OPC_IMA8:
       return true;
    default:
       return false;
@@ -398,6 +409,7 @@ is_pair_form(enum sgx2_isa_opc opc)
    switch (sgx2_isa_opc_class(opc)) {
    case SGX2_ISA_CLASS_VAL_FMA:
    case SGX2_ISA_CLASS_VAL_FALU:
+   case SGX2_ISA_CLASS_VAL_F16:
    case SGX2_ISA_CLASS_VAL_FDP:
    case SGX2_ISA_CLASS_VAL_FSCALAR:
    case SGX2_ISA_CLASS_VAL_MOVE:
@@ -500,6 +512,9 @@ static const char *const ima8_c1[] = {"s1", "s1a"};
 static const char *const ima8_c2[] = {"s2", "s2a"};
 static const char *const ima8_a0[] = {"s0a", "s1a"};
 static const char *const ops4[] = {"add", "sub", "min", "max"};
+/* fdual's ops (sgx2.xml #fdual2-pop and #fdual2-sop) */
+static const char *const fdual_pop[] = {"op0", "dp3", "ssq", "mul", "mad", "add", "mul1", "sub"};
+static const char *const fdual_sop[] = {"mad", "dp3", "ssq", "mul", "add", "mov", "rsq", "rcp"};
 
 /* Bracket items: "name" or "name=value". */
 static bool
@@ -513,6 +528,30 @@ parse_item(struct asm_ctx *c, struct sgx2_isa_instr *I, char *item)
       val = eq + 1;
       if (!parse_int(val, &v))
          v = -1;
+   }
+
+   /* class 0x02's A swizzle by its code, for the codes without a known one */
+   if (sgx2_isa_opc_class(I->opc) == SGX2_ISA_CLASS_VAL_F16 &&
+       !strcmp(item, "asw") && eq && v >= 0)
+      return (v <= SGX2_ISA_F16_ASW_MAX && STORE(I->f16.asw, v)) ||
+             fail(c, "%s doesn't fit its field", val);
+
+   /* the lane move's items (class 0x07, move and movp) */
+   if (I->opc == SGX2_ISA_OPC_MOVE || I->opc == SGX2_ISA_OPC_MOVP) {
+#define FLAG(name, field)                                                     \
+   if (!strcmp(item, name) && !eq) { I->lmov.field = true; return true; }
+#define VAL(name, field)                                                      \
+   if (!strcmp(item, name) && eq && v >= 0)                                    \
+      return STORE(I->lmov.field, v) || fail(c, "%s doesn't fit its field", val);
+      VAL("db", db) VAL("d", d) VAL("sb", sb) VAL("rpt", rpt)
+      FLAG("f16", f16) FLAG("end", end) FLAG("stop", stop)
+      if (I->opc == SGX2_ISA_OPC_MOVE) {
+         VAL("sv", sv) VAL("c", c) FLAG("x1", x1)
+      } else {
+         VAL("s", sv)
+      }
+#undef FLAG
+#undef VAL
    }
 
    /* the bits with no known meaning, by their names in this class (first:
@@ -545,12 +584,24 @@ parse_item(struct asm_ctx *c, struct sgx2_isa_instr *I, char *item)
    FLAG("h13", h13)
    VAL("drc", drc) VAL("chan", chan) VAL("rot", rot) VAL("h12_15", h12_15)
    VAL("lim0", lim[0]) VAL("lim1", lim[1]) VAL("lim2", lim[2])
+   VAL("am0", am4[0]) VAL("am1", am4[1]) VAL("am2", am4[2]) VAL("am3", am4[3])
+   FLAG("s0f13", s0f13)
+   VAL("ai", fdual.ai) VAL("asw", fdual.asw) VAL("bi", fdual.bi)
+   VAL("bsw", fdual.bsw) VAL("sd", fdual.sd) VAL("smask", fdual.smask)
+   VAL("route", fdual.route) FLAG("neg", fdual.neg)
 #undef FLAG
 #undef VAL
    /* clang-format on */
 
+   /* the bitwise classes' h21 only (no effect seen on the hardware) */
+   if (is_bitwise(I->opc) && !strcmp(item, "h21") && !eq)
+      return I->h21 = true;
+
    /* emit's fields only, so no other form grows a spelling the encoder
     * would drop */
+   /* idf's h14 (path=1 counts against an event task's ten) */
+   if (I->opc == SGX2_ISA_OPC_IDF && !strcmp(item, "path") && eq && v >= 0)
+      return (v <= 1 && STORE(I->path, v)) || fail(c, "%s doesn't fit its field", val);
    if (I->opc == SGX2_ISA_OPC_WDF && !strcmp(item, "texf32") && !eq) {
       I->tex_f32 = true;
       return true;
@@ -562,20 +613,12 @@ parse_item(struct asm_ctx *c, struct sgx2_isa_instr *I, char *item)
    if (!strcmp(item, name) && eq && v >= 0)                                    \
       return STORE(I->field, v) || fail(c, "%s doesn't fit its field", val);
       FLAG("f10", f10) FLAG("f12", f12) FLAG("f13", f13)
-      FLAG("f3_20", f3_20)
+      FLAG("f3_20", f3_20) FLAG("sa", emit_sa)
       VAL("n", n) VAL("imm", imm)
 #undef FLAG
 #undef VAL
    }
 
-   /* the vector move's slot only, for the same reason */
-   if (I->opc == SGX2_ISA_OPC_MOVE) {
-#define VAL(name, field)                                                      \
-   if (!strcmp(item, name) && eq && v >= 0)                                    \
-      return STORE(I->field, v) || fail(c, "%s doesn't fit its field", val);
-      VAL("slot", slot)
-#undef VAL
-   }
 
    /* phas.i's wait, and its end (the phas.i.end form) */
    if ((I->opc == SGX2_ISA_OPC_PHAS_I || I->opc == SGX2_ISA_OPC_PHAS_I_END) && !strcmp(item, "wait") &&
@@ -587,13 +630,15 @@ parse_item(struct asm_ctx *c, struct sgx2_isa_instr *I, char *item)
       return true;
    }
    /* atst8's h18 ends its phase (the stock discard program) */
-   if (I->opc == SGX2_ISA_OPC_ATST8 && !strcmp(item, "end") && !eq)
+   if ((I->opc == SGX2_ISA_OPC_ATST8 || I->opc == SGX2_ISA_OPC_DEPTHF) && !strcmp(item, "end") &&
+       !eq)
       return I->end_guess = true;
 
-   /* h18 is confirmed as the end flag in nop and emit (usse2-isa.md;
-    * sgx544-a31.md for the emit that ends a task) */
+   /* h18 is confirmed as the end flag in nop, emit and the pack (usse2-isa.md;
+    * sgx544-a31.md "TA bring-up" for the emit that ends a task) */
    if (!strcmp(item, "end") && !eq &&
-       (I->opc == SGX2_ISA_OPC_NOP || I->opc == SGX2_ISA_OPC_EMIT))
+       (I->opc == SGX2_ISA_OPC_NOP || I->opc == SGX2_ISA_OPC_EMIT ||
+        I->opc == SGX2_ISA_OPC_PCK))
       return I->end_guess = true;
 
    if (!strcmp(item, "nodst") && eq && v >= 0) {
@@ -670,7 +715,7 @@ parse_item(struct asm_ctx *c, struct sgx2_isa_instr *I, char *item)
       bool sop3x = I->opc == SGX2_ISA_OPC_SOP3X;
       bool dot = I->opc == SGX2_ISA_OPC_DOT3 || I->opc == SGX2_ISA_OPC_DOT4 ||
                  I->opc == SGX2_ISA_OPC_DOT3S || I->opc == SGX2_ISA_OPC_DOT4S;
-      bool ima8 = I->opc == SGX2_ISA_OPC_FPMA;
+      bool ima8 = I->opc == SGX2_ISA_OPC_FPMA || I->opc == SGX2_ISA_OPC_IMA8;
 
       if (!eq) {
          static const struct {
@@ -809,7 +854,10 @@ parse_item(struct asm_ctx *c, struct sgx2_isa_instr *I, char *item)
 
 /*
  * Operand patterns: D dst, 0/1/2 src slots, P pdst (pN), T #target,
- * L smlsi operand, M #imm (limm), R a raw hex word (unknown).
+ * L smlsi operand, V a MOE value (smoa, smr, smbo, imo: #n, 10 or 12 bits),
+ * K a lock number (#0-#7), M #imm (limm), R a raw hex word (unknown), X a core
+ * register index (#imm into imm, or a register into src2: ldr, str), Y str's
+ * data (a register, or #imm, into src1).
  */
 static bool
 parse_operands(struct asm_ctx *c, struct sgx2_isa_instr *I, const char *pat,
@@ -867,6 +915,20 @@ parse_operands(struct asm_ctx *c, struct sgx2_isa_instr *I, const char *pat,
             I->v[vi++] = v & SGX2_ISA_SMLSI_STEP_MASK;
          }
          break;
+      case 'V':
+         if (!parse_hash(c, s, &v))
+            return false;
+         if (v < SGX2_ISA_MOE_VALUE_MIN || v > SGX2_ISA_MOE_VALUE_MAX)
+            return fail(c, "%s doesn't fit its field", s);
+         I->v[vi++] = v;
+         break;
+      case 'K':
+         if (!parse_hash(c, s, &v))
+            return false;
+         if (v < 0 || v >= SGX2_ISA_LOCKS)
+            return fail(c, "%s is not a lock (#0-#7)", s);
+         I->n = v;
+         break;
       case 'N':
          if (!parse_hash(c, s, &v))
             return false;
@@ -880,6 +942,21 @@ parse_operands(struct asm_ctx *c, struct sgx2_isa_instr *I, const char *pat,
          break;
       case 'R':
          if (!parse_raw(c, s, &raw[ri++]))
+            return false;
+         break;
+      case 'X':
+         if (*s == '#') {
+            if (!parse_hash(c, s, &v))
+               return false;
+            if (v < 0 || v > SGX2_ISA_CREG_INDEX_MAX)
+               return fail(c, "%s doesn't fit its field", s);
+            I->imm = (uint32_t)v;
+         } else if (!parse_operand(c, s, &I->src[2])) {
+            return false;
+         }
+         break;
+      case 'Y':
+         if (!parse_operand(c, s, &I->src[1]))
             return false;
          break;
       default:
@@ -906,14 +983,25 @@ static const struct {
    {"wdf", SGX2_ISA_OPC_WDF, ""},        {"limm", SGX2_ISA_OPC_LIMM, "DM"},
    {"smlsi", SGX2_ISA_OPC_SMLSI, "LLLL"},
    {"fa440700", SGX2_ISA_OPC_FA440700, ""}, {"atst8", SGX2_ISA_OPC_ATST8, "D012"},
-   {"f8200000", SGX2_ISA_OPC_F8200000, ""},
-   {"ldr", SGX2_ISA_OPC_LDR, "DM"},      {"str", SGX2_ISA_OPC_STR, "M1"},
+   {"depthf", SGX2_ISA_OPC_DEPTHF, "012"},
+   {"suspend", SGX2_ISA_OPC_SUSPEND, ""}, {"idf", SGX2_ISA_OPC_IDF, ""},
+   {"lock", SGX2_ISA_OPC_LOCK, "K"},     {"release", SGX2_ISA_OPC_RELEASE, "K"},
+   {"smoa", SGX2_ISA_OPC_SMOA, "VVVV"},  {"smr", SGX2_ISA_OPC_SMR, "VVVV"},
+   {"smbo", SGX2_ISA_OPC_SMBO, "VVVV"},  {"imo", SGX2_ISA_OPC_IMO, "VVVV"},
+   {"ima8", SGX2_ISA_OPC_IMA8, "D012"},  {"adif", SGX2_ISA_OPC_ADIF, "D12"},
+   {"adifsum", SGX2_ISA_OPC_ADIFSUM, "D012"}, {"rlp", SGX2_ISA_OPC_RLP, "D1P"},
+   {"setl", SGX2_ISA_OPC_SETL, "1"},     {"savl", SGX2_ISA_OPC_SAVL, "D"},
+   {"ldr", SGX2_ISA_OPC_LDR, "DX"},      {"str", SGX2_ISA_OPC_STR, "XY"},
    {"fma", SGX2_ISA_OPC_FMA, "D012"},
    {"fmul", SGX2_ISA_OPC_FMUL, "D21"},   {"fadd", SGX2_ISA_OPC_FADD, "D21"},
+   {"fmul16", SGX2_ISA_OPC_FMUL16, "D01"}, {"fadd16", SGX2_ISA_OPC_FADD16, "D01"},
+   {"fsubfl16", SGX2_ISA_OPC_FSUBFL16, "D01"}, {"fsub16b", SGX2_ISA_OPC_FSUB16B, "D01"},
+   {"fsub16", SGX2_ISA_OPC_FSUB16, "D01"}, {"fmin16", SGX2_ISA_OPC_FMIN16, "D01"},
+   {"fmax16", SGX2_ISA_OPC_FMAX16, "D01"}, {"fdp4_16", SGX2_ISA_OPC_FDP4_16, "D01"},
    {"fsub", SGX2_ISA_OPC_FSUB, "D21"},   {"ffrc", SGX2_ISA_OPC_FFRC, "D21"},
    {"fdsx", SGX2_ISA_OPC_FDSX, "D21"},   {"fdsy", SGX2_ISA_OPC_FDSY, "D21"},
    {"fmin", SGX2_ISA_OPC_FMIN, "D21"},   {"fmax", SGX2_ISA_OPC_FMAX, "D21"},
-   {"fop7", SGX2_ISA_OPC_FOP7, "D21"},   {"frcp", SGX2_ISA_OPC_FRCP, "D1"},
+   {"fdp2", SGX2_ISA_OPC_FDP2, "D21"},   {"frcp", SGX2_ISA_OPC_FRCP, "D1"},
    {"frsq", SGX2_ISA_OPC_FRSQ, "D1"},    {"flog2", SGX2_ISA_OPC_FLOG2, "D1"},
    {"fexp2", SGX2_ISA_OPC_FEXP2, "D1"},
    {"fdp3", SGX2_ISA_OPC_FDP, "D01"},    {"fdp4", SGX2_ISA_OPC_FDP, "D01"},
@@ -938,13 +1026,22 @@ has_pred(enum sgx2_isa_opc opc)
    case SGX2_ISA_OPC_WDF:
    case SGX2_ISA_OPC_EMIT:
    case SGX2_ISA_OPC_FA440700:
-   case SGX2_ISA_OPC_F8200000:
+   case SGX2_ISA_OPC_SUSPEND:
+   case SGX2_ISA_OPC_IDF:
+   case SGX2_ISA_OPC_LOCK:
+   case SGX2_ISA_OPC_RELEASE:
+   case SGX2_ISA_OPC_SMOA:
+   case SGX2_ISA_OPC_SMR:
+   case SGX2_ISA_OPC_SMBO:
+   case SGX2_ISA_OPC_IMO:
+   case SGX2_ISA_OPC_FDUAL:
    case SGX2_ISA_OPC_PHAS_I:
    case SGX2_ISA_OPC_PHAS_I_END:
    case SGX2_ISA_OPC_LDR:
-   case SGX2_ISA_OPC_STR:
+   case SGX2_ISA_OPC_LDR_R:
    case SGX2_ISA_OPC_SMLSI:
    case SGX2_ISA_OPC_MOVE:
+   case SGX2_ISA_OPC_MOVP:
    case SGX2_ISA_OPC_SEL:
       return false;
    default:
@@ -1146,6 +1243,84 @@ c03ab_operands(struct asm_ctx *c, struct sgx2_isa_instr *I)
    a->sfx[0] = x->sfx[0] = '\0';
    return true;
 }
+
+/* The destination's four-lane write mask (.xz, ._, nothing for all) into wmask. */
+static bool
+parse_mask4(struct asm_ctx *c, struct sgx2_isa_instr *I)
+{
+   struct sgx2_isa_src *d = &I->dst;
+
+   if (d->sfx[0]) {
+      /* the lanes written, in order: .xz */
+      unsigned last = 0;
+      I->wmask = 0;
+      for (const char *p = d->sfx; *p; p++) {
+         const char *ch = strchr("xyzw", *p);
+         unsigned bit = ch ? BIT(ch - "xyzw") : 0;
+         if (!bit || bit <= last)
+            return fail(c, "bad write mask '%s'", d->sfx);
+         I->wmask |= bit;
+         last = bit;
+      }
+   } else {
+      static const uint8_t lane_mask[] = {
+         [SGX2_ISA_LANE_XY] = SGX2_ISA_MOVE_WMASK_VAL_XYZW,
+         [SGX2_ISA_LANE_X] = BIT(0),
+         [SGX2_ISA_LANE_Y] = BIT(1),
+         [SGX2_ISA_LANE_NONE] = 0,
+      };
+      I->wmask = lane_mask[d->lane];
+   }
+   d->sfx[0] = '\0';
+   d->lane = SGX2_ISA_LANE_XY;
+   return true;
+}
+
+/* class 0x02's A swizzles with a known code (sgx2.xml #f16-asw) */
+static const char *const f16_asw[] = {
+   [SGX2_ISA_F16_ASW_VAL_XXXX] = "xxxx",
+   [SGX2_ISA_F16_ASW_VAL_XYZW] = "xyzw",
+   [SGX2_ISA_F16_ASW_VAL_YZWW] = "yzww",
+   [SGX2_ISA_F16_ASW_VAL_YZXZ] = "yzxz",
+};
+
+/*
+ * Class 0x02's ops (fmul16 fadd16 fsubfl16 fsub16b fsub16 fmin16 fmax16
+ * fdp4_16) dst.mask, A.swizzle, B.selects: three pairs. A takes one of the
+ * swizzles above (none: xyzw, or asw=n's code), - and | |; B a select per
+ * lane, its lanes or 0 1 2 h (none: xyzw), and | |.
+ */
+static bool
+f16_operands(struct asm_ctx *c, struct sgx2_isa_instr *I)
+{
+   struct sgx2_isa_src *d = &I->dst, *a = &I->src[0], *b = &I->src[1];
+
+   if (!pair_operand(c, d, false, "the destination") || !pair_operand(c, a, false, "A") ||
+       !pair_operand(c, b, false, "B"))
+      return false;
+   if (d->neg || d->abs || d->lane == SGX2_ISA_LANE_VY)
+      return fail(c, "the destination takes a write mask only%s", "");
+   if (!parse_mask4(c, I))
+      return false;
+   if (a->lane != SGX2_ISA_LANE_XY)
+      return fail(c, "A takes a four-lane swizzle (r0.xyzw)%s", "");
+   if (a->sfx[0]) {
+      int code = LOOKUP(f16_asw, a->sfx);
+      if (code < 0)
+         return fail(c, "A's swizzle '%s' has no known code", a->sfx);
+      if (I->f16.asw != SGX2_ISA_F16_ASW_VAL_XYZW)
+         return fail(c, "A takes a swizzle or asw=n, not both%s", "");
+      I->f16.asw = code;
+   }
+   if (b->neg)
+      return fail(c, "B has no negate%s", "");
+   if (b->lane != SGX2_ISA_LANE_XY ||
+       !parse_sels(b->sfx[0] ? b->sfx : "xyzw", F16_BSEL_CHARS, I->sel))
+      return fail(c, "B takes four selects of x y z w 0 1 2 h, not '%s'", b->sfx);
+   a->sfx[0] = b->sfx[0] = '\0';
+   return true;
+}
+
 /*
  * pck / vmov dst.mask, xy.swizzle, zw; movi i<n>.mask, ...: the destination
  * is one register (r, o, pa or b3_; movi's i0-i3 is r124-r127), its suffix
@@ -1174,27 +1349,8 @@ move_operands(struct asm_ctx *c, struct sgx2_isa_instr *I, bool movi)
    if (d->neg || d->abs || d->fmt || d->lane == SGX2_ISA_LANE_VY)
       return fail(c, "the destination takes a write mask only%s", "");
 
-   if (d->sfx[0]) {
-      /* the lanes written, in order: .xz */
-      unsigned last = 0;
-      I->wmask = 0;
-      for (const char *p = d->sfx; *p; p++) {
-         const char *ch = strchr("xyzw", *p);
-         unsigned bit = ch ? BIT(ch - "xyzw") : 0;
-         if (!bit || bit <= last)
-            return fail(c, "bad write mask '%s'", d->sfx);
-         I->wmask |= bit;
-         last = bit;
-      }
-   } else {
-      static const uint8_t lane_mask[] = {
-         [SGX2_ISA_LANE_XY] = SGX2_ISA_MOVE_WMASK_VAL_XYZW,
-         [SGX2_ISA_LANE_X] = BIT(0),
-         [SGX2_ISA_LANE_Y] = BIT(1),
-         [SGX2_ISA_LANE_NONE] = 0,
-      };
-      I->wmask = lane_mask[d->lane];
-   }
+   if (!parse_mask4(c, I))
+      return false;
 
    if (!pair_operand(c, xy, false, "the x,y source") ||
        !pair_operand(c, zw, false, "the z,w source"))
@@ -1208,8 +1364,7 @@ move_operands(struct asm_ctx *c, struct sgx2_isa_instr *I, bool movi)
       return fail(c, "the z,w source takes no suffix%s", "");
    if (I->src[0].file != SGX2_ISA_FILE_NONE)
       return fail(c, "a move has two sources%s", "");
-   d->sfx[0] = xy->sfx[0] = '\0';
-   d->lane = SGX2_ISA_LANE_XY;
+   xy->sfx[0] = '\0';
    return true;
 }
 
@@ -1236,6 +1391,8 @@ pair_operands(struct asm_ctx *c, struct sgx2_isa_instr *I, bool movi, bool fmad)
 
    if (sgx2_isa_opc_class(I->opc) == SGX2_ISA_CLASS_VAL_MOVE)
       return move_operands(c, I, movi);
+   if (sgx2_isa_opc_class(I->opc) == SGX2_ISA_CLASS_VAL_F16)
+      return f16_operands(c, I);
    if (!pair_operand(c, d, false, "the destination"))
       return false;
    if (d->neg || d->abs || d->lane == SGX2_ISA_LANE_VY || d->sfx[0])
@@ -1372,12 +1529,24 @@ parse_line(const char *line, struct sgx2_isa_instr *I, char *err,
          I->inv = is_bitwise(I->opc);
          I->sgn = is_int(I->opc);
       }
+      if (sgx2_isa_opc_class(I->opc) == SGX2_ISA_CLASS_VAL_F16)
+         I->f16.asw = SGX2_ISA_F16_ASW_VAL_XYZW;
    } else if (!strcmp(base, "phas")) {
       /* phas.i #pc, #temps4 [wait=n], or [end wait=n] (phas.i.end) */
       if (nparts != 2 || strcmp(parts[1], "i"))
          return fail(&c, "bad phas '%s'", mnem);
       I->opc = SGX2_ISA_OPC_PHAS_I;
       pat = "TN";
+   } else if (!strcmp(base, "fdual")) {
+      /* fdual.<primary>.<secondary> dst, S [ai= asw= bi= bsw= sd= smask= route=] */
+      int pop, sop;
+      if (nparts != 3 || (pop = LOOKUP(fdual_pop, parts[1])) < 0 ||
+          (sop = LOOKUP(fdual_sop, parts[2])) < 0)
+         return fail(&c, "bad fdual '%s'", mnem);
+      I->opc = SGX2_ISA_OPC_FDUAL;
+      I->fdual.pop = pop;
+      I->fdual.sop = sop;
+      pat = "D1";
    } else if (!strcmp(base, "unknown")) {
       if (nparts != 1)
          return fail(&c, "bad mnemonic '%s'", mnem);
@@ -1418,14 +1587,12 @@ parse_line(const char *line, struct sgx2_isa_instr *I, char *err,
       if (!I->lod) {
          I->src[2].file = SGX2_ISA_FILE_IMM; /* the unused-source pattern */
       }
-   } else if (!strcmp(base, "move")) {
-      if (nparts == 2) {
-         if ((v = LOOKUP(move_sel, parts[1])) < 0)
-            return fail(&c, "bad move select '%s'", parts[1]);
-         I->osel = v;
-      } else if (nparts > 2)
-         return fail(&c, "bad move '%s'", mnem);
-      I->opc = SGX2_ISA_OPC_MOVE;
+   } else if (!strcmp(base, "move") || !strcmp(base, "movp")) {
+      /* move.<mask> [db= d= sb= sv= c= rpt=] / movp.<mask> [db= d= sb= s= rpt=] */
+      if (nparts != 2 || (v = LOOKUP(lmov_mask, parts[1])) < 0)
+         return fail(&c, "bad lane move '%s' (move.<lanes>, movp.<lanes>)", mnem);
+      I->opc = !strcmp(base, "move") ? SGX2_ISA_OPC_MOVE : SGX2_ISA_OPC_MOVP;
+      I->lmov.mask = v;
       pat = "";
    } else if (!strcmp(base, "sel")) {
       if (nparts != 1)
@@ -1467,7 +1634,10 @@ parse_line(const char *line, struct sgx2_isa_instr *I, char *err,
 
    if (*predtext && (pat[0] == 'R' || !has_pred(I->opc)))
       return fail(&c, "'%s' has no predicate field", mnem);
-   if (*predtext && !parse_pred(predtext, is_int(I->opc) || is_lowp(I->opc) || I->opc == SGX2_ISA_OPC_ATST8,
+   /* str's is pred2 in h9-10 (hardware, usse2-isa.md "Round 4") */
+   if (*predtext && !parse_pred(predtext, is_int(I->opc) || is_lowp(I->opc) || I->opc == SGX2_ISA_OPC_ATST8 ||
+                                I->opc == SGX2_ISA_OPC_DEPTHF ||
+                                I->opc == SGX2_ISA_OPC_STR,
                                 &I->pred))
       return fail(&c, "bad predicate '%s'", predtext);
 
@@ -1477,6 +1647,15 @@ parse_line(const char *line, struct sgx2_isa_instr *I, char *err,
    if (pat[0] == 'R') {
       unsigned cls = FIELD_GET(SGX2_ISA_CLASS_MASK, I->raw);
       I->opc = sgx2_isa_unknown_opc(cls);
+      if (I->opc == SGX2_ISA_OPC_UNKNOWN_C16) {
+         unsigned form = FIELD_GET(SGX2_ISA_C16_FORM_MASK, I->raw);
+         if (form == SGX2_ISA_C16_FORM_ADIF)
+            I->opc = SGX2_ISA_OPC_NONE;
+         else if (form == SGX2_ISA_C16_FORM_UNKNOWN_B)
+            I->opc = SGX2_ISA_OPC_UNKNOWN_C16B;
+      }
+      if (I->opc == SGX2_ISA_OPC_UNKNOWN_C04 && !(I->raw & SGX2_ISA_C04_FORM_RAW_FLAG))
+         I->opc = SGX2_ISA_OPC_NONE;
       if (!I->opc) {
          char num[8];
          snprintf(num, sizeof(num), "0x%02x", cls);
@@ -1527,6 +1706,22 @@ parse_line(const char *line, struct sgx2_isa_instr *I, char *err,
       }
    }
 
+   /* fdual: plain r registers; op 3 writes a pair (an even first register) */
+   if (I->opc == SGX2_ISA_OPC_FDUAL) {
+      const struct sgx2_isa_src *d = &I->dst, *sr = &I->src[1];
+      bool pair = I->fdual.pop == SGX2_ISA_FDUAL_POP_VAL_MUL;
+      if (d->file != SGX2_ISA_FILE_R || sr->file != SGX2_ISA_FILE_R || d->neg ||
+          sr->num > SGX2_ISA_FDUAL_REG_MAX ||
+          (pair ? (d->num & 1) || d->num / 2 > SGX2_ISA_FDUAL_PAIR_MAX
+                : d->num > SGX2_ISA_FDUAL_REG_MAX))
+         return fail(&c, "fdual takes r registers (fdual.mul: an even one first)%s", "");
+      if (I->fdual.ai > SGX2_ISA_FDUAL_IREG_MAX || I->fdual.bi > SGX2_ISA_FDUAL_IREG_MAX ||
+          I->fdual.sd > SGX2_ISA_FDUAL_IREG_MAX || I->fdual.asw > SGX2_ISA_FDUAL_ASW_MAX ||
+          I->fdual.bsw > SGX2_ISA_FDUAL_BSW_MAX || I->fdual.smask > SGX2_ISA_FDUAL_SMASK_MAX ||
+          I->fdual.route > SGX2_ISA_FDUAL_ROUTE_MAX)
+         return fail(&c, "an fdual item doesn't fit its field%s", "");
+   }
+
    /* a source immediate is 7 bits, unsigned or (in the integer forms) two's
     * complement: -64..127; the bitwise classes' src2 takes 16 bits */
    for (unsigned k = 0; k < 3; k++) {
@@ -1539,18 +1734,55 @@ parse_line(const char *line, struct sgx2_isa_instr *I, char *err,
          return fail(&c, "immediate %s doesn't fit its field", num);
       }
    }
-   /* ldr's destination field counts register pairs (usse2-isa.md) */
-   if (I->opc == SGX2_ISA_OPC_LDR &&
-       (I->dst.file != SGX2_ISA_FILE_R || I->dst.fmt || I->dst.num % 2)) {
+   /*
+    * ldr and str: the index is an immediate or a register (r or pa, the banks
+    * that ran), str's data a temporary or a 7-bit immediate, and each pair of
+    * choices is its own form (sgx544-a31.md "ldr with a register index", "The
+    * core register store's forms")
+    */
+   if (I->opc == SGX2_ISA_OPC_LDR || I->opc == SGX2_ISA_OPC_STR) {
+      const struct sgx2_isa_src *ix = &I->src[2], *data = &I->src[1];
+      bool reg_index = ix->file != SGX2_ISA_FILE_NONE;
+      bool imm_data = I->opc == SGX2_ISA_OPC_STR && data->file == SGX2_ISA_FILE_IMM;
+
+      if (reg_index && ((ix->file != SGX2_ISA_FILE_R && ix->file != SGX2_ISA_FILE_PA) ||
+                        ix->fmt || ix->neg || ix->abs))
+         return fail(&c, "a core register index is #n, or an r or pa register%s", "");
+      if (imm_data && (data->fmt || data->neg || (int32_t)data->num < 0 ||
+                       data->num > SGX2_ISA_CREG_DATA_IMM_MAX))
+         return fail(&c, "str's immediate data is #0 to #127%s", "");
+      if (I->opc == SGX2_ISA_OPC_STR && !imm_data &&
+          (data->file != SGX2_ISA_FILE_R || data->fmt || data->neg || data->abs))
+         return fail(&c, "str's source is a temporary%s", "");
+      if (I->opc == SGX2_ISA_OPC_LDR)
+         I->opc = reg_index ? SGX2_ISA_OPC_LDR_R : SGX2_ISA_OPC_LDR;
+      else
+         I->opc = reg_index ? (imm_data ? SGX2_ISA_OPC_STR_RI : SGX2_ISA_OPC_STR_R)
+                            : (imm_data ? SGX2_ISA_OPC_STR_I : SGX2_ISA_OPC_STR);
+   }
+   /* ldr writes one temporary, field l21-27 (sgx544-a31.md, "ldr with a register index") */
+   /* only str #index, rD ran with a predicate (usse2-isa.md "Round 4") */
+   if (I->pred && (I->opc == SGX2_ISA_OPC_STR_R || I->opc == SGX2_ISA_OPC_STR_I ||
+                   I->opc == SGX2_ISA_OPC_STR_RI))
+      return fail(&c, "only str #index, register takes a predicate%s", "");
+   if ((I->opc == SGX2_ISA_OPC_LDR || I->opc == SGX2_ISA_OPC_LDR_R) &&
+       (I->dst.file != SGX2_ISA_FILE_R || I->dst.fmt)) {
       char num[16];
       snprintf(num, sizeof(num), "%s%u", I->dst.file == SGX2_ISA_FILE_R ? "r" : "",
                I->dst.num);
-      return fail(&c, "ldr writes only even temporaries (its field counts pairs), not %s",
+      return fail(&c, "ldr writes only temporaries, not %s",
                   num);
    }
-   if (I->opc == SGX2_ISA_OPC_STR &&
-       (I->src[1].file != SGX2_ISA_FILE_R || I->src[1].fmt))
-      return fail(&c, "str's source is a temporary%s", "");
+   /* setl's source and savl's destination: a plain temporary (sgx544-a31.md "setl and savl") */
+   if ((I->opc == SGX2_ISA_OPC_SETL &&
+        (I->src[1].file != SGX2_ISA_FILE_R || I->src[1].fmt || I->src[1].neg || I->src[1].abs)) ||
+       (I->opc == SGX2_ISA_OPC_SAVL && (I->dst.file != SGX2_ISA_FILE_R || I->dst.fmt)))
+      return fail(&c, "the link register moves to and from temporaries only%s", "");
+   /* emit's h7 is the sa flag; imm with its old bit 10 still means it */
+   if (I->opc == SGX2_ISA_OPC_EMIT && (I->imm & SGX2_ISA_EMIT_IMM_SA_FLAG)) {
+      I->emit_sa = true;
+      I->imm &= ~SGX2_ISA_EMIT_IMM_SA_FLAG;
+   }
    /* a slot whose field counts register pairs takes an even number; smp's
     * pair sources also take the internal registers i0-i3 (r124-r127), which
     * are fields 124-127 (usse2-isa.md "Register numbering by class") */
@@ -1578,7 +1810,7 @@ parse_line(const char *line, struct sgx2_isa_instr *I, char *err,
  */
 /* i<n> in a slot without the i bank (src0, ld's destination) is r(124 + n) */
 static bool
-opnd_fits(const struct sgx2_isa_src *o, bool wide_imm, bool i_bank, bool pairs)
+opnd_fits(const struct sgx2_isa_src *o, bool wide_imm, bool i_bank, bool pairs, bool sel)
 {
    /* under format select a number keeps 6 bits, a register half 5 */
    unsigned max = o->fmt != SGX2_ISA_FMT_NONE ? SGX2_ISA_OPND_NUM_FMT_MAX : SGX2_ISA_OPND_NUM_MAX;
@@ -1594,7 +1826,12 @@ opnd_fits(const struct sgx2_isa_src *o, bool wide_imm, bool i_bank, bool pairs)
       return (int32_t)o->num < 0 ? (int32_t)o->num >= SGX2_ISA_OPND_IMM_NEG_MIN
                                  : o->num <= (wide_imm ? SGX2_ISA_OPND_IMM_WIDE_MAX : max);
    case SGX2_ISA_FILE_IX:
-      return o->num <= SGX2_ISA_OPND_IX_NUM_MAX && o->ixbank <= SGX2_ISA_OPND_IX_BANK_MAX &&
+      /* without a format select: idx1 and an offset 0-31 (hardware, usse2-isa.md
+       * "Round 4"); under one the SGX545's idx1/idx2 and 0-7 */
+      if (!sel && o->fmt == SGX2_ISA_FMT_NONE)
+         return o->num <= SGX2_ISA_IX_OFF_MAX && o->ixbank <= SGX2_ISA_OPND_IX_BANK_MAX &&
+                o->ixreg == SGX2_ISA_OPND_IX_REG_MIN;
+      return o->num <= SGX2_ISA_IX_FMT_OFF_MAX && o->ixbank <= SGX2_ISA_OPND_IX_BANK_MAX &&
              o->ixreg >= SGX2_ISA_OPND_IX_REG_MIN && o->ixreg <= SGX2_ISA_OPND_IX_REG_MAX;
    case SGX2_ISA_FILE_G:
       return o->num <= SGX2_ISA_OPND_G_NUM_MAX;
@@ -1612,11 +1849,11 @@ static const char *
 too_wide(const struct sgx2_isa_instr *I)
 {
    if (!opnd_fits(&I->dst, false, I->opc != SGX2_ISA_OPC_LD,
-                  counts_pairs(I, 0, &I->dst)))
+                  counts_pairs(I, 0, &I->dst), I->fmt))
       return "the destination";
    for (unsigned k = 0; k < 3; k++) {
       if (!opnd_fits(&I->src[k], k == 2 && is_bitwise(I->opc), k != 0,
-                     counts_pairs(I, k + 1, &I->src[k])))
+                     counts_pairs(I, k + 1, &I->src[k]), I->fmt))
          return k == 0 ? "src0" : k == 1 ? "src1" : "src2";
    }
    if (I->rpt > ((is_int(I->opc) || is_lowp(I->opc)) ? SGX2_ISA_RPT_INT_MAX : SGX2_ISA_RPT_MAX))
@@ -1634,11 +1871,16 @@ too_wide(const struct sgx2_isa_instr *I)
                                        I->src[1].file != SGX2_ISA_FILE_SA ||
                                        I->src[2].file != SGX2_ISA_FILE_SA))
       return "an operand (the color is pa, the test words sa)";
+   if (I->opc == SGX2_ISA_OPC_DEPTHF && (I->src[0].file != SGX2_ISA_FILE_PA ||
+                                        I->src[1].file != SGX2_ISA_FILE_SA ||
+                                        I->src[2].file != SGX2_ISA_FILE_SA))
+      return "an operand (the depth is pa, the test words sa)";
    if (I->opc == SGX2_ISA_OPC_BR ? I->target < -(1 << (SGX2_ISA_BRANCH_TARGET_BITS - 1)) ||
                                     I->target >= 1 << (SGX2_ISA_BRANCH_TARGET_BITS - 1)
                                  : I->target < 0 || I->target >= 1 << SGX2_ISA_BRANCH_TARGET_BITS)
       return "the target";
-   if ((I->opc == SGX2_ISA_OPC_LDR || I->opc == SGX2_ISA_OPC_STR) && I->imm > SGX2_ISA_IMM14_MAX)
+   if ((I->opc == SGX2_ISA_OPC_LDR || I->opc == SGX2_ISA_OPC_STR || I->opc == SGX2_ISA_OPC_STR_I) &&
+       I->imm > SGX2_ISA_CREG_INDEX_MAX)
       return "the index";
    if (I->opc == SGX2_ISA_OPC_EMIT && (I->n > SGX2_ISA_EMIT_N_MAX || I->imm > SGX2_ISA_IMM14_MAX))
       return "a field";
@@ -1647,9 +1889,20 @@ too_wide(const struct sgx2_isa_instr *I)
        I->nodst > SGX2_ISA_TEST_NODST_MAX || I->hi > SGX2_ISA_HI_MAX || I->ci > SGX2_ISA_CI_MAX ||
        I->f2_15 > (I->opc == SGX2_ISA_OPC_IMA16 ? SGX2_ISA_F2_15_IMA16_MAX : SGX2_ISA_F2_15_MAX))
       return "a field";
-   if (I->opc == SGX2_ISA_OPC_MOVE &&
-       (I->slot > SGX2_ISA_MOVE07_SLOT_MAX || I->osel > SGX2_ISA_MOVE07_OSEL_MAX))
+   if ((I->opc == SGX2_ISA_OPC_MOVE || I->opc == SGX2_ISA_OPC_MOVP) &&
+       (I->lmov.mask > SGX2_ISA_LMOV_MASK_MAX || I->lmov.d > SGX2_ISA_LMOV_D_MAX ||
+        I->lmov.db > SGX2_ISA_LMOV_BANK_MAX || I->lmov.sb > SGX2_ISA_LMOV_BANK_MAX ||
+        I->lmov.rpt > SGX2_ISA_LMOV_RPT_MAX || I->lmov.c > SGX2_ISA_LMOV_C_MAX ||
+        I->lmov.sv > (I->opc == SGX2_ISA_OPC_MOVE ? SGX2_ISA_LMOV_SV_MAX : SGX2_ISA_LMOV_SP_MAX)))
       return "a field";
+   if (sgx2_isa_opc_class(I->opc) == SGX2_ISA_CLASS_VAL_F16) {
+      if (I->f16.asw > SGX2_ISA_F16_ASW_MAX || I->wmask > SGX2_ISA_F16_WMASK_VAL_XYZW)
+         return "a field";
+      for (unsigned k = 0; k < SGX2_ISA_F16_LANES; k++) {
+         if (I->sel[k] > SGX2_ISA_F16_BSEL_MAX)
+            return "a field";
+      }
+   }
    if (I->opc == SGX2_ISA_OPC_SEL && I->selreg > SGX2_ISA_SEL_REG_MAX)
       return "a field";
    for (unsigned k = 0; k < 3; k++) {
@@ -1810,11 +2063,31 @@ misfit(const struct sgx2_isa_instr *I)
    FIT(wmask);
    FIT(width);
    FIT(border);
-   FIT(slot);
-   FIT(osel);
+   FIT(lmov.mask);
+   FIT(lmov.d);
+   FIT(lmov.db);
+   FIT(lmov.sb);
+   FIT(lmov.sv);
+   FIT(lmov.c);
+   FIT(lmov.rpt);
+   FIT(lmov.f16);
+   FIT(lmov.x1);
+   FIT(lmov.end);
+   FIT(lmov.stop);
+   FIT(f16.asw);
    FIT(selreg);
+   FIT(path);
    for (unsigned k = 0; k < SGX2_ISA_FDP_LANES; k++)
       FIT(sel[k]);
+   for (unsigned k = 0; k < ARRAY_LEN(I->am4); k++)
+      FIT(am4[k]);
+   FIT(s0f13);
+   if (I->opc == SGX2_ISA_OPC_SMOA || I->opc == SGX2_ISA_OPC_SMR ||
+       I->opc == SGX2_ISA_OPC_SMBO || I->opc == SGX2_ISA_OPC_IMO) {
+      for (unsigned k = 0; k < ARRAY_LEN(I->v); k++)
+         FIT(v[k]);
+   }
+   FIT(n);
 #undef FIT
    for (unsigned u = 0; u < SGX2_ISA_UNNAMED_COUNT; u++) {
       if (I->unnamed[u] != J.unnamed[u])

@@ -200,6 +200,10 @@ struct sgxws_ctx {
    struct sgxws_dev *dev;
    void *k; /* the backend's */
    int priority; /* sgxws_ctx_create's */
+   /* a sync file the next kick waits for on the GPU, as its job's dependency,
+    * or -1 (sgxws_ctx_wait_fence); sgxws_wait_idle waits for it on the CPU when
+    * no kick took it */
+   int dep_fd;
    /* program code, pixel [0] and vertex [1] (sgxws_usse_upload) */
    struct sgxws_code usse[2];
    struct sgxws_bo code_hold[2]; /* SGX_CODE_WINDOW's space below the code */
@@ -275,6 +279,10 @@ struct sgxws_ctx {
    bool bias_set;
    int32_t bias_units;
    float bias_factor;
+   /* SGX544: the render's polygon-offset unit, once a draw with one is recorded
+    * (sgxws_state.bias_unit) */
+   bool bias_unit_set;
+   int8_t bias_unit_log2;
    struct sgxws_rect
       clip; /* what the visible bits and the region clip are now */
    /* what the frame's draws and clears may change: the union of their clips
@@ -396,6 +404,8 @@ struct sgxws_kif {
    /* optional: the kernel writes a frame's visibility counters
     * (sgxws_vis_slot) */
    bool (*vis_ok)(struct sgxws_dev *d);
+   /* optional: the kernel takes a render's polygon-offset unit (sgxws_state.bias_unit) */
+   bool (*bias_unit_ok)(struct sgxws_dev *d);
    /* optional: ask the kernel whether a reset hit the context since its last
     * submit, and set c->reset if one did */
    void (*reset_probe)(struct sgxws_ctx *c);
@@ -471,6 +481,7 @@ int sgxws_544_clear(struct sgxws_ctx *c, uint32_t argb, unsigned wmask, bool wri
 /* whether a clear now ends the render and starts another (sgxws_544_clear) */
 bool sgxws_544_clear_ends_render(const struct sgxws_ctx *c);
 int sgxws_544_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
+int sgxws_544_bias_unit(struct sgxws_ctx *c, const struct sgxws_state *st);
 /* whether the frame being recorded has a draw, whose programs its kick will run */
 bool sgxws_544_has_draws(const struct sgxws_ctx *c);
 /* the frame's last recorded draw's vertex DMAs (*n of them) and its indices (tests): false

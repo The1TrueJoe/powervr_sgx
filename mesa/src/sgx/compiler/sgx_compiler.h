@@ -77,13 +77,30 @@ struct sgx_layout {
 
 /* the texture units a dependent read can name */
 #define SGX_DEP_TEX_UNITS 16u
-#define SGX_DEP_SA_MAX    16u /* state words in sa: four a read, up to four reads */
+#define SGX_DEP_SA_MAX    20u /* state words in sa: four a read, up to five reads (the fifth with depquad5) */
+#define SGX_DEP_SA_NARROW 16u /* the four reads' that fit SGX_SEC_SA_MAX, without depquad5 */
 /* the values an SGX544 pixel secondary writes to sa, all kinds together (its DOUTA rows,
  * SGX544_SECONDARY_SA_MAX): dependent-read words, the program's own (sgx_shader.sec_sa), a
  * discard's two kill words and a spill base */
 #define SGX_SEC_SA_MAX    16u
-/* the words of a program that hold a texture's address (sgx_shader.tex_base), the most listed */
-#define SGX_TEX_BASES_MAX 64u
+/* the same with SGX_SO_SA_LIT_FLAG where the driver's secondary writes more (sec_sa_wide): its
+ * PDS data must end before row 24 (SGX544_SECONDARY_SA_MAX: 23 DOUTA rows and the DOUTU row; a
+ * DOUTU row at 24 hung the A31 whatever the DOUTAs, superopt5 2026-12-28); arrays of sa values
+ * are this size */
+#define SGX_SEC_SA_WIDE_MAX 23u
+/* the number salit takes when SGX_SEC_SA_WIDE does not say: SGX_SEC_SA_WIDE_MAX (SGX_SEC_SA_MAX until
+ * superopt8). Up to SGX_SEC_SA_WIDE_MAX made bump_normals 6% and Weston's y_u_v 12% faster on all
+ * three devices; glmark2 terrain's 1% loss (superopt5-7) was the compile of its blended variant
+ * inside the timed frames (salitwindow selects such a program twice): with that frame left out of
+ * the time terrain is the same to 0.1% on the A31, the S4 and the Fire (superopt8), its program
+ * and secondary the narrow ones (salitwindow), with salitreads and salitwindow on by default */
+#define SGX_SEC_SA_WIDE_DEFAULT SGX_SEC_SA_WIDE_MAX
+/* and the highest sa register such a value may take: a pixel task reads sa0-sa31 of what its
+ * secondary wrote (sa16-31 read right, sa17-32 did not: superopt5 2026-12-28) */
+#define SGX_SEC_SA_LAST_REG 31u
+/* the words of a program that hold a texture's address (sgx_shader.tex_base), the most listed: 16 cube maps
+ * read across their seams have 6 each */
+#define SGX_TEX_BASES_MAX 128u
 struct sgx_tex_base {
    uint32_t word; /* the instruction, a limm: its immediate is the address */
    uint8_t unit;
@@ -92,7 +109,6 @@ struct sgx_tex_base {
 #define SGX_HOIST_NODES_MAX 64u
 #define SGX_HOIST_SRCS_MAX  3u
 #define SGX_SPILL_KEY_PARTS_MAX 4u /* special registers a spill slot key is built from */
-#define SGX_SPILL_FORM_BYTES    256u /* sgx_shader.spill_form: the spill form as text */
 
 /* A GL blend factor for the SGX544 pixel epilogue (sgx2_compile.c). */
 enum sgx2_blend_factor {
@@ -149,6 +165,18 @@ struct sgx2_blend {
 };
 #define SGX2_LOGICOP_BIAS 1u
 
+#define SGX_VS_PROBE_STORE 1u
+#define SGX_VS_PROBE_LOAD  2u
+#define SGX_VS_PROBE_EACH  3u /* each vertex its own dword: in NIR (sgx_program.c), nothing for the compiler */
+/* each vertex instance stores, in the `l` form, the core register vs_probe_src_va names (ldr) and
+ * g21, g22 and g24 (SGX_COMPILER_VS_PROBE_G="a,b,c" names others) to a slot of SGX_VS_PROBE_SLOT_BYTES in
+ * the region 4 x g45 + g17 of the scratch at vs_probe_va (regions of SGX_SPILL_LOCAL_REGION_SLOTS
+ * slots): what the instances in flight read. A debug probe; its stores carry no skipinv */
+#define SGX_VS_PROBE_SLOT  4u
+#define SGX_VS_PROBE_SLOT_BYTES 16u
+#define SGX_VS_PROBE_SLOT_NO_LDR 0xffffffffu /* vs_probe_src_va: g45 in the ldr's place */
+#define SGX_VS_PROBE_VALUE 0x5eed0544u
+
 /* what a USSE2 compile that failed was made again without (sgx_compile, sgx_shader.fallback) */
 enum sgx_fallback {
    SGX_FALLBACK_NONE = 0,
@@ -161,6 +189,14 @@ enum sgx_remat {
    SGX_REMAT_NONE = 0, /* keeps it, or has none: no other program was made */
    SGX_REMAT_KEEPS,    /* keeps it: computing it again at each use costs more */
    SGX_REMAT_USES,     /* computes it again at each use: keeping it failed or costs more */
+};
+
+/* USSE2 selfold (SGX_SO_SEL_FOLD_FLAG): which of a pixel program's two forms was kept, the one with its
+ * select chains as they are or the one with them folded front to back (usse1_compile) */
+enum sgx_sel_fold_choice {
+   SGX_SEL_FOLD_CHOICE_NONE = 0, /* no folded program was made */
+   SGX_SEL_FOLD_CHOICE_PLAIN,    /* both made, the chains as they are kept */
+   SGX_SEL_FOLD_CHOICE_FOLDED,   /* both made, the folded one kept */
 };
 
 /* what a read of a uniform array in memory may reach past the array's end, whatever its index: an
@@ -185,6 +221,9 @@ struct sgx_compile_options {
    /* SGX_COMPILER_DEBUG2 flags (sgx_priv.h enum sgx_debug2), the same way: the second word, the
     * first's 64 bits being taken */
    uint64_t debug2;
+   /* superoptimizer rules (enum sgx_so) off for this compile, whatever SGX_COMPILER_SO says (tests that pin an
+    * older form) */
+   uint64_t so_off;
    /* code for a USSE2 core (SGX543/544/554), through usse2/sgx2_compile.c
     * and the sgx2 encoder, as for a core whose usse is SGX_USSE2: no F16
     * yet (the caller leaves f16 off), sqrt and saturate lowered as on a
@@ -287,6 +326,14 @@ struct sgx_compile_options {
     * integer units. Off: GLSL ES 1.00, whose integers and booleans are
     * computed as floats, as the DDK's compiler does */
    bool native_integers;
+   /* with native_integers: an infinity equals itself in a == b of two values (the float compare
+    * tests a - b, NaN for inf - inf): the bits compared too. Vulkan's (its precision rules keep
+    * IEEE 754's infinities); off, GLSL ES, whose infinities are undefined */
+   bool exact_inf_equal;
+   /* with native_integers: float -> int32 / uint32 of a value out of range is the nearest end of
+    * the range (Vulkan's precision tests take that or C's cast); off, the conversion's bits are
+    * whatever its two halves make (GLSL ES leaves it undefined) */
+   bool saturate_f2i;
    /* the uniforms' integers and booleans arrive as 32-bit integer words
     * (the screen's native integers): without native_integers the program
     * reads them as floats, so the constant map marks their words (int_word)
@@ -335,6 +382,15 @@ struct sgx_compile_options {
    /* what an earlier compile of the program chose (sgx_shader.remat), for one with other values:
     * only that program is made, unless it fails. SGX_REMAT_NONE: the compiler chooses */
    enum sgx_remat remat;
+   /* and what it chose for selfold (sgx_shader.sel_fold_choice): only that program is made, the
+    * folded one compiled at once for SGX_SEL_FOLD_CHOICE_FOLDED: a program compiled again for each
+    * draw's values does not pay for the other form's compile every time (sgxv keeps it a stage).
+    * SGX_SEL_FOLD_CHOICE_NONE: the compiler chooses */
+   enum sgx_sel_fold_choice sel_fold_choice;
+   /* selfold (SGX_SO_SEL_FOLD_FLAG) made: the select chains folded front to back. The compiler
+    * sets it for the second program it makes of a pixel program past the full-speed window with
+    * such a chain (usse1_compile); a caller leaves it false */
+   bool sel_fold;
    /* with uniform_immediates: uniform_dwords entries; a nonzero one says that component's value
     * is its own: the program never takes it for another component's or a literal's equal bits
     * (no shared copy or broadcast of them), so which values happen to be equal does not change
@@ -348,7 +404,8 @@ struct sgx_compile_options {
    bool spill;
    /* USSE2 spilling is the stock `l` form: `l` words whose offset register holds
     * (S << 16) | byte offset, from a base its prologue moves by region, 64 x S x
-    * (4 x g45 + g17); the scratch is 512 x S bytes (spill_slot_bytes = S). A fragment
+    * (pipes x g45 + g17, sgx_core.usse_pipes); the scratch is sgx_core_spill_local_slots() x S
+    * bytes (512 x S on the SGX544; spill_slot_bytes = S). A fragment
     * program only; a vertex program that spills uses the shared form (one slot).
     * Debug only (SGX_SPILL_MODE=a): n_spill_key > 0 gives the `a`-mode form instead, the
     * instance key (g<spill_key_g[k]> << spill_key_shift[k]) ORed over the parts, each base
@@ -376,7 +433,7 @@ struct sgx_compile_options {
    /* USSE2: refuse a fragment discard, as SGX_COMPILER_DEBUG=nodiscard does. By default a
     * program's discards, wherever they are, become one kill in the stock form: the keep
     * predicate tested into p1, then (p1) atst8 [end] ending phase 0 of a two-phase program
-    * (docs/porting/cores/usse2-isa.md "Control flow from the compiler") */
+    * (docs/porting/cores/usse2-isa.md "discard") */
    bool no_discard;
    /* USSE2 with blending: a discarded pixel is the tile's color again, not killed (the pass type of
     * a draw that blends and kills is not known). Right for a draw that writes no depth or stencil
@@ -390,22 +447,47 @@ struct sgx_compile_options {
     * four F32 varyings, then a plain sample of four registers). Off: such a read is dependent
     * beside a computed one, as before */
    bool pds_sample_merge;
+   /* USSE2 fragment program, with pds_sample_merge: a second plain texture2D(s, v) of the same kind
+    * the PDS samples too, when one F32 varying is iterated beside the two (glmark2's jellyfish:
+    * its color map and caustics). The first sample's DOUTI iterates the varying, the second's
+    * samples alone; both texels return F32, four pa registers each, after the varying's
+    * (sgx544_primary_sampled). Off: the second read is dependent, as before */
+   bool pds_two_samples;
    /* USSE2 fragment program, the SGX544's: the draw's secondary writes sa values of the
     * program's own (sgx_shader.sec_sa) besides the dependent-read words, so the pair classes
     * read their literals from bank 3 there instead of a limm each (the pairsa forms; a uniform's
     * own immediate stays a limm, which specpatch can patch). SGX_COMPILER_DEBUG=nosecsa: off */
    bool sec_sa;
+   /* with sec_sa: the sa values the driver's secondary writes when more than SGX_SEC_SA_MAX (at
+    * most SGX_SEC_SA_WIDE_MAX; 0: SGX_SEC_SA_MAX); a program takes that many with
+    * SGX_SO_SA_LIT_FLAG (gallium's SGX544 path) */
+   unsigned sec_sa_wide;
    /* with sec_sa and uniform_immediates: an expression of uniforms and constants alone (or a
     * uniform an expression of the pixel's reads) is taken out of the program, its value one of
     * the secondary's sa values, which the driver works out once a draw from the uniform values
     * (sgx_shader.hoist, sgx_hoist_eval). SGX_COMPILER_DEBUG=nohoist: off */
    bool hoist_uniforms;
+   /* with hoist_uniforms and native_integers: a 32-bit integer uniform read as it is (its word, no
+    * arithmetic of its own: a move node) is hoisted too, as a buffer's address an integer address
+    * computation of the pixel's takes. The driver's values are then the program's secondary's, not its
+    * words (the Vulkan driver's hoisted values, sgxv_pipeline.c) */
+   bool hoist_int_uniforms;
    /* debug A/B knobs for a spilling fragment program (0: off). spill_min_pa: its pa padded
     * to at least this many with a dummy iteration of its last set (a second DOUTI);
     * spill_max_temps: it spills until its temporaries, the spill pair included, are at
     * most this many (sgx2-spilling.md, "Ninth round") */
    unsigned spill_min_pa;
    unsigned spill_max_temps;
+   /* USSE2, with spill: a vertex program past its task's window spills in the fragment
+    * programs' `l` form too, its prologue's scratch base this address as an immediate (a
+    * vertex task has no secondary to load an sa with). The scratch: sgx_core_spill_local_slots()
+    * x the largest slot (SGX_VERTEX_SPILL_SLOT_BYTES_MAX), aligned to its size, the driver's own, used by
+    * vertex programs only. 0: a vertex program past its window fails */
+   uint32_t vertex_spill_base;
+   /* USSE2: the attribute dwords a vertex task's window holds for the draw (its fetched slots,
+    * which may pass the ones the program reads); the window's temporaries are what is left of
+    * it. 0: the program's reads */
+   unsigned vertex_attr_dwords;
    const uint32_t *uniform_values;
    unsigned uniform_dwords;
    /* a USSE2 fragment program's dependent texture reads (a sample at a computed coordinate):
@@ -424,6 +506,22 @@ struct sgx_compile_options {
     * coordinate no longer needs) as in the program that ran; dep_smp_xor is xored into every smp
     * word, to test its fields one bit at a time */
    bool dep_pa0;
+   /* a probe (SGX_DEP_COLOR_PA=n): a dependent-read program's color, packed into pa and moved
+    * from there to o0, is packed into pa n whatever s2_dep_color_pa would pick (0: none, else
+    * n + 1); dep_color_nops (SGX_DEP_COLOR_NOPS=k) puts k nops before that pack */
+   unsigned dep_color_pa1;
+   unsigned dep_color_nops;
+   /* a probe (SGX_DEP_COLOR_ALSO_PA=n): the color's pack written to pa n as well, by a copy of
+    * the pack before it (0: none, else n + 1), to tell a late write to pa n from the color read
+    * there */
+   unsigned dep_color_also_pa1;
+   /* where that copy goes (SGX_DEP_COLOR_ALSO_AT): 0 before the pack, 1 after the last
+    * dependent read's wait, 2 before the last dependent read's smp */
+   unsigned dep_color_also_at;
+   /* a probe (SGX_CUBE_SMP_EVEN=1): a nop before every cube read (smp.3d) that would sit at an
+    * odd word index, so each cube read is at an even one (usse2-isa.md "The cube form and the
+    * read's word index") */
+   bool cube_smp_even;
    /* probes of the order and spacing around the smp (SGX_DEP_VARIANT_*): a bit mask */
    unsigned dep_variant;
    bool dep_force; /* every 2D read is a dependent read with its wrap in the shader (a probe: SGX_DEP_FORCE=1) */
@@ -448,6 +546,10 @@ struct sgx_compile_options {
    /* USSE2: the units holding half-float texels (one bit a unit): every read of the program is
     * then a dependent one, and these units' return F32, never the packed bytes */
    uint32_t tex_float;
+   /* of those, the units whose texels are 32-bit words and not floats (R32I and the like, sampled
+    * by a float format that returns every bit): a copy of one is a bitwise move, as an arithmetic
+    * one makes a NaN's word 0x7fffffff and a denormal's 0 */
+   uint32_t tex_raw_words;
    unsigned dep_state_sa_base;
    uint64_t dep_smp_xor;
    /* probes of a dependent read's result: dep_raw_on writes the raw bits of the register dep_raw_k past the
@@ -456,6 +558,14 @@ struct sgx_compile_options {
    bool dep_raw_on;
    unsigned dep_raw_k;
    uint64_t dep_wdf_or;
+   /* USSE2 probe (SGX_VS_PROBE): a vertex program first stores SGX_VS_PROBE_VALUE to the dword at
+    * vs_probe_va (SGX_VS_PROBE_STORE), or loads the dword at vs_probe_src_va and stores that there
+    * (SGX_VS_PROBE_LOAD). 0: no probe */
+   unsigned vs_probe;
+   uint32_t vs_probe_va, vs_probe_src_va;
+   /* USSE2 probe (SGX_O1_PROBE): a pixel program also writes o1_probe_value to o1 */
+   bool o1_probe;
+   uint32_t o1_probe_value;
    unsigned dep_smp_mask; /* the smp word's h12-15 (SGX_DEP_SMP_MASK): 0xc is the stock compiler's mark of a texel waited on and then used as floats (usse2-isa.md "The mask h12-15") */
    bool dep_coord_const;
    float dep_coord_const_val[2];
@@ -467,7 +577,7 @@ struct sgx_compile_options {
     * "Instance slots"). A vertex loop whose instances leave at different
     * trips and that has no bound runs until none of its group's four is
     * running, and they tell each other there (quad_vote_any; the SGX545's
-    * instance slots only: a USSE2 vertex task is one invocation per vertex and
+    * instance slots only: a USSE2 vertex task has none and
     * never votes). 0: none, and such a loop keeps its plain break */
    unsigned group_k;
    /* varyings past the sets (sgx_varying.mem, docs/GL3.md "Varyings past
@@ -475,9 +585,29 @@ struct sgx_compile_options {
     * record block address; in a fragment program spill_k + 1 and + 2 hold
     * the byte offsets of corners A and B from the provoking record.  The
     * vertex program's records are numbered by the raw integer in
-    * PA[spill_slot_pa], and PA[spill_slot_pa + 1..3] is sgx_ov.  0: none */
+    * PA[spill_slot_pa], and PA[spill_slot_pa + 1..3] is sgx_ov.  0: none.
+    * USSE2 (spill_k only says that there are some): the vertex program's one input is the record's
+    * address with the vertex's corner in its low bits (SGX2_VARY_MEM_CORNER_MASK), in
+    * PA[spill_slot_pa]; the records lie in a window at vary_mem_va, and the pixel program mixes
+    * those of vary_mem_corners vertices (3, 2 for a line's, 1 for a point's) */
    unsigned spill_k, spill_slot_pa;
+   uint32_t vary_mem_va;
+   uint8_t vary_mem_corners;
 };
+
+/* USSE2's records of varyings in memory (sgx_nir_usse2.c mem_varying_*). They lie in one window of the
+ * context's, aligned to its size, so that a pixel's address is the window's ORed with an offset of so
+ * many bits: whatever is iterated at a pixel outside of the triangle, the load is inside the window (or
+ * SGX2_VARY_MEM_PAD_BYTES past it). A primitive's records lie together, the provoking vertex's (corner
+ * 0) first, from a multiple of the unit on: the PDS iterates the number of units as two digits of
+ * eight bits */
+#define SGX2_VARY_MEM_BYTES       0x400000u
+#define SGX2_VARY_MEM_UNIT_SHIFT  6u
+#define SGX2_VARY_MEM_UNIT_BYTES  (1u << SGX2_VARY_MEM_UNIT_SHIFT)
+#define SGX2_VARY_MEM_PAD_BYTES   0x1000u
+#define SGX2_VARY_MEM_CORNERS_MAX 3u
+#define SGX2_VARY_MEM_OV_COMPS    4u /* sgx_ov's: the place's low digit, two weights, its high digit */
+#define SGX2_VARY_MEM_CORNER_MASK 0x3u /* of an address, whose records are of whole dwords */
 
 /* the instance slot buffer group_k points at, for each stage: 8192 slots of
  * a dword */
@@ -513,6 +643,11 @@ struct sgx_compile_options {
 #define SGX_TEX_LEVEL_STATE 256
 #define SGX_TEX_LEVEL_FLOOR 512
 #define SGX_TEX_LEVEL_NEXT  1024
+/* a read of its unit's own state with T0's LINEAR mip filter cleared (SGX_T0_MIP_LINEAR_FLAG): the
+ * level its LOD rounds to alone. In temporaries, made by the compiler: a program whose integers are
+ * floats' would turn a state of the driver's NIR into floats' (sgx_program.c lower_seamless_cube544) */
+#define SGX_TEX_NO_MIP_LINEAR 2048
+#define SGX_T0_MIP_LINEAR_FLAG BITFIELD_BIT(9) /* sgx_tex544.h SGX544_T0_MIP_LINEAR_FLAG */
 /* the greatest LOD that still magnifies, of a unit with mag_half (OpenGL 2.1 3.8.9) */
 #define SGX_LEVEL_MAG_HALF 0.5f
 
@@ -524,11 +659,6 @@ struct sgx_compile_options {
 /* a cube sample's explicit level from a temporary, as a fetch's (a constant
  * level in a constant register reads other texels) */
 #define SGX_TEX_LOD_REG 4096
-/* a read of its unit's own state with T0's LINEAR mip filter cleared (SGX_T0_MIP_LINEAR_FLAG): the
- * level its LOD rounds to alone. In temporaries, made by the compiler: a program whose integers are
- * floats' would turn a state of the driver's NIR into floats' (sgx_program.c lower_seamless_cube544) */
-#define SGX_TEX_NO_MIP_LINEAR 8192
-#define SGX_T0_MIP_LINEAR_FLAG BITFIELD_BIT(9) /* sgx_tex544.h SGX544_T0_MIP_LINEAR_FLAG */
 
 /* a vertex attribute's raw format in PA, unpacked by the shader. Components
  * a format doesn't hold read as 0, 0, 1 (y, z, w) */
@@ -595,6 +725,9 @@ struct sgx_varying {
 #define SGX_SPILL_OV "sgx_ov"
 /* a record's words at most: ld's offset is 7 bits */
 #define SGX_MAX_SPILL_DWORDS 120
+/* a vertex program's spill scratch (sgx_compile_options.vertex_spill_base): sgx_core_spill_local_slots()
+ * slots of at most this many bytes (the ld/st offset's 128 dwords, a power of two) */
+#define SGX_VERTEX_SPILL_SLOT_BYTES_MAX 512u
 /* a varying component the fragment program reads as a linear form of the vertex program's
  * outputs (sgx_nir_fold_varying_sums): the vertex program writes k + the sum of coef * output
  * component there, and the outputs the forms name are not laid out */
@@ -604,11 +737,23 @@ struct sgx_vary_sum_term {
    uint8_t slot, comp; /* VARYING_SLOT_*, component */
    float coef;
 };
+/* and coef * a float uniform's component, a uniform the vertex shader declares too (the same
+ * name in one program is the same uniform: jellyfish's uCurrentTime / 20 in its caustics'
+ * coordinate), so the coordinate is a varying the PDS can sample with */
+#define SGX_MAX_VARY_SUM_UNIFORMS     2
+#define SGX_VARY_SUM_UNIFORM_NAME_MAX 32
+struct sgx_vary_sum_uniform {
+   char name[SGX_VARY_SUM_UNIFORM_NAME_MAX];
+   uint8_t comp;
+   float coef;
+};
 struct sgx_vary_sum {
    uint8_t slot, comp; /* the component the fragment program reads */
    uint8_t n_terms;
    float k;
    struct sgx_vary_sum_term term[SGX_MAX_VARY_SUM_TERMS];
+   uint8_t n_uniforms;
+   struct sgx_vary_sum_uniform uniform[SGX_MAX_VARY_SUM_UNIFORMS];
 };
 
 struct sgx_varyings {
@@ -776,6 +921,13 @@ struct sgx_hoist_node {
    struct sgx_hoist_src src[SGX_HOIST_SRCS_MAX];
 };
 
+/* pairs of a pixel program's own values in dead pa, by their life against its first dependent
+ * read: live across it (written before, read after), first written after it, and last read by it
+ * (the first read's own coordinate) */
+struct sgx_late_pa {
+   unsigned across, after, coord;
+};
+
 struct sgx_shader {
    unsigned stage; /* MESA_SHADER_VERTEX / _FRAGMENT */
    /* what the program reads and writes */
@@ -813,6 +965,9 @@ struct sgx_shader {
    bool uniform_folded;
    /* the units whose texture words a dependent read took (bit n: unit n) */
    uint32_t dep_tex_read;
+   /* fragment, a measure: the pairs of the program's own values in dead pa from its first
+    * dependent read on (usse2-isa.md "A late pa write corrupts other pixels") */
+   struct sgx_late_pa late_pa;
    /* the units whose dependent reads leave an axis (clamp to edge, repeat or mirror) to the
     * texture's own wrap (bit n: unit n; the in-shader wrap is not in the words): a program for other wrap words is not
     * this one (the driver's spec key holds T0, and spec_shape this mask) */
@@ -837,9 +992,9 @@ struct sgx_shader {
     * node sec_sa_node[k] of hoist[] worked out from the draw's uniform values (sec_sa[k] holds it
     * for the values the program was made with, zeros in a trial compile) */
    unsigned n_sec_sa;
-   uint8_t sec_sa_reg[SGX_SEC_SA_MAX];
-   uint32_t sec_sa[SGX_SEC_SA_MAX];
-   int16_t sec_sa_node[SGX_SEC_SA_MAX];
+   uint8_t sec_sa_reg[SGX_SEC_SA_WIDE_MAX];
+   uint32_t sec_sa[SGX_SEC_SA_WIDE_MAX];
+   int16_t sec_sa_node[SGX_SEC_SA_WIDE_MAX];
    unsigned n_hoist;
    struct sgx_hoist_node hoist[SGX_HOIST_NODES_MAX];
    /* vertex: user clip distances 0..n_clip-1, plane p's in o<clip_o + p>
@@ -876,7 +1031,7 @@ struct sgx_shader {
    unsigned n_code1;
    struct sgx_block *blocks1;
    unsigned n_blocks1;
-   unsigned n_alu, n_tex, n_flow; /* instruction counts */
+   unsigned n_alu, n_tex, n_flow; /* instruction counts (USSE2: n_tex the smp words, s2_cost) */
    unsigned n_temps;
    unsigned n_temps_used; /* one past the highest temporary an instruction names */
    /* USSE2: the class 0x01 words that write four lanes of an internal register (s2_cost) */
@@ -890,12 +1045,15 @@ struct sgx_shader {
    /* and with a key (n_spill_key), the bytes each key's slot takes (a power of two) */
    unsigned spill_slot_bytes;
    /* the spill form, in words, and its first spill word's disassembly (SGX_DEBUG=draw) */
-   char spill_form[SGX_SPILL_FORM_BYTES];
+   char spill_form[256];
    /* USSE2: the optional pass the program was made again without, its first compile having
     * failed (sgx_compile) */
    enum sgx_fallback fallback;
    /* USSE2: what it does with its cheap values read more than once (sgx_compile_remat) */
    enum sgx_remat remat;
+   /* USSE2: which form selfold kept (usse1_compile), for the caller to give the next compile of the
+    * program with other values (sgx_compile_options.sel_fold_choice) */
+   enum sgx_sel_fold_choice sel_fold_choice;
    /* fragment: at least this many instructions a pixel (sgx_nir.c
     * px_cost), for the driver's split of a huge draw */
    uint32_t px_cost;
@@ -984,6 +1142,12 @@ unsigned sgx_nir_fold_varying_sums(struct nir_shader *fs, struct sgx_vary_sum *s
                                    unsigned max);
 unsigned sgx_nir_fold_varying_sums_ex(struct nir_shader *fs, struct sgx_vary_sum *sums,
                                       unsigned max, enum sgx_vary_sum_mode mode);
+/* and with uniform terms (sgx_vary_sum_uniform) when uniforms: only for a vertex shader that
+ * declares every float uniform the fragment shader reads (sgx_nir_vs_has_fs_uniforms) */
+unsigned sgx_nir_fold_varying_sums_u(struct nir_shader *fs, struct sgx_vary_sum *sums,
+                                     unsigned max, enum sgx_vary_sum_mode mode, bool uniforms);
+enum sgx_vary_sum_mode sgx_vary_sum_mode_env(void);
+bool sgx_nir_vs_has_fs_uniforms(const struct nir_shader *vs, const struct nir_shader *fs);
 bool sgx_nir_apply_varying_sums(struct nir_shader *vs, const struct sgx_varyings *fs_vary);
 
 /* GL user clip planes per pixel: discard where any plane in ucp_enables
@@ -1009,14 +1173,18 @@ bool sgx_lower_stipple_fs(struct nir_shader *fs, const uint32_t rows[SGX_STIPPLE
 /* A 3D texture on a core whose sampler has no volume layout (the SGX544): its slices as tiles of one
  * 2D texture, cols of them to a row, each with a gutter of SGX_SLICE_GUTTER texels around it that
  * repeats the slice's opposite edge. A mipmap's levels are below one another, each with as many tiles
- * to a row and its own tiles' size */
+ * to a row and its own tiles' size. Tiles that one texture has no room for are on several of the same
+ * size, the pages: each has every level, with the same number of the level's rows of tiles. A read is
+ * one of every page, as of a 2D array's layers, and a pick of one: the sampler reads the state once a
+ * 2 x 2, whose pixels' slices may be on different pages */
 #define SGX_SLICE_GUTTER 1u
 /* texels added to a tile read's position: the sampler cuts a coordinate's mantissa and a LINEAR
  * read's position down (sgx_slices_image_w), so a texel's middle computed a hair low read 1/64 of
  * the texel before; half that step up makes the cut a rounding to the nearest step */
 #define SGX_SLICE_READ_BIAS 0x1p-7f
 #define SGX_SLICE_AXES   3u
-#define SGX_SLICE_LEVELS_MAX 8u /* 128 texels a side */
+#define SGX_SLICE_LEVELS_MAX 9u /* 256 texels a side */
+#define SGX_SLICE_PAGES_MAX  2u /* enough for 256 slices of 256 x 256 and their levels */
 #define SGX_SLICE_RHO2_MIN   0x1p-64f /* texels squared: a level of detail of -32 */
 enum sgx_slice_wrap {
    SGX_SLICE_WRAP_CLAMP, /* to the edge */
@@ -1037,30 +1205,37 @@ enum sgx_slice_snap {
 };
 struct sgx_slices {
    uint16_t size[SGX_SLICE_AXES]; /* level 0's texels; 0 for a unit with no 3D texture */
-   uint16_t cols, rows;           /* (level 0's) */
+   uint16_t cols, rows;           /* (level 0's, of all pages) */
+   uint16_t pages;                /* 0 is one */
    uint8_t levels;                /* in the tiles; 0 is one */
    uint8_t first, sampled;        /* the levels a sample reads: from first, sampled of them; 0 is one */
+   uint8_t fetched;               /* the view's levels, which texelFetch reads; 0 is one */
    uint8_t mip, snap;             /* enum sgx_slice_mip, sgx_slice_snap */
    bool mag_half;                 /* a level of detail up to 0.5, not 0, magnifies */
    float bias, min_lod, max_lod;  /* the sampler's (with mip or snap alone) */
    uint8_t wrap[SGX_SLICE_AXES]; /* enum sgx_slice_wrap */
    bool linear;                  /* two slices mixed by r, else the nearest one */
 };
-/* the row of the tiles' image where level's begin; level == the count: its height */
+/* a page's rows of level's tiles */
+static inline unsigned
+sgx_slices_level_rows(const struct sgx_slices *s, unsigned level)
+{
+   return DIV_ROUND_UP(DIV_ROUND_UP(u_minify(s->size[2], level), s->cols), MAX2(s->pages, 1));
+}
+/* the row of a page where level's tiles begin; level == the count: its height */
 static inline unsigned
 sgx_slices_level_y(const struct sgx_slices *s, unsigned level)
 {
    unsigned y = 0;
 
    for (unsigned l = 0; l < level; l++)
-      y += DIV_ROUND_UP(u_minify(s->size[2], l), s->cols) *
-           (u_minify(s->size[1], l) + 2 * SGX_SLICE_GUTTER);
+      y += sgx_slices_level_rows(s, l) * (u_minify(s->size[1], l) + 2 * SGX_SLICE_GUTTER);
    return y;
 }
 /* the tiles' image's sides as its sampler words give them: padded to powers of two, as its
  * memory is, so that a texel's middle is a coordinate the sampler keeps exactly (it keeps 15 bits
  * of a coordinate's mantissa and cuts a LINEAR read's position to 1/64 of a texel: at the middles
- * of a 65 x 3953 image's texels it mixed in up to 3/64 of the texel before, a tablet run) */
+ * of a 65 x 3953 image's texels it mixed in up to 3/64 of the texel before, job-es3p) */
 static inline unsigned
 sgx_slices_image_w(const struct sgx_slices *s)
 {
@@ -1072,14 +1247,15 @@ sgx_slices_image_h(const struct sgx_slices *s)
    return util_next_power_of_two(sgx_slices_level_y(s, MAX2(s->levels, 1)));
 }
 /* where str (normalized, three floats) reads the tiles of level (a whole number from 0; NULL: of
- * s->first): the coordinates of the slice and, with a LINEAR filter, of the next one and its weight;
+ * s->first): the coordinates of the slice (the third its page, where there are several) and, with a
+ * LINEAR filter, of the next one and its weight;
  * the return says whether there is a next one. snap (or NULL): whether to read a texel's middle */
 bool sgx_slice_coords(struct nir_builder *b, struct nir_def *str, const struct sgx_slices *s,
                       struct nir_def *level, struct nir_def *snap, struct nir_def *at[2],
                       struct nir_def **weight);
-/* a fragment program's 3D samples as samples of the tiles, units[u] (n of them) unit u's. Before
- * nir_lower_tex */
-bool sgx_lower_slices_fs(struct nir_shader *fs, const struct sgx_slices *units, unsigned n);
+/* a program's 3D samples and texelFetches as samples of the tiles, units[u] (n of them) unit u's.
+ * Before nir_lower_tex */
+bool sgx_lower_slices(struct nir_shader *nir, const struct sgx_slices *units, unsigned n);
 
 /* A mipmapped texture whose levels the program reads one at a time, each as a texture of its own
  * without mipmaps (the SGX544's sampler doesn't wrap a LINEAR filter's farther texel past the edge

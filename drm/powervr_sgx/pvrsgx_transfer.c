@@ -609,6 +609,16 @@ int pvrsgx_transfer_sgx544_render_init(struct drm_file *file, struct pvrsgx_job 
 		tj->zls_load = rj->render.sgx544_zls.flags &
 			       DRM_POWERVR_SGX_EXT_SGX544_ZLS_LOAD_FLAG;
 	}
+	/* The render's own polygon-offset unit: the register's signed low byte */
+	if (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS)) {
+		s32 unit_log2 = rj->render.sgx544_depth_bias.unit_log2;
+
+		if (unit_log2 < PVRSGX_SGX544_DEPTH_BIAS_LOG2_MIN ||
+		    unit_log2 > PVRSGX_SGX544_DEPTH_BIAS_LOG2_MAX)
+			return -EINVAL;
+		tj->depth_bias_set = true;
+		tj->depth_bias_log2 = unit_log2;
+	}
 	/* The transfer the blit sends, checked by the transfer's own tables. */
 	err = pvrsgx_transfer_sgx544_from_render(&rj->render, present,
 						 rj->nkicks ? &rj->kick[0].base : NULL,
@@ -1053,7 +1063,11 @@ void pvrsgx_transfer_sgx544_setup(struct pvrsgx_job *job)
 	       ms ? SGX544_CR_04DC_4X_VAL : SGX544_CR_04DC_DEFAULT_VAL);
 	sgx_wr(sdev, SGX544_CR_SAMPLE_POS,
 	       ms ? PVRSGX_SGX544_SAMPLE_POS_4X_VAL : PVRSGX_SGX544_SAMPLE_POS_1X_VAL);
-	sgx_wr(sdev, SGX544_CR_DEPTH_BIAS, (u32)READ_ONCE(probe_0424));
+	sgx_wr(sdev, SGX544_CR_DEPTH_BIAS,
+	       job->transfer.depth_bias_set ?
+	       FIELD_PREP(SGX544_DEPTH_BIAS_LOG2_MASK,
+			  (u32)job->transfer.depth_bias_log2 & SGX544_DEPTH_BIAS_LOG2_MASK) :
+	       (u32)READ_ONCE(probe_0424));
 	sgx_wr(sdev, SGX544_XFER_MTILE_X, tiling.mtile_x);
 	sgx_wr(sdev, SGX544_XFER_MTILE_Y, tiling.mtile_y);
 	sgx_wr(sdev, SGX544_XFER_MT_TILES, tiling.mt_tiles);

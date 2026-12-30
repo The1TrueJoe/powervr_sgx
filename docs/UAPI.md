@@ -433,6 +433,8 @@ from the start of the struct. One column per core: an address must be below
 | | 0x20 | `region_headers_addr` | u64 | - | - | - | - | address, align 16, 12 mapped |
 | `ext_sgx544_zls` (24 B, id 9, sgx544) | 0x00 | head | |  |  |  |  |  |
 | | 0x10 | `flags` | u32 | - | - | - | - | mask `0x00000001` |
+| `ext_sgx544_depth_bias` (24 B, id 10, sgx544) | 0x00 | head | |  |  |  |  |  |
+| | 0x10 | `unit_log2` | s32 | - | - | - | - | none |
 
 | core | va_bits | pds_row_bytes | max_samples | commands offered |
 |---|---|---|---|---|
@@ -802,6 +804,7 @@ XML, the decoder compiles for both targets, and the stream test passes.
 | `drm_powervr_sgx_ext_sgx530_zls` | 40 | `0x00 base (16)`, `0x10 flags (4)`, `0x14 _padding_14 (4)`, `0x18 depth_addr (8)`, `0x20 stencil_addr (8)` |
 | `drm_powervr_sgx_ext_sgx544_render` | 40 | `0x00 base (16)`, `0x10 flags (4)`, `0x14 region_headers_core_stride (4)`, `0x18 bg_block_addr (8)`, `0x20 region_headers_addr (8)` |
 | `drm_powervr_sgx_ext_sgx544_zls` | 24 | `0x00 base (16)`, `0x10 flags (4)`, `0x14 _padding_14 (4)` |
+| `drm_powervr_sgx_ext_sgx544_depth_bias` | 24 | `0x00 base (16)`, `0x10 unit_log2 (4)`, `0x14 _padding_14 (4)` |
 | `drm_powervr_sgx_ext_sgx544_transfer_regions` | 32 | `0x00 base (16)`, `0x10 flags (4)`, `0x14 _padding_14 (4)`, `0x18 region_headers_addr (8)` |
 | `drm_powervr_sgx_ext_sgx544_ta` | 40 | `0x00 base (16)`, `0x10 flags (4)`, `0x14 _padding_14 (4)`, `0x18 vdm_addr (8)`, `0x20 width (4)`, `0x24 height (4)` |
 | `drm_powervr_sgx_sync_op` | 16 | `0x00 handle (4)`, `0x04 flags (4)`, `0x08 value (8)` |

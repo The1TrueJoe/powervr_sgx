@@ -152,11 +152,19 @@ struct sgx_resource {
     * has no CPU copy: its twiddled sampled copy (sgx_tex544_shared_shadow) is
     * made here from the mapped BO when the linear layout can't serve the sampler. */
    struct sgxws_bo shadow544;
+   bool shadow544_half, cube0_half; /* decoded from sRGB (sgx544_tex_copy_half) */
    uint32_t shadow544_gen, write_gen544;
    uint32_t shadow544_seq; /* the last kick that sampled shadow544 */
+   /* SGX544: renders into bo (sgx_resource_target), and a shadow544 the GPU made from bo's rows
+    * at that count (sgx_state.c sgx_tex544_gpu_shadow): sampled as it is, the CPU copy left behind;
+    * shadow544_bytes: its size, for the GPU's rows that run past the chain */
+   uint32_t render_gen544, shadow544_render_gen;
+   bool shadow544_gpu;
+   uint32_t shadow544_bytes;
    uint8_t sample544_path; /* the last SGX544 sampling path logged for this resource */
    uint32_t level0_gen, cube0_gen;
    unsigned cube0_level;
+   unsigned cube0_last; /* SGX544: the last level cube0 holds, a chain from cube0_level (sgx_tex544_cube0) */
 
    /* A volume's slice isn't a 2D image the PBE can write: renders into one
     * of its layers go to this 2D texture of the same format, made the first
@@ -318,7 +326,7 @@ void sgx_resource_zls_for_sampling(struct sgx_context *ctx,
 
 /* SGX_DEPTH_RAW, a probe: the ZLS buffer of a depth texture as the linear 8888 image it is, for a
  * program that works the address of a pixel's depth out itself. A block of 32 x 32 pixels is 1024
- * words in a row, so the image is 1024 or 2048 texels wide (SGX_DEPTH_RAW's value). False with the
+ * words in a row, so the image is 1024, 2048 or 4096 texels wide (SGX_DEPTH_RAW's value). False with the
  * switch off, or for a texture that has no such buffer. */
 struct sgx_zls_image {
    uint32_t va;
@@ -354,15 +362,21 @@ void sgx_resource_tail(struct sgx_context *ctx, struct sgx_resource *res,
 /* a multisample texture's format (sgx_resource.ms): a color format of a
  * word or less a texel that renders in one pass and that the TPU samples as
  * it is stored, not integer (no 4x integer targets) */
-bool sgx_ms_texture_format(enum pipe_format format);
+bool sgx_ms_texture_format(const struct sgx_screen *screen, enum pipe_format format);
 /* t is a multisample texture (ARB_texture_multisample): 4 samples, made by
  * st as a texture (TEXTURING_MORE_LIKELY: renderbuffers aren't), in a
  * format above.  Its samples live in sgx_resource.ms */
 bool sgx_ms_texture(const struct pipe_resource *t);
+/* a 4x renderbuffer of a float format (EXT_color_buffer_float's: R16F, RG16F and R11F_G11F_B10F
+ * must have every sample count, RGBA16F and the 32-bit ones may), which the SGX544 renders as F32
+ * words or planes: the PBE's 4x resolve averages bytes, so its samples are a supersampled texture
+ * too (sgx_resource.ms, rendered at one sample a pixel), resolved by a blit that averages each
+ * pixel's four */
+bool sgx_ms_float_rb_format(const struct sgx_screen *screen, enum pipe_format format);
 
 /* the 8-bit format a 16-bit unorm one renders as (sgx_resource.rt8), or
  * PIPE_FORMAT_NONE */
-enum pipe_format sgx_rt8_format(enum pipe_format format);
+enum pipe_format sgx_rt8_format(const struct sgx_screen *screen, enum pipe_format format);
 /* res's rt8, made from its texels the first time (NULL: res keeps rendering
  * into its F32 planes: SGX_NO_RT8, shared, or out of memory) */
 struct pipe_resource *sgx_resource_rt8(struct pipe_context *pctx,

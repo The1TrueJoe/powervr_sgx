@@ -1222,12 +1222,20 @@ add_shared(struct shared_use *sh, unsigned *n, const struct sgxws_bo *bo,
    sh[(*n)++] = (struct shared_use){impl, write};
 }
 
-/* the fences a job must wait for on its shared buffers, in dd->in_sync:
- * writers for a read, everyone for a write.  False when there are none. */
+/* the fences a job must wait for, in dd->in_sync: on its shared buffers,
+ * writers for a read and everyone for a write, and the dependencies its context
+ * was given (sgxws_ctx_wait_fence; c NULL: none), which the job takes.  False
+ * when there are none. */
 static bool
-shared_wait(struct psgx_dev *dd, const struct shared_use *sh, unsigned n)
+shared_wait(struct psgx_dev *dd, struct sgxws_ctx *c,
+            const struct shared_use *sh, unsigned n)
 {
    int fd = -1;
+
+   if (c && c->dep_fd >= 0) {
+      fd = c->dep_fd;
+      c->dep_fd = -1;
+   }
 
    for (unsigned i = 0; i < n; i++) {
       struct dma_buf_export_sync_file x = {
@@ -1452,13 +1460,13 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
                DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
       .value = point,
    };
+   if (shared_wait(dd, c, sh, n_sh))
+      ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+         .handle = dd->in_sync,
+         .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                  DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
+      };
    if (n_sh) {
-      if (shared_wait(dd, sh, n_sh))
-         ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
-            .handle = dd->in_sync,
-            .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
-                     DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
-         };
       ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
          .handle = dd->out_sync,
          .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
@@ -1606,13 +1614,13 @@ psgx_kick_sgx544(struct sgxws_ctx *c, uint32_t seq)
                DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
       .value = point,
    };
+   if (shared_wait(dd, c, sh, n_sh))
+      ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+         .handle = dd->in_sync,
+         .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                  DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
+      };
    if (n_sh) {
-      if (shared_wait(dd, sh, n_sh))
-         ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
-            .handle = dd->in_sync,
-            .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
-                     DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
-         };
       ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
          .handle = dd->out_sync,
          .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
@@ -1653,6 +1661,16 @@ psgx_kick_sgx544(struct sgxws_ctx *c, uint32_t seq)
       vis.results_offset = 32 * c->vis_slot;
       vis.base.next = ext.base.next;
       ext.base.next = (uintptr_t)&vis;
+   }
+   /* the render's polygon-offset unit (0x0424), when a draw set one */
+   struct drm_powervr_sgx_ext_sgx544_depth_bias bias = {
+      .base.name = DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS,
+      .unit_log2 = c->bias_unit_log2,
+   };
+   if (rj && c->bias_unit_set &&
+       (dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS))) {
+      bias.base.next = ext.base.next;
+      ext.base.next = (uintptr_t)&bias;
    }
    if (rj) {
       job.type = DRM_POWERVR_SGX_JOB_TYPE_RENDER;
@@ -1742,7 +1760,7 @@ ht_resubmit(struct psgx_dev *dd, uint64_t point)
          sv->gen = k->gen;
          /* as the first submit: its shared buffers' fences */
          if (sv->n_sh) {
-            if (shared_wait(dd, sv->sh, sv->n_sh))
+            if (shared_wait(dd, NULL, sv->sh, sv->n_sh))
                ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
                   .handle = dd->in_sync,
                   .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
@@ -1888,13 +1906,13 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
                DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
       .value = point,
    };
+   if (shared_wait(dd, c, sh, n_sh))
+      ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
+         .handle = dd->in_sync,
+         .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
+                  DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
+      };
    if (n_sh) {
-      if (shared_wait(dd, sh, n_sh))
-         ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
-            .handle = dd->in_sync,
-            .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
-                     DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
-         };
       ops[n_ops++] = (struct drm_powervr_sgx_sync_op){
          .handle = dd->out_sync,
          .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ |
@@ -2001,6 +2019,12 @@ psgx_dev_destroy(struct sgxws_dev *d)
 }
 
 static bool
+psgx_bias_unit_ok(struct sgxws_dev *d)
+{
+   return ddev(d)->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX544_DEPTH_BIAS);
+}
+
+static bool
 psgx_vis_ok(struct sgxws_dev *d)
 {
    return ddev(d)->render_exts &
@@ -2042,6 +2066,7 @@ static const struct sgxws_kif psgx_kif = {
    .wait_seq = psgx_wait_seq,
    .seq_syncobj = psgx_seq_syncobj,
    .vis_ok = psgx_vis_ok,
+   .bias_unit_ok = psgx_bias_unit_ok,
    .reset_probe = psgx_reset_probe,
    .rendered = psgx_rendered,
 };
