@@ -26,7 +26,9 @@
  * EDM_TIMER_TICKS_MAX ticks. One device serves every line, as the tablet's GPU does:
  * prereset=never runs without the reset before it (the master's soft-reset pulse), so
  * what survives a reset (the index registers, 0x4d10 b1, the secondaries) or a run (the
- * limited tasks' budget, a wedged EDM) carries over; auto and always reset. Prints, per
+ * limited tasks' budget, a wedged EDM, a held lock) carries over; auto and always reset.
+ * power=on (this line only) powers the device up first, as the harness's module load
+ * does: a new batch on the tablet. Prints, per
  * run, the probe words that changed, the model's error, and the tasks counted in it.
  * SGXEMU_PROFILE names the part (default a31-mp2); the master's clock writes then enable
  * every core it has, as our kernel's do (pvrsgx_device.c, mp_clocks_on).
@@ -93,6 +95,7 @@ struct edm_params {
 	int poke;
 	uint32_t wait_ms;
 	int prereset;			/* the reset before the run (auto and always) */
+	int power_on;			/* power=on: a power-up before this run only */
 };
 
 static int mem_read(void *opaque, uint64_t pa, void *buf, size_t len)
@@ -174,6 +177,8 @@ static void run_one(const uint32_t *code, unsigned int n, const struct edm_param
 		e = sgxemu_create(prof, &h);
 		if (getenv("SGXEMU_EDM_VERBOSE"))
 			sgxemu_set_trace(e, SGXEMU_TRACE_TASKS_FLAG | SGXEMU_TRACE_INSNS_FLAG);
+	} else if (p->power_on) {
+		sgxemu_power_on(e);
 	} else if (p->prereset) {
 		sgxemu_write(e, SGX544_CR_MASTER_SOFT_RESET, EDM_RESET_PULSE_RAW);
 		sgxemu_write(e, SGX544_CR_MASTER_SOFT_RESET, 0);
@@ -300,6 +305,8 @@ int main(int argc, char **argv)
 				p.poke_val = (uint32_t)strtoul(val, NULL, 0);
 			} else if (!strcmp(tok, "wait_ms")) {
 				p.wait_ms = (uint32_t)strtoul(val, NULL, 0);
+			} else if (!strcmp(tok, "power")) {
+				p.power_on = !strcmp(val, "on");
 			} else if (!strcmp(tok, "prereset")) {
 				p.prereset = strcmp(val, "never") != 0;
 			} else if (!strcmp(tok, "poke_ms")) {
@@ -308,6 +315,7 @@ int main(int argc, char **argv)
 		}
 		if (n)
 			run_one(code, n, &p);
+		p.power_on = 0;
 	}
 	if (e)
 		sgxemu_destroy(e);

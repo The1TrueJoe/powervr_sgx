@@ -5,14 +5,22 @@
 # sgxemu-edm (AREA=0x00010000 PROBE=0x00030000), in the tablet's batch order (ldst creg ima
 # op5 | ix sa pds slc op5b | extra tim sus | b4 | b5). make test runs them and compares with
 # edm-round4.expect, the model's output. The tm-* and t4-* cases run the event timer at our
-# own period, 0x01100000; the tablet's runs of them used a 1 ms period, which changes only
-# the timer register's value and the time-bound counts below. Where the model's words differ
-# from the tablet's (docs/porting/cores/sgx544-a31.md, "Round 4"): im-b49 and its b52 forms (an
-# indexed operand the tablet read stale), sa-run1/2 and sa5-run1 words 0-1 (the tablet's
-# secondaries held older values; the writes were dropped on both), o5-st-taskslc (the model's
-# SLC wait is done at once), the timer register's value (word 0 in the tim, b4 and sus
-# cases), the timer and suspend counts (time), u-st-h9r3 and u-st-r3o1 (the third store's
-# base, r3, is the program's own page: a write fault on the tablet).
+# own period, 0x01100000, but tm-ours-1ms, which runs it at 1 ms (0x010493e0, 0x493e0 core
+# clocks at 300 MHz). Where the model's words differ from the tablet's (sgx544-a31.md "Round
+# 4" has each): im-b49 and its b52 forms (an indexed operand the tablet read stale),
+# sa-run1/2 and sa5-run1 words 0-1 (the tablet's secondaries held older values; the writes
+# were dropped on both), the timer register's value (word 0 in the tim, b4 and sus cases),
+# the timer and suspend counts (time), u-st-h9r3 and u-st-r3o1 (the third store's base, r3,
+# is the program's own page: a write fault on the tablet), su-* (the stores after the
+# suspend word: the model restarts the task, as the tablet does, but its counts differ).
+# The su-pw-* cases make the power-up register writes of sgx544-a31.md first.
+#
+# Each batch began with the module's load, a power-up: power=on marks its first line. The
+# o5-* words (fd200000) are lock #0 (usse2.c K_LOCK, settled on the A31 on 2026-12-27): the
+# first in a batch takes it and ends holding it, so every later o5-* of the batch waits at
+# its op 5, as the tablet's did (only the stores before it landed). Read before that as a
+# wait for the SLC; the CPU's 0x4d2c write only seemed to release it, being the first of
+# its batch.
 # ld-moe0
   +0x0000 0x00010400
   +0x0004 0x00010600
@@ -310,13 +318,8 @@
   +0x0010 0x4e4e0004
   5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
 # o5-after-st
-  +0x0000 0xdead0008
-  +0x0004 0xdead0009
-  +0x0008 0x00030000
-  +0x000c 0xdead000b
-  +0x0010 0x4e4e0004
   +0x0020 0x00030000
-  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+  1 words differ; event tasks 1, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010030: a lock already held (by this task, or one that ended holding it): the hardware waits for a release that no running task will make
 # o5-poke-plain
   +0x0000 0xbeef0001
   +0x0004 0x000000f9
@@ -325,12 +328,8 @@
   +0x1000 0xbeef0001
   5 words differ; event tasks 1, emitted 1, stalled 0, faults 0
 # o5-poke-op5
-  +0x0000 0xbeef0001
-  +0x0004 0x000000dd
-  +0x0008 0x00000000
-  +0x000c 0x00000000
   +0x1000 0xbeef0001
-  5 words differ; event tasks 1, emitted 1, stalled 0, faults 0
+  1 words differ; event tasks 1, emitted 1, stalled 1, faults 0; error: task stalled at 0x00010248: a lock already held (by this task, or one that ended holding it): the hardware waits for a release that no running task will make
 # ix-none
   +0x0000 0x00000000
   +0x0004 0x00000000
@@ -485,36 +484,16 @@
   +0x0010 0x4e4e0004
   4 words differ; event tasks 1, emitted 0, stalled 0, faults 0
 # o5-st-wdf
-  +0x0000 0xdead0008
-  +0x0004 0x09090909
-  +0x0008 0xdead000a
-  +0x000c 0xdead000b
-  +0x0010 0x4e4e0004
   +0x0020 0x00030000
-  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+  1 words differ; event tasks 1, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010038: a lock already held (by this task, or one that ended holding it): the hardware waits for a release that no running task will make
 # o5-h0-st
-  +0x0000 0xdead0008
-  +0x0004 0x09090909
-  +0x0008 0xdead000a
-  +0x000c 0xdead000b
-  +0x0010 0x4e4e0004
   +0x0020 0x00030000
-  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+  1 words differ; event tasks 1, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010038: a lock already held (by this task, or one that ended holding it): the hardware waits for a release that no running task will make
 # o5-st-nowdf
-  +0x0000 0xdead0008
-  +0x0004 0x09090909
-  +0x0008 0xdead000a
-  +0x000c 0xdead000b
-  +0x0010 0x4e4e0004
   +0x0020 0x00030000
-  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+  1 words differ; event tasks 1, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010030: a lock already held (by this task, or one that ended holding it): the hardware waits for a release that no running task will make
 # o5-ldr
-  +0x0000 0xdead0008
-  +0x0004 0x09090909
-  +0x0008 0x00000000
-  +0x000c 0xdead000b
-  +0x0010 0x4e4e0004
-  5 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+  0 words differ; event tasks 1, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010038: a lock already held (by this task, or one that ended holding it): the hardware waits for a release that no running task will make
 # sa5-run1
   +0x0000 0x00003c0b
   +0x0004 0x00003c0b
@@ -567,100 +546,132 @@
   +0x0020 0x00030000
   6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
 # o5-st-taskslc
-  +0x0000 0xdead0008
-  +0x0004 0x09090909
-  +0x0008 0xdead000a
-  +0x000c 0xdead000b
-  +0x0010 0x4e4e0004
   +0x0020 0x00030000
-  6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+  1 words differ; event tasks 1, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010050: a lock already held (by this task, or one that ended holding it): the hardware waits for a release that no running task will make
+# tm-ours-1ms
+  +0x0000 0x0000dbba
+  +0x0008 0x00000003
+  2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
 # tm-ours-ours
-  +0x0000 0x0002ffff
+  +0x0000 0x003ccaeb
   +0x0008 0x00000003
   2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
 # tm-nop
-  +0x0000 0x003bffff
+  +0x0000 0x00751429
   +0x0008 0x00000001
   2 words differ; event tasks 1, emitted 0, stalled 0, faults 0
 # tm-orend
-  +0x0000 0x0078ffff
+  +0x0000 0x00af7191
   +0x0008 0x00000003
   2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
 # tm-limmend
-  +0x0000 0x00b3fffe
+  +0x0000 0x00e93c7d
   +0x0008 0x00000003
   2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
 # tm-sus
-  +0x0000 0x0126fffe
-  +0x0008 0x0000b585
+  +0x0000 0x015bf69b
+  +0x0008 0x000010e5
   2 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
 # tm-rearm-timer
-  +0x0000 0x0129fffe
+  +0x0000 0x015cd255
   +0x0008 0x00000003
   2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
 # tm-rearm-timer0
-  +0x0000 0x0180fffd
+  +0x0000 0x01b33979
   +0x0008 0x00000003
   2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
 # tm-rearm-enable
-  +0x0000 0x01d7fffd
+  +0x0000 0x0209a09d
   +0x0008 0x00000003
   2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
 # tm-rearm-b1c
-  +0x0000 0x022efffc
+  +0x0000 0x026007c1
   +0x0008 0x00000003
   2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
 # tm-rearm-b10
-  +0x0000 0x0285fffb
+  +0x0000 0x02b66ee5
   +0x0008 0x00000003
   2 words differ; event tasks 4, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
+# su-pw-triv
+  +0x01fc 0x7e7e0001
+  1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
+# su-pw-31e
+  +0x0000 0x00000001
+  +0x0004 0x0000031e
+  +0x0008 0x00000077
+  +0x000c 0x5e5e0003
+  4 words differ; event tasks 1, emitted 2, stalled 0, faults 0, still busy
+# su-pw-31e-kicker
+  +0x0000 0x00000001
+  +0x0004 0x0000031e
+  +0x0008 0x00000077
+  +0x000c 0x5e5e0003
+  4 words differ; event tasks 1, emitted 2, stalled 0, faults 0, still busy
+# su-pw-31e-long
+  +0x0000 0x00000001
+  +0x0004 0x0000031e
+  +0x0008 0x00000077
+  +0x000c 0x5e5e0003
+  4 words differ; event tasks 1, emitted 2, stalled 0, faults 0, still busy
+# su-pw-2291
+  +0x0000 0x00000001
+  +0x0004 0x00002291
+  +0x0008 0x03d00000
+  +0x000c 0x5e5e0003
+  4 words differ; event tasks 1, emitted 2, stalled 0, faults 0, still busy
+# su-pw-321
+  +0x0000 0x00000001
+  +0x0004 0x00000321
+  +0x0008 0x70305000
+  +0x000c 0x5e5e0003
+  4 words differ; event tasks 1, emitted 2, stalled 0, faults 0, still busy
 # t4-unl-cnt
-  +0x0000 0x0314fffb
-  +0x0008 0x0000003b
-  2 words differ; event tasks 59, emitted 0, stalled 0, faults 0
+  +0x0000 0x0039caec
+  +0x0008 0x000000ca
+  2 words differ; event tasks 202, emitted 0, stalled 0, faults 0
 # t4-lim-st1
-  +0x0000 0x031efffb
+  +0x0000 0x003ca758
   1 words differ; event tasks 11, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010018: the eleventh memory operation of limited tasks since the reset
 # t4-lim-st2
-  +0x0000 0x0354fffa
-  +0x0004 0x0354fffa
+  +0x0000 0x0075040e
+  +0x0004 0x0075040e
   2 words differ; event tasks 6, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010018: the eleventh memory operation of limited tasks since the reset
 # t4-lim-st4
-  +0x0000 0x038dfffa
-  +0x0004 0x038dfffa
-  +0x0008 0x038cfffa
-  +0x000c 0x038cfffa
+  +0x0000 0x00ae3c7e
+  +0x0004 0x00ae3c7e
+  +0x0008 0x00adf340
+  +0x000c 0x00adf340
   4 words differ; event tasks 3, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010028: the eleventh memory operation of limited tasks since the reset
 # t4-unl-st2
-  +0x0000 0x0400fff9
-  +0x0004 0x0400fff9
-  2 words differ; event tasks 59, emitted 0, stalled 0, faults 0
+  +0x0000 0x0120f69c
+  +0x0004 0x0120f69c
+  2 words differ; event tasks 202, emitted 0, stalled 0, faults 0
 # k4-lim6-a
-  +0x0000 0x0400fff9
-  +0x0004 0x0400fff9
-  +0x0008 0x0400fff9
-  +0x000c 0x0400fff9
-  +0x0010 0x0400fff9
-  +0x0014 0x0400fff9
+  +0x0000 0x0120f69c
+  +0x0004 0x0120f69c
+  +0x0008 0x0120f69c
+  +0x000c 0x0120f69c
+  +0x0010 0x0120f69c
+  +0x0014 0x0120f69c
   6 words differ; event tasks 1, emitted 0, stalled 0, faults 0
 # k4-lim6-b
-  +0x0000 0x0400fff9
-  +0x0004 0x0400fff9
-  +0x0008 0x0400fff9
-  +0x000c 0x0400fff9
+  +0x0000 0x0120f69c
+  +0x0004 0x0120f69c
+  +0x0008 0x0120f69c
+  +0x000c 0x0120f69c
   4 words differ; event tasks 1, emitted 0, stalled 1, faults 0; error: task stalled at 0x00010038: the eleventh memory operation of limited tasks since the reset
 # k4-lim6-c
   0 words differ; event tasks 0, emitted 0, stalled 0, faults 0
 # k4-sus-lim
-  +0x0000 0x0400fff9
+  +0x0000 0x0120f69c
   +0x0008 0x0000c63a
   2 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
 # k4-sus-unl
-  +0x0000 0x0400fff9
+  +0x0000 0x0120f69c
   +0x0008 0x0000c63a
   2 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
 # k4-fa-unl
-  +0x0000 0x0400fff9
+  +0x0000 0x0120f69c
   +0x0008 0x00000001
   2 words differ; event tasks 1, emitted 0, stalled 0, faults 0
 # pb-and-f1-w1
@@ -676,15 +687,13 @@
   +0x0040 0x600d0001
   1 words differ; event tasks 1, emitted 0, stalled 0, faults 0
 # k5-sus-reg
-  +0x0000 0x0400fff9
   +0x0008 0x000058f6
   +0x000c 0x000058f5
-  3 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
+  2 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
 # k5-sus-reg-unl
-  +0x0000 0x0400fff9
   +0x0008 0x000058f6
   +0x000c 0x000058f5
-  3 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
+  2 words differ; event tasks 1, emitted 0, stalled 0, faults 0, still busy
 # u-ld-h9r7
   +0x0000 0x0001041c
   +0x0004 0x00010600

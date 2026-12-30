@@ -4,8 +4,8 @@
 /*
  * The USSE2's float, vector, pack and sample classes (sgx2.xml): fma (0x00),
  * the two-source ops (0x01), the dot products and the other class 0x03 forms
- * (0x03), sel (0x05), the scalar functions (0x06), the vector move (0x07),
- * pck/vmov/movi (0x08) and smp (0x1c).
+ * (0x03), fdual, the dual-issue word (0x04), sel (0x05), the scalar functions
+ * (0x06), the vector move (0x07), pck/vmov/movi (0x08) and smp (0x1c).
  *
  * Encodings are mesa/src/sgx/isa/sgx2.xml's. What each does is
  * tools/usc/usse_sim.py's, with the hardware facts of
@@ -27,7 +27,7 @@
  *  - pck's conversion format is read from h9-11; the usual 6 (not printed by
  *    the disassembler) is the U8 form, as the simulator's default "0" makes
  *    it;
- *  - sel, class 0x07's move, vmov to a register, the c03 widths and fop7
+ *  - sel, class 0x07's move, vmov to a register and the c03 widths
  *    decode and format, and fail cleanly in _exec; fdsx/fdsy run in a pixel
  *    task's quad only;
  *  - an internal register read before a write returns the zeroed lane (the
@@ -37,8 +37,10 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "usse2_rsqrcp.h"
 #include "pixel.h"
 
 /* ---- the word and its class --------------------------------------------- */
@@ -46,7 +48,9 @@
 #define USSE2_CLASS_MASK		GENMASK(31, 27)	/* h27-31 of the high word */
 #define   USSE2_CLASS_VAL_FMA		0x00
 #define   USSE2_CLASS_VAL_FALU		0x01
+#define   USSE2_CLASS_VAL_F16		0x02
 #define   USSE2_CLASS_VAL_FDP		0x03
+#define   USSE2_CLASS_VAL_FDUAL		0x04
 #define   USSE2_CLASS_VAL_SEL		0x05
 #define   USSE2_CLASS_VAL_FSCALAR	0x06
 #define   USSE2_CLASS_VAL_MOVE07	0x07
@@ -154,7 +158,7 @@
 #define USSE2_FMA_H24_26_MASK		GENMASK(26, 24)
 #define USSE2_FMA_H24_26_VAL_USUAL	0
 
-/* ---- 0x01 falu: fmul fadd fsub ffrc fdsx fdsy fmin fmax fop7 ------------ */
+/* ---- 0x01 falu: fmul fadd fsub ffrc fdsx fdsy fmin fmax fdp2 ------------ */
 
 #define USSE2_FALU_OP_MASK		GENMASK(14, 12)	/* l12-14 */
 #define   USSE2_FALU_OP_VAL_MUL		0
@@ -164,7 +168,16 @@
 #define   USSE2_FALU_OP_VAL_DSY		4
 #define   USSE2_FALU_OP_VAL_MIN		5
 #define   USSE2_FALU_OP_VAL_MAX		6
-#define   USSE2_FALU_OP_VAL_OP7		7
+/*
+ * sub-op 7, fdp2 (sgx2.xml fdp2; hardware, A31 2026-12-27, the pixel path on the A31, S4 and
+ * Fire, usse2-isa.md "fdp2"): dst = a.x * b.x + a.y * b.y, a in the addend slot and b in
+ * srcb, written to every lane the mask enables; l18 clear broadcasts b.x, h5 negates b and h6
+ * takes |b|. Run only with a and b pairs of registers (not internal), a as a vector (h14 set,
+ * h12, h13, h15 clear), no |a| (h4), the two lanes (h9-11 0) and selects 0 and l18's
+ * (l15-17 and l19-21 clear); the others fail. The model sums in double and rounds once.
+ */
+#define   USSE2_FALU_OP_VAL_DP2		7
+#define USSE2_FDP2_ACODE_VAL_VEC	4	/* h14 alone: a read lane by lane */
 #define USSE2_FALU_L15_17_MASK		GENMASK(17, 15)
 #define USSE2_FALU_L15_17_VAL_USUAL	0
 #define USSE2_FALU_LANE1B_SHIFT		18		/* l18: srcb vec flag */
@@ -365,11 +378,213 @@
 #define   USSE2_FSCALAR_OP_VAL_EXP2	3
 #define USSE2_FSCALAR_H11_22_MASK	GENMASK(22, 11)
 #define USSE2_FSCALAR_H11_22_VAL_USUAL	0
+/*
+ * h11-22 (hardware, A31 2026-12-27, usse2-isa.md "What did not show": frcp/frsq/flog2/fexp2
+ * of 0.36 with each bit set): h18 ends the program (nothing after it ran); h21 writes the
+ * result as F16 into both halves of the destination's first register (frcp 0.36 gave
+ * 0x418e418e, the second register kept); h20 stops the task; h17, h19 and h22, l13 and l27
+ * change the source or the destination in ways not decoded (the model fails on them);
+ * h11-16, l2-6, l14-20 and l28-29 changed nothing.
+ */
+#define USSE2_FSCALAR_END_SHIFT		18
+#define USSE2_FSCALAR_END_FLAG		BIT(USSE2_FSCALAR_END_SHIFT)
+#define USSE2_FSCALAR_STOP_SHIFT	20
+#define USSE2_FSCALAR_STOP_FLAG		BIT(USSE2_FSCALAR_STOP_SHIFT)
+#define USSE2_FSCALAR_F16_SHIFT		21
+#define USSE2_FSCALAR_F16_FLAG		BIT(USSE2_FSCALAR_F16_SHIFT)
+#define USSE2_FSCALAR_UNDECODED_HI_MASK	(BIT(17) | BIT(19) | BIT(22))
+#define USSE2_FSCALAR_UNDECODED_LO_MASK	(BIT(13) | BIT(27))
+/*
+ * GUESS, opt-in: whether an h18 word writes its own result was not shown (nothing after it
+ * ran). By default it ends the task writing nothing; with this set to 1 it writes first.
+ */
+#define USSE2_FSCALAR_END_WRITES_GUESS_ENV "SGXEMU_GUESS_FSCALAR_END_WRITES"
 #define USSE2_FSCALAR_H23_SHIFT		23
 #define USSE2_FSCALAR_H23_FLAG		BIT(USSE2_FSCALAR_H23_SHIFT)
 #define USSE2_FSCALAR_H23_VAL_USUAL	1
 #define USSE2_FSCALAR_H24_26_MASK	GENMASK(26, 24)
 #define USSE2_FSCALAR_H24_26_VAL_USUAL	0
+
+/* ---- 0x02 fmul16 fadd16 fsubfl16 fsub16b fsub16 fmin16 fmax16 fdp4_16: the four-lane F16 ops - */
+
+/*
+ * Class 0x02 (hardware: A31 pixel tasks, 2026-12-28; usse2-isa.md "Class 0x02 on hardware";
+ * sgx2.xml's #f16). The op is l12-14, all eight values run on two input sets each: 0 A * B
+ * (fmul16), 1 A + B (fadd16), 2 B - floor(A) (fsubfl16), 3 and 4 B - A (fsub16b and fsub16: the
+ * two gave the same values), 5 min(A, B) (fmin16), 6 max(A, B) (fmax16), 7 the four-lane dot
+ * product A.B written to every lane the mask enables (fdp4_16). The four lanes are a register
+ * pair's F16 halves, the first register's low and high, then the second's. The operands are the
+ * shared pair fields: A l0-5 (bank l28-29), B l6-11 (bank l30-31), the destination l22-27
+ * (bank h0-1).
+ *
+ * B has a three-bit select a lane, low bit first: its x y z w, or 0.0, 1.0, 2.0 and 0.5. A's
+ * swizzle is one code (h12-16), four of them known. h4 is A's abs, h6 B's, h7-10 the lanes
+ * written. The selects, the mask and the modifiers were run on the multiply and the add only.
+ *
+ * Probable, run only with SGXEMU_GUESS_F16=1 (else the model fails): select 6 as 2.0 (seen
+ * beside a 2.0 in B's x), and h5 as A's negate in an add or beside A's abs (it ran in a
+ * multiply without them, where the result's negate is the same and is run). Open, always
+ * failing: the other codes of A's swizzle, h11, h17, h19-20, h23-26 other than the word that
+ * ran, bank 3 on A and on the destination.
+ *
+ * ASSUMPTION: a result past the F16 range is the largest finite value of its sign, as class
+ * 0x00's F16 form gives, and one below the normals is zero; neither was measured here. The
+ * dot sums the four products in double and rounds once; min and max take a NaN as class 0x01
+ * does (the other operand), not measured in this class. Bank 1 (o) on A and the destination
+ * is as in the other pair classes; it was not run in this one.
+ */
+#define USSE2_F16V_OP_MASK		GENMASK(14, 12)	/* l12-14 */
+#define   USSE2_F16V_OP_VAL_MUL		0		/* A * B */
+#define   USSE2_F16V_OP_VAL_ADD		1		/* A + B */
+#define   USSE2_F16V_OP_VAL_SUBFLOOR	2		/* B - floor(A) */
+#define   USSE2_F16V_OP_VAL_SUB_B	3		/* B - A, the same values as op 4 */
+#define   USSE2_F16V_OP_VAL_SUB		4		/* B - A */
+#define   USSE2_F16V_OP_VAL_MIN		5		/* min(A, B) */
+#define   USSE2_F16V_OP_VAL_MAX		6		/* max(A, B) */
+#define   USSE2_F16V_OP_VAL_DOT4	7		/* A.B in every lane the mask enables */
+#define USSE2_F16V_BSEL0_MASK		GENMASK(17, 15)	/* l15-17: B's select, lane 0 */
+#define USSE2_F16V_BSEL1_MASK		GENMASK(20, 18)	/* l18-20: lane 1 */
+#define USSE2_F16V_BSEL2_LO_SHIFT	21		/* l21: lane 2's bit 0 */
+#define USSE2_F16V_BSEL2_LO_FLAG	BIT(USSE2_F16V_BSEL2_LO_SHIFT)
+#define USSE2_F16V_BSEL2_HI_MASK	GENMASK(3, 2)	/* h2-3: its bits 1-2 */
+#define USSE2_F16V_ABSA_SHIFT		4		/* h4 */
+#define USSE2_F16V_ABSA_FLAG		BIT(USSE2_F16V_ABSA_SHIFT)
+#define USSE2_F16V_NEGA_SHIFT		5		/* h5 */
+#define USSE2_F16V_NEGA_FLAG		BIT(USSE2_F16V_NEGA_SHIFT)
+#define USSE2_F16V_ABSB_SHIFT		6		/* h6 */
+#define USSE2_F16V_ABSB_FLAG		BIT(USSE2_F16V_ABSB_SHIFT)
+#define USSE2_F16V_WMASK_MASK		GENMASK(10, 7)	/* h7-10: lane k = bit k */
+#define USSE2_F16V_H11_SHIFT		11
+#define USSE2_F16V_H11_FLAG		BIT(USSE2_F16V_H11_SHIFT)
+#define USSE2_F16V_H11_VAL_USUAL	0
+#define USSE2_F16V_ASW_MASK		GENMASK(16, 12)	/* h12-16: A's swizzle code */
+#define   USSE2_F16V_ASW_VAL_XXXX	0
+#define   USSE2_F16V_ASW_VAL_XYZW	4
+#define   USSE2_F16V_ASW_VAL_YZWW	5
+#define   USSE2_F16V_ASW_VAL_YZXZ	12
+#define USSE2_F16V_H17_SHIFT		17
+#define USSE2_F16V_H17_FLAG		BIT(USSE2_F16V_H17_SHIFT)
+#define USSE2_F16V_H17_VAL_USUAL	0
+#define USSE2_F16V_BSEL3_LO_SHIFT	18		/* h18: lane 3's bit 0 */
+#define USSE2_F16V_BSEL3_LO_FLAG	BIT(USSE2_F16V_BSEL3_LO_SHIFT)
+#define USSE2_F16V_H19_20_MASK		GENMASK(20, 19)
+#define USSE2_F16V_H19_20_VAL_USUAL	0
+#define USSE2_F16V_BSEL3_HI_MASK	GENMASK(22, 21)	/* h21-22: its bits 1-2 */
+#define USSE2_F16V_H23_26_MASK		GENMASK(26, 23)
+#define USSE2_F16V_H23_26_VAL_USUAL	1
+#define USSE2_F16V_BSEL_HI_SHIFT	1		/* where the _HI fields go in a select */
+#define USSE2_F16V_BSEL_VAL_ZERO	4		/* 0-3: B's x y z w */
+#define USSE2_F16V_BSEL_VAL_ONE		5
+#define USSE2_F16V_BSEL_VAL_TWO		6		/* probable */
+#define USSE2_F16V_BSEL_VAL_HALF	7
+#define USSE2_F16V_LANES		4
+#define USSE2_F16V_LANES_PER_REG	2
+#define USSE2_F16V_MAX			65504.0		/* the largest finite F16 */
+#define USSE2_F16V_GUESS_ENV		"SGXEMU_GUESS_F16"
+
+/* ---- 0x04 fdual: two ops in one word ------------------------------------ */
+
+/*
+ * Class 0x04 with h22 clear (hardware: A31 event and pixel tasks, S4 and Fire pixel tasks,
+ * 2026-12-27; usse2-isa.md "Class 0x04: fdual"; sgx2.xml fdual). A primary op reads lanes
+ * of internal registers and writes r; a secondary op reads one r register and writes lanes
+ * of an internal register. Both read every source before either writes.
+ *
+ * Confirmed, run by default: pops 1-7, sops 5-7 (mov, rsq, rcp), route, smask (0: neither
+ * op writes), the lane codes seen, neg, and sneg on rcp/mov. Probable, run only with
+ * SGXEMU_GUESS_FDUAL=1 (else the model fails): sops 0-4 (seen to change the primary's
+ * operands too; only pop 3's change was seen, so other pops beside them still fail), S's
+ * bank l30-31 other than r (read here as the o/pa/sa banks), bsw code 6 (x x), pop 0
+ * (wrote 0), sneg beside the other sops or a route. Open, always failing: l14-15, l20, h9,
+ * h10, h16-21, h25, a destination bank other than r, lane codes never seen. h24 skipped the
+ * word (a predicate?): fails unless SGXEMU_GUESS_FDUAL_H24=1, which skips it. h22 set is
+ * another form (the h20-22 = 4 words): fails unless SGXEMU_GUESS_FDUAL_H22=1,
+ * which writes 0 to both destinations as the one probe of it did. h23 (set in every
+ * word seen) changed nothing and is ignored.
+ */
+#define USSE2_FDUAL_SRC_NUM_MASK	GENMASK(6, 0)	/* l0-6: S, a single-numbered register */
+#define USSE2_FDUAL_SMASK_MASK		GENMASK(9, 7)	/* l7-9: the secondary's lanes x y z */
+#define USSE2_FDUAL_AI_MASK		GENMASK(11, 10)	/* l10-11: A's internal register */
+#define USSE2_FDUAL_BI_MASK		GENMASK(13, 12)	/* l12-13: B's internal register */
+#define USSE2_FDUAL_L14_15_MASK		GENMASK(15, 14)
+#define USSE2_FDUAL_L14_15_VAL_USUAL	0
+#define USSE2_FDUAL_ROUTE_MASK		GENMASK(17, 16)	/* l16-17 */
+#define   USSE2_FDUAL_ROUTE_VAL_S	0	/* the secondary reads S */
+#define   USSE2_FDUAL_ROUTE_VAL_A	1	/* it reads A's lane 0; the primary takes S as A */
+#define   USSE2_FDUAL_ROUTE_VAL_B	2	/* B's lane 0; S as B */
+#define   USSE2_FDUAL_ROUTE_VAL_C	3	/* i2.x; S as A */
+#define USSE2_FDUAL_POP_LOW_MASK	GENMASK(19, 18)	/* l18-19: the primary op's bits 0-1 */
+#define USSE2_FDUAL_L20_SHIFT		20
+#define USSE2_FDUAL_L20_FLAG		BIT(USSE2_FDUAL_L20_SHIFT)
+#define USSE2_FDUAL_L20_VAL_USUAL	0
+#define USSE2_FDUAL_DST_NUM_MASK	GENMASK(27, 21)	/* l21-27: rn, or pop 3's pair n */
+#define USSE2_FDUAL_SD_MASK		GENMASK(29, 28)	/* l28-29: the secondary's i register */
+#define USSE2_FDUAL_SRC_BANK_MASK	GENMASK(31, 30)	/* l30-31: S's bank, 0 r (probable) */
+#define USSE2_FDUAL_DST_BANK_MASK	GENMASK(1, 0)	/* h0-1: 0 r; 1-3 open */
+#define USSE2_FDUAL_BSW_MASK		GENMASK(5, 2)	/* h2-5: B's lane order */
+#define USSE2_FDUAL_ASW_MASK		GENMASK(8, 6)	/* h6-8: A's lane order */
+#define USSE2_FDUAL_H9_SHIFT		9
+#define USSE2_FDUAL_H9_FLAG		BIT(USSE2_FDUAL_H9_SHIFT)
+#define USSE2_FDUAL_H9_VAL_USUAL	0
+#define USSE2_FDUAL_H10_SHIFT		10
+#define USSE2_FDUAL_H10_FLAG		BIT(USSE2_FDUAL_H10_SHIFT)
+#define USSE2_FDUAL_H10_VAL_USUAL	0
+#define USSE2_FDUAL_POP_HIGH_SHIFT	11	/* h11: the primary op's bit 2 */
+#define USSE2_FDUAL_POP_HIGH_FLAG	BIT(USSE2_FDUAL_POP_HIGH_SHIFT)
+#define USSE2_FDUAL_POP_HIGH_BIT_SHIFT	2	/* where h11 goes in the op */
+#define USSE2_FDUAL_SOP_MASK		GENMASK(14, 12)	/* h12-14: the secondary op */
+#define USSE2_FDUAL_SNEG_SHIFT		15	/* h15: the secondary's result negated */
+#define USSE2_FDUAL_SNEG_FLAG		BIT(USSE2_FDUAL_SNEG_SHIFT)
+#define USSE2_FDUAL_H16_19_MASK		GENMASK(19, 16)
+#define USSE2_FDUAL_H16_19_VAL_USUAL	0
+#define USSE2_FDUAL_H20_SHIFT		20	/* made B read lane x (a fifth bsw bit?) */
+#define USSE2_FDUAL_H20_FLAG		BIT(USSE2_FDUAL_H20_SHIFT)
+#define USSE2_FDUAL_H20_VAL_USUAL	0
+#define USSE2_FDUAL_H21_SHIFT		21	/* wrote garbage */
+#define USSE2_FDUAL_H21_FLAG		BIT(USSE2_FDUAL_H21_SHIFT)
+#define USSE2_FDUAL_H21_VAL_USUAL	0
+#define USSE2_FDUAL_FORM_SHIFT		22	/* h22: set is the other form (unknown.c04) */
+#define USSE2_FDUAL_FORM_FLAG		BIT(USSE2_FDUAL_FORM_SHIFT)
+#define USSE2_FDUAL_H23_SHIFT		23
+#define USSE2_FDUAL_H23_FLAG		BIT(USSE2_FDUAL_H23_SHIFT)
+#define USSE2_FDUAL_H23_VAL_USUAL	1
+#define USSE2_FDUAL_H24_25_MASK		GENMASK(25, 24)
+#define USSE2_FDUAL_H24_25_VAL_USUAL	0
+#define   USSE2_FDUAL_H24_25_VAL_SKIP	1	/* h24 alone skipped the word */
+#define USSE2_FDUAL_NEG_SHIFT		26	/* h26: the primary's result negated */
+#define USSE2_FDUAL_NEG_FLAG		BIT(USSE2_FDUAL_NEG_SHIFT)
+/* the bits with no settled meaning, by word half */
+#define USSE2_FDUAL_OPEN_LO_MASK	(USSE2_FDUAL_L14_15_MASK | USSE2_FDUAL_L20_FLAG)
+#define USSE2_FDUAL_OPEN_HI_MASK	(USSE2_FDUAL_H9_FLAG | USSE2_FDUAL_H10_FLAG | \
+					 USSE2_FDUAL_H16_19_MASK | USSE2_FDUAL_H20_FLAG | \
+					 USSE2_FDUAL_H21_FLAG)
+/* the primary op (POP_LOW | POP_HIGH << 2) */
+#define USSE2_FDUAL_POP_VAL_OP0		0	/* wrote 0 (open) */
+#define USSE2_FDUAL_POP_VAL_DP3		1	/* A.xyz . B.xyz */
+#define USSE2_FDUAL_POP_VAL_SSQ		2	/* A.xyz . A.xyz */
+#define USSE2_FDUAL_POP_VAL_MUL		3	/* A * B lane by lane, into a pair */
+#define USSE2_FDUAL_POP_VAL_MAD		4	/* A0 * B0 + i2.x */
+#define USSE2_FDUAL_POP_VAL_ADD		5	/* A0 + B0 */
+#define USSE2_FDUAL_POP_VAL_MUL1	6	/* A0 * B0 */
+#define USSE2_FDUAL_POP_VAL_SUB		7	/* A0 - B0 */
+/* the secondary op */
+#define USSE2_FDUAL_SOP_VAL_MAD		0	/* S * B0 + i0.x (probable) */
+#define USSE2_FDUAL_SOP_VAL_DP3		1	/* S . B.xyz (probable) */
+#define USSE2_FDUAL_SOP_VAL_SSQ		2	/* S . S over three lanes (probable) */
+#define USSE2_FDUAL_SOP_VAL_MUL		3	/* S * B0 (probable) */
+#define USSE2_FDUAL_SOP_VAL_ADD		4	/* S + B0 (probable) */
+#define USSE2_FDUAL_SOP_VAL_MOV		5
+#define USSE2_FDUAL_SOP_VAL_RSQ		6
+#define USSE2_FDUAL_SOP_VAL_RCP		7
+#define USSE2_FDUAL_DOT_LANES		3	/* dp3 and ssq read lanes 0-2 */
+#define USSE2_FDUAL_SMASK_LANES		3	/* smask's lanes, x y z */
+#define USSE2_FDUAL_ASW_CODES		8
+#define USSE2_FDUAL_BSW_CODES		16
+#define USSE2_FDUAL_C_IREG		2	/* the primary's third operand, i2.x */
+#define USSE2_FDUAL_SOP_MAD_IREG	0	/* the secondary mad's addend, i0.x */
+#define USSE2_FDUAL_GUESS_ENV		"SGXEMU_GUESS_FDUAL"
+#define USSE2_FDUAL_GUESS_H22_ENV	"SGXEMU_GUESS_FDUAL_H22"
+#define USSE2_FDUAL_GUESS_H24_ENV	"SGXEMU_GUESS_FDUAL_H24"
 
 /* ---- 0x05 sel ------------------------------------------------------------ */
 
@@ -400,78 +615,161 @@
 #define USSE2_SEL_H19_26_MASK		GENMASK(26, 19)
 #define USSE2_SEL_H19_26_VAL_USUAL	0x18
 
-/* ---- 0x07 the vector move ------------------------------------------------ */
+/* ---- 0x07 the lane move ---------------------------------------------------- */
 
-#define USSE2_MOVE07_SEL_LO_SHIFT	6		/* l6: select bit 0 */
-#define USSE2_MOVE07_SEL_LO_FLAG	BIT(USSE2_MOVE07_SEL_LO_SHIFT)
-#define USSE2_MOVE07_SEL_HI_SHIFT	3		/* h3: select bit 1 */
-#define USSE2_MOVE07_SEL_HI_FLAG	BIT(USSE2_MOVE07_SEL_HI_SHIFT)
-#define   USSE2_MOVE07_SEL_VAL_X	0
-#define   USSE2_MOVE07_SEL_VAL_Y	1
-#define   USSE2_MOVE07_SEL_VAL_Z	2
-#define   USSE2_MOVE07_SEL_VAL_W	3
-#define USSE2_MOVE07_SLOT_MASK		GENMASK(21, 19)	/* l19-21 */
 /*
- * The class 0x07 word the hardware has run (round 5, C 2026-12-26 on the S4 and the A31,
- * in an EDM task), its output slot (l19-21) taken out: the gl_Position = a word
- * (usse2-isa.md, class 0x07) copies pa0-pa3 to the slot's four outputs, o(4 slot) up
- * (slots 0 and 1 run), reading pa as it stands (pa cleared before it gave zeros). Every
- * other 0x07 word is still not modeled.
+ * Class 0x07 (usse2-isa.md "0x07 on hardware"; sgx2.xml move and movp; c07probe: the A31's
+ * event task for every bit, the pixel task of the clear on the A31, the S4 and the Fire).
+ *
+ * h22 clear, move: the source register 4 sv + c (sv l7-11, c = l6 * 2 + h3) of bank sb
+ * (l30-31: 0 r, 1 o, 2 pa, 3 the constant bank, sa here) is written into every lane of the
+ * mask (l24-27). The destination d (l18-23) is i0-i3 at 60-63, else the pair d of bank db
+ * (h0-1: 0 r, 1 o, 2 pa), x and y writing its two registers, z and w nothing. rpt (h12-13)
+ * is the count - 1: each further copy reads two registers on and writes the next internal
+ * register. h9 (x1): only lane x, from register 2 sv + h3. h8 clear: the source's low F16
+ * half, widened. h18 ends the program after the write (o0 written by the ending move on all
+ * three chips); h20 stops the task (fails here, as fscalar's).
+ *
+ * h22 set, movp: the pair s (l0-5) of bank l28-29 into x and y, 0 into z and w; h8 clear
+ * puts the first register's two F16 halves in x and y. On the A31's pixel task lane x read
+ * other values in three of five runs where the S4 and the Fire read the pair every time:
+ * modeled as the pair.
+ *
+ * Probable, run only with SGXEMU_GUESS_MOVE07=1 (else the model fails): move's h5 (x and y
+ * take the source and the next register, z and w 0: gl_Position = a's word, round 5, and the
+ * A31's i0.w = 0), movp's h5 clear (both lanes the first register), h24 (skipped the word:
+ * a predicate, p0 clear in every probe; skipped), an r, o or pa destination with rpt (the
+ * next pair). Open, always failing: move's h4, h6, h10 clear, h17, h19; movp's h2, h3, h6,
+ * h9, h10 clear, h14 clear, h15-16, h19, l14-17 other than all set; a bank-3 destination;
+ * an internal-register number with another bank. The bits that changed nothing seen are
+ * ignored. The exact gl_Position = a word keeps its round-5 run.
  */
+#define USSE2_MOVE07_FORM_SHIFT		22	/* h22: set is movp */
+#define USSE2_MOVE07_FORM_FLAG		BIT(USSE2_MOVE07_FORM_SHIFT)
+#define USSE2_MOVE07_COMP_HI_SHIFT	6	/* l6: c's bit 1 */
+#define USSE2_MOVE07_COMP_HI_FLAG	BIT(USSE2_MOVE07_COMP_HI_SHIFT)
+#define USSE2_MOVE07_COMP_LO_SHIFT	3	/* h3: c's bit 0 */
+#define USSE2_MOVE07_COMP_LO_FLAG	BIT(USSE2_MOVE07_COMP_LO_SHIFT)
+#define USSE2_MOVE07_COMP_HI_BIT_SHIFT	1		/* where l6 goes in c */
+#define USSE2_MOVE07_COMP_LO_VAL_MASK	BIT(0)		/* h3's place in c */
+#define USSE2_MOVE07_SV_MASK		GENMASK(11, 7)	/* l7-11: move's source vector */
+#define USSE2_MOVE07_SV_REGS		4		/* in fours */
+#define USSE2_MOVE07_SP_MASK		GENMASK(5, 0)	/* l0-5: movp's source pair */
+#define USSE2_MOVE07_D_MASK		GENMASK(23, 18)	/* l18-23 */
+#define   USSE2_MOVE07_D_VAL_I0		60		/* 60-63 are i0-i3 */
+#define USSE2_MOVE07_LANE_MASK		GENMASK(27, 24)	/* l24-27: x y z w */
+#define USSE2_MOVE07_SB_MASK		GENMASK(31, 30)	/* l30-31: move's source bank */
+#define USSE2_MOVEP_SB_MASK		GENMASK(29, 28)	/* l28-29: movp's source bank */
+#define USSE2_MOVE07_DB_MASK		GENMASK(1, 0)	/* h0-1 */
+#define USSE2_MOVE07_F32_SHIFT		8		/* h8: set F32, clear F16 */
+#define USSE2_MOVE07_F32_FLAG		BIT(USSE2_MOVE07_F32_SHIFT)
+#define USSE2_MOVE07_X1_SHIFT		9		/* h9: move's lane x alone */
+#define USSE2_MOVE07_X1_FLAG		BIT(USSE2_MOVE07_X1_SHIFT)
+#define USSE2_MOVE07_RPT_MASK		GENMASK(13, 12)	/* h12-13: count - 1 */
+#define USSE2_MOVE07_RPT_STEP		2		/* each copy two registers (a pair) on */
+#define USSE2_MOVE07_END_SHIFT		18
+#define USSE2_MOVE07_END_FLAG		BIT(USSE2_MOVE07_END_SHIFT)
+#define USSE2_MOVE07_STOP_SHIFT		20
+#define USSE2_MOVE07_STOP_FLAG		BIT(USSE2_MOVE07_STOP_SHIFT)
+#define USSE2_MOVE07_PAIR_SHIFT		5		/* move's h5: the pair (probable) */
+#define USSE2_MOVE07_PAIR_FLAG		BIT(USSE2_MOVE07_PAIR_SHIFT)
+#define USSE2_MOVE07_SKIP_SHIFT		24		/* h24: skipped (probable) */
+#define USSE2_MOVE07_SKIP_FLAG		BIT(USSE2_MOVE07_SKIP_SHIFT)
+#define USSE2_MOVEP_TWO_SHIFT		5		/* movp's h5 set: two registers */
+#define USSE2_MOVEP_TWO_FLAG		BIT(USSE2_MOVEP_TWO_SHIFT)
+#define USSE2_MOVE07_LANES		4
+#define USSE2_MOVE07_GUESS_ENV		"SGXEMU_GUESS_MOVE07"
+/* move's bits with no settled meaning; movp's, and its bits that must hold their usual values */
+#define USSE2_MOVE07_OPEN_HI_MASK	(BIT(4) | BIT(6) | BIT(17) | BIT(19))
+#define USSE2_MOVE07_H10_FLAG		BIT(10)	/* clear: 0 or mixed values (open) */
+#define USSE2_MOVEP_OPEN_HI_MASK	(BIT(2) | BIT(3) | BIT(6) | BIT(9) | GENMASK(16, 15) | BIT(19))
+#define USSE2_MOVEP_USUAL_HI_MASK	(BIT(10) | BIT(14))	/* set in every word seen */
+#define USSE2_MOVEP_L14_17_MASK		GENMASK(17, 14)
+/*
+ * The class 0x07 word of gl_Position = a the hardware ran in round 5 (C 2026-12-26 on the S4
+ * and A31, in an EDM task), the destination's slot (l19-21) taken out: it copies pa0-pa3 to
+ * o(4 slot) up.
+ */
+#define USSE2_MOVE07_SLOT_MASK		GENMASK(21, 19)	/* l19-21 */
 #define USSE2_MOVE07_LO_RAW_VEC4_COPY	0x83000000	/* the gl_Position = a move */
 #define USSE2_MOVE07_HI_RAW_VEC4_COPY	0x38801521
 #define USSE2_MOVE07_SLOT_OUTPUTS	4	/* the outputs one slot holds */
 #define USSE2_MOVE07_COPY_FIRST_PA	0	/* the copy's first source, pa0 */
-#define USSE2_MOVE07_L0_5_MASK		GENMASK(5, 0)
+/* the text's unnamed bits (sgx2.xml C07M_ and C07P_), with their usual values */
+#define USSE2_MOVE07_L0_5_MASK	GENMASK(5, 0)
 #define USSE2_MOVE07_L0_5_VAL_USUAL	0
-#define USSE2_MOVE07_L7_8_MASK		GENMASK(8, 7)
-#define USSE2_MOVE07_L7_8_VAL_USUAL	0
-#define USSE2_MOVE07_L9_11_MASK		GENMASK(11, 9)
-#define USSE2_MOVE07_L9_11_VAL_USUAL	0
 #define USSE2_MOVE07_L12_17_MASK	GENMASK(17, 12)
 #define USSE2_MOVE07_L12_17_VAL_USUAL	0
-#define USSE2_MOVE07_L18_SHIFT		18
-#define USSE2_MOVE07_L18_FLAG		BIT(USSE2_MOVE07_L18_SHIFT)
-#define USSE2_MOVE07_L18_VAL_USUAL	0
-#define USSE2_MOVE07_L22_23_MASK	GENMASK(23, 22)
-#define USSE2_MOVE07_L22_23_VAL_USUAL	0
-#define USSE2_MOVE07_L24_25_MASK	GENMASK(25, 24)
-#define USSE2_MOVE07_L24_25_VAL_USUAL	3
-#define USSE2_MOVE07_L26_29_MASK	GENMASK(29, 26)
-#define USSE2_MOVE07_L26_29_VAL_USUAL	0
-#define USSE2_MOVE07_L30_31_MASK	GENMASK(31, 30)
-#define USSE2_MOVE07_L30_31_VAL_USUAL	2
-#define USSE2_MOVE07_H0_2_MASK		GENMASK(2, 0)
-#define USSE2_MOVE07_H0_2_VAL_USUAL	1
-#define USSE2_MOVE07_H4_SHIFT		4
-#define USSE2_MOVE07_H4_FLAG		BIT(USSE2_MOVE07_H4_SHIFT)
+#define USSE2_MOVE07_L28_29_MASK	GENMASK(29, 28)
+#define USSE2_MOVE07_L28_29_VAL_USUAL	0
+#define USSE2_MOVE07_H2_MASK	BIT(2)
+#define USSE2_MOVE07_H2_VAL_USUAL	0
+#define USSE2_MOVE07_H4_MASK	BIT(4)
 #define USSE2_MOVE07_H4_VAL_USUAL	0
-#define USSE2_MOVE07_H5_SHIFT		5
-#define USSE2_MOVE07_H5_FLAG		BIT(USSE2_MOVE07_H5_SHIFT)
-#define USSE2_MOVE07_H5_VAL_USUAL	1
-#define USSE2_MOVE07_H6_7_MASK		GENMASK(7, 6)
-#define USSE2_MOVE07_H6_7_VAL_USUAL	0
-#define USSE2_MOVE07_H8_SHIFT		8
-#define USSE2_MOVE07_H8_FLAG		BIT(USSE2_MOVE07_H8_SHIFT)
-#define USSE2_MOVE07_H8_VAL_USUAL	1
-#define USSE2_MOVE07_H9_SHIFT		9
-#define USSE2_MOVE07_H9_FLAG		BIT(USSE2_MOVE07_H9_SHIFT)
-#define USSE2_MOVE07_H9_VAL_USUAL	0
-#define USSE2_MOVE07_H10_SHIFT		10
-#define USSE2_MOVE07_H10_FLAG		BIT(USSE2_MOVE07_H10_SHIFT)
+#define USSE2_MOVE07_H5_MASK	BIT(5)
+#define USSE2_MOVE07_H5_VAL_USUAL	0
+#define USSE2_MOVE07_H6_MASK	BIT(6)
+#define USSE2_MOVE07_H6_VAL_USUAL	0
+#define USSE2_MOVE07_H7_MASK	BIT(7)
+#define USSE2_MOVE07_H7_VAL_USUAL	0
+#define USSE2_MOVE07_H10_MASK	BIT(10)
 #define USSE2_MOVE07_H10_VAL_USUAL	1
-#define USSE2_MOVE07_H11_SHIFT		11
-#define USSE2_MOVE07_H11_FLAG		BIT(USSE2_MOVE07_H11_SHIFT)
-#define USSE2_MOVE07_H11_VAL_USUAL	0
-#define USSE2_MOVE07_H12_13_MASK	GENMASK(13, 12)
-#define USSE2_MOVE07_H12_13_VAL_USUAL	1
-#define USSE2_MOVE07_H14_22_MASK	GENMASK(22, 14)
-#define USSE2_MOVE07_H14_22_VAL_USUAL	0
-#define USSE2_MOVE07_H23_SHIFT		23
-#define USSE2_MOVE07_H23_FLAG		BIT(USSE2_MOVE07_H23_SHIFT)
+#define USSE2_MOVE07_H11_MASK	BIT(11)
+#define USSE2_MOVE07_H11_VAL_USUAL	1
+#define USSE2_MOVE07_H14_16_MASK	GENMASK(16, 14)
+#define USSE2_MOVE07_H14_16_VAL_USUAL	0
+#define USSE2_MOVE07_H17_MASK	BIT(17)
+#define USSE2_MOVE07_H17_VAL_USUAL	0
+#define USSE2_MOVE07_H19_MASK	BIT(19)
+#define USSE2_MOVE07_H19_VAL_USUAL	0
+#define USSE2_MOVE07_H21_MASK	BIT(21)
+#define USSE2_MOVE07_H21_VAL_USUAL	0
+#define USSE2_MOVE07_H23_MASK	BIT(23)
 #define USSE2_MOVE07_H23_VAL_USUAL	1
-#define USSE2_MOVE07_H24_26_MASK	GENMASK(26, 24)
-#define USSE2_MOVE07_H24_26_VAL_USUAL	0
+#define USSE2_MOVE07_H24_MASK	BIT(24)
+#define USSE2_MOVE07_H24_VAL_USUAL	0
+#define USSE2_MOVE07_H25_26_MASK	GENMASK(26, 25)
+#define USSE2_MOVE07_H25_26_VAL_USUAL	0
+#define USSE2_MOVEP_L6_13_MASK	GENMASK(13, 6)
+#define USSE2_MOVEP_L6_13_VAL_USUAL	0xb
+#define USSE2_MOVEP_L14_17_MASK	GENMASK(17, 14)
+#define USSE2_MOVEP_L14_17_VAL_USUAL	0xf
+#define USSE2_MOVEP_L30_31_MASK	GENMASK(31, 30)
+#define USSE2_MOVEP_L30_31_VAL_USUAL	3
+#define USSE2_MOVEP_H2_MASK	BIT(2)
+#define USSE2_MOVEP_H2_VAL_USUAL	0
+#define USSE2_MOVEP_H3_MASK	BIT(3)
+#define USSE2_MOVEP_H3_VAL_USUAL	0
+#define USSE2_MOVEP_H4_MASK	BIT(4)
+#define USSE2_MOVEP_H4_VAL_USUAL	0
+#define USSE2_MOVEP_H5_MASK	BIT(5)
+#define USSE2_MOVEP_H5_VAL_USUAL	1
+#define USSE2_MOVEP_H6_MASK	BIT(6)
+#define USSE2_MOVEP_H6_VAL_USUAL	0
+#define USSE2_MOVEP_H7_MASK	BIT(7)
+#define USSE2_MOVEP_H7_VAL_USUAL	1
+#define USSE2_MOVEP_H9_MASK	BIT(9)
+#define USSE2_MOVEP_H9_VAL_USUAL	0
+#define USSE2_MOVEP_H10_MASK	BIT(10)
+#define USSE2_MOVEP_H10_VAL_USUAL	1
+#define USSE2_MOVEP_H11_MASK	BIT(11)
+#define USSE2_MOVEP_H11_VAL_USUAL	1
+#define USSE2_MOVEP_H14_MASK	BIT(14)
+#define USSE2_MOVEP_H14_VAL_USUAL	1
+#define USSE2_MOVEP_H15_16_MASK	GENMASK(16, 15)
+#define USSE2_MOVEP_H15_16_VAL_USUAL	0
+#define USSE2_MOVEP_H17_MASK	BIT(17)
+#define USSE2_MOVEP_H17_VAL_USUAL	0
+#define USSE2_MOVEP_H19_MASK	BIT(19)
+#define USSE2_MOVEP_H19_VAL_USUAL	0
+#define USSE2_MOVEP_H21_MASK	BIT(21)
+#define USSE2_MOVEP_H21_VAL_USUAL	0
+#define USSE2_MOVEP_H23_MASK	BIT(23)
+#define USSE2_MOVEP_H23_VAL_USUAL	1
+#define USSE2_MOVEP_H24_MASK	BIT(24)
+#define USSE2_MOVEP_H24_VAL_USUAL	0
+#define USSE2_MOVEP_H25_26_MASK	GENMASK(26, 25)
+#define USSE2_MOVEP_H25_26_VAL_USUAL	0
 
 /* ---- 0x08 pck, vmov, movi ------------------------------------------------ */
 
@@ -514,8 +812,16 @@
 #define USSE2_MOVE_H16_SHIFT		16
 #define USSE2_MOVE_H16_FLAG		BIT(USSE2_MOVE_H16_SHIFT)
 #define USSE2_MOVE_H16_VAL_USUAL	0
-#define USSE2_MOVE_H17_21_MASK		GENMASK(21, 17)
-#define USSE2_MOVE_H17_21_VAL_USUAL	0
+#define USSE2_MOVE_H17_SHIFT		17
+#define USSE2_MOVE_H17_FLAG		BIT(USSE2_MOVE_H17_SHIFT)
+#define USSE2_MOVE_H17_VAL_USUAL	0
+/* h18 ends the program after a pck's write (hardware, usse2-isa.md "So h18 ends the program
+ * in class 0x10 and in the pack"); in vmov and movi it is unknown and ignored
+ */
+#define USSE2_MOVE_END_SHIFT		18
+#define USSE2_MOVE_END_FLAG		BIT(USSE2_MOVE_END_SHIFT)
+#define USSE2_MOVE_H19_21_MASK		GENMASK(21, 19)
+#define USSE2_MOVE_H19_21_VAL_USUAL	0
 #define USSE2_MOVE_FLOAT_SHIFT		22		/* h22: vmov/movi */
 #define USSE2_MOVE_FLOAT_FLAG		BIT(USSE2_MOVE_FLOAT_SHIFT)
 #define USSE2_MOVE_H23_SHIFT		23
@@ -647,11 +953,22 @@ static const char *const pred_text[] = {
 static const char *const smp_dim_text[] = { ".1d", ".2d", ".3d", ".dim3" };
 static const char *const smp_cfmt_text[] = { "", ".f16", ".c10", ".cfmt3" };
 static const char *const smp_lod_text[] = { "", ".bias", ".lod", ".grad" };
-static const char *const move07_sel_text[] = { "", ".y", ".z", ".w" };
 static const char *const dsel_text[] = { "x", "y", "z", "w", "0", "5", "6", "7" };
 static const char *const border_text[] = {
 	"xxxx", "yyyy", "zzzz", "wwww", "xyzw", "yzww", "xyzz", "xxyz",
 	"xyxy", "xywz", "zxyw", "zwzw", "yzxz", "xxyy", "xzww", "xyzx",
+};
+/* class 0x02's B selects: 0 1 2 h are 0.0 1.0 2.0 0.5 */
+static const char f16v_bsel_text[] = "xyzw012h";
+/* class 0x02's ops (l12-14), in sgx2.xml's order */
+static const char *const f16v_op_text[] = {
+	"fmul16", "fadd16", "fsubfl16", "fsub16b", "fsub16", "fmin16", "fmax16", "fdp4_16",
+};
+static const char *const fdual_pop_text[] = {
+	".op0", ".dp3", ".ssq", ".mul", ".mad", ".add", ".mul1", ".sub",
+};
+static const char *const fdual_sop_text[] = {
+	".mad", ".dp3", ".ssq", ".mul", ".add", ".mov", ".rsq", ".rcp",
 };
 static const char *const mask4_text[] = {
 	"._", ".x", ".y", ".xy", ".z", ".xz", ".yz", ".xyz",
@@ -742,11 +1059,14 @@ enum fkind {
 	FK_FDSY,
 	FK_FMIN,
 	FK_FMAX,
-	FK_FOP7,
+	FK_FDP2,
 	FK_FSCALAR,
+	FK_F16,		/* class 0x02 */
 	FK_FDP3,
 	FK_FDP4,
 	FK_C03,
+	FK_FDUAL,	/* class 0x04, h22 clear */
+	FK_C04_FORM,	/* class 0x04, h22 set: raw */
 	FK_FMAD4,
 	FK_FMUL4,
 	FK_FADD4,
@@ -783,11 +1103,13 @@ static enum fkind classify(uint32_t lo, uint32_t hi)
 			return FK_FMIN;
 		case USSE2_FALU_OP_VAL_MAX:
 			return FK_FMAX;
-		case USSE2_FALU_OP_VAL_OP7:
-			return FK_FOP7;
+		case USSE2_FALU_OP_VAL_DP2:
+			return FK_FDP2;
 		}
 		return FK_NONE;
 	}
+	case USSE2_CLASS_VAL_F16:
+		return FK_F16;
 	case USSE2_CLASS_VAL_FDP: {
 		unsigned int w = FIELD_GET(USSE2_FDP_WIDTH_MASK, hi);
 
@@ -803,6 +1125,8 @@ static enum fkind classify(uint32_t lo, uint32_t hi)
 			return FK_FMUL4;
 		return FK_C03;
 	}
+	case USSE2_CLASS_VAL_FDUAL:
+		return (hi & USSE2_FDUAL_FORM_FLAG) ? FK_C04_FORM : FK_FDUAL;
 	case USSE2_CLASS_VAL_SEL:
 		return FK_SEL;
 	case USSE2_CLASS_VAL_FSCALAR:
@@ -831,20 +1155,76 @@ static enum fkind classify(uint32_t lo, uint32_t hi)
  * over four lanes of an internal register (h9_11 3 or 7, ffrc's excepted, as decode_falu()
  * reads it), a sample the program makes, or a word of the scalar unit.
  */
+/*
+ * What a word's sa (bank 3) operands cost past the word at full occupancy, in hundredths of a
+ * word (SGXEMU_TIME_SA; measured on the A31, the S4 and the Fire, which agree within 0.01 word:
+ * timing probes of 96-word bodies, docs/porting/cores/sgx544-timing.md "Shader-core
+ * costs"). fma is A * B + C, A r or pa; the two-lane falu ops read A (the addend field) and B.
+ * An sa index past 15 costs the same. A pa destination costs as an r one (0.02 word, within the
+ * spread). Forms not in the table (an sa A in falu, four-lane words) count nothing: not
+ * measured.
+ */
+#define SA_COST_FMA_R_SA_SA		22u	/* fma r, r, sa, sa */
+#define SA_COST_FMA_R_SA_R		6u	/* fma r, r, sa, r */
+#define SA_COST_FMA_R_R_SA		17u	/* fma r, r, r, sa */
+#define SA_COST_FMA_PA_SA_SA		13u	/* fma r, pa, sa, sa */
+#define SA_COST_FMA_PA_SA_R		7u	/* fma r, pa, sa, r */
+#define SA_COST_FMA_PA_R_SA		29u	/* fma r, pa, r, sa */
+#define SA_COST_FALU_R_SA		22u	/* fmul, fadd, fmax r, r, sa (fmin, fsub as fmax and fadd) */
+#define SA_COST_FMUL_PA_SA		13u	/* fmul r, pa, sa (fadd, fsub: a guess, the same) */
+#define SA_COST_FMINMAX_PA_SA		22u	/* fmax pa, pa, sa then fmin pa, pa, sa (C 2026-12-28) */
+
+static uint32_t sa_cost(enum fkind k, uint32_t lo, uint32_t hi)
+{
+	bool b_sa = FIELD_GET(USSE2_PAIR_SRCB_BANK_MASK, lo) == USSE2_PAIR_BANK_VAL_B3;
+	bool c_sa = FIELD_GET(USSE2_PAIR_ADDEND_BANK_MASK, lo) == USSE2_PAIR_BANK_VAL_B3;
+	uint32_t c;
+
+	if (k == FK_FMA) {
+		bool a_pa = (hi & USSE2_PAIR_SRCA_BANK_FLAG) != 0;
+
+		if (b_sa && c_sa)
+			c = a_pa ? SA_COST_FMA_PA_SA_SA : SA_COST_FMA_R_SA_SA;
+		else if (b_sa)
+			c = a_pa ? SA_COST_FMA_PA_SA_R : SA_COST_FMA_R_SA_R;
+		else if (c_sa)
+			c = a_pa ? SA_COST_FMA_PA_R_SA : SA_COST_FMA_R_R_SA;
+		else
+			c = 0;
+	} else {
+		/* falu: the addend field is A */
+		unsigned int ab = FIELD_GET(USSE2_PAIR_ADDEND_BANK_MASK, lo);
+
+		if (!b_sa || ab == USSE2_PAIR_BANK_VAL_B3)
+			c = 0;
+		else if (ab != USSE2_PAIR_BANK_VAL_PA)
+			c = SA_COST_FALU_R_SA;
+		else
+			c = k == FK_FMIN || k == FK_FMAX ? SA_COST_FMINMAX_PA_SA : SA_COST_FMUL_PA_SA;
+	}
+	return c << SGXEMU_TIME_WORD_SA_COST_SHIFT;
+}
+
 uint32_t sgxemu_usse2_time_flags(uint64_t w)
 {
 	uint32_t lo = (uint32_t)w, hi = (uint32_t)(w >> USSE2_WORD_LOW_BITS);
 	unsigned int h9_11 = FIELD_GET(USSE2_FALU_H9_11_MASK, hi);
+	enum fkind k = classify(lo, hi);
 
-	switch (classify(lo, hi)) {
+	switch (k) {
+	case FK_FMA:
+		return sa_cost(k, lo, hi);
 	case FK_FMUL:
 	case FK_FADD:
 	case FK_FSUB:
-	case FK_FDSX:
-	case FK_FDSY:
 	case FK_FMIN:
 	case FK_FMAX:
-	case FK_FOP7:
+		if (h9_11 == USSE2_FALU_H9_11_VAL_FOUR_A || h9_11 == USSE2_FALU_H9_11_VAL_FOUR_B)
+			return SGXEMU_TIME_WORD_FOUR_LANE_FLAG;
+		return sa_cost(k, lo, hi);
+	case FK_FDSX:
+	case FK_FDSY:
+	case FK_FDP2:
 		return h9_11 == USSE2_FALU_H9_11_VAL_FOUR_A || h9_11 == USSE2_FALU_H9_11_VAL_FOUR_B ?
 			       SGXEMU_TIME_WORD_FOUR_LANE_FLAG : 0;
 	case FK_SMP:
@@ -1027,7 +1407,7 @@ static void format_falu(struct out *o, uint32_t lo, uint32_t hi, enum fkind k)
 	case FK_FDSY: name = "fdsy"; negb_shown = true; break;
 	case FK_FMIN: name = "fmin"; negb_shown = true; break;
 	case FK_FMAX: name = "fmax"; negb_shown = true; break;
-	default: name = "fop7"; negb_shown = true; break;
+	default: name = "fdp2"; negb_shown = true; break;
 	}
 
 	out_add(o, "%s ", name);
@@ -1323,6 +1703,109 @@ static void format_fmad4(struct out *o, uint32_t lo, uint32_t hi, enum fkind k)
 	out_add(o, "]");
 }
 
+/* class 0x02's B select of each lane */
+static void f16v_bsel(uint32_t lo, uint32_t hi, uint8_t sel[USSE2_F16V_LANES])
+{
+	sel[0] = (uint8_t)FIELD_GET(USSE2_F16V_BSEL0_MASK, lo);
+	sel[1] = (uint8_t)FIELD_GET(USSE2_F16V_BSEL1_MASK, lo);
+	sel[2] = (uint8_t)(((lo & USSE2_F16V_BSEL2_LO_FLAG) ? 1 : 0) |
+			   FIELD_GET(USSE2_F16V_BSEL2_HI_MASK, hi) << USSE2_F16V_BSEL_HI_SHIFT);
+	sel[3] = (uint8_t)(((hi & USSE2_F16V_BSEL3_LO_FLAG) ? 1 : 0) |
+			   FIELD_GET(USSE2_F16V_BSEL3_HI_MASK, hi) << USSE2_F16V_BSEL_HI_SHIFT);
+}
+
+/* class 0x02's A swizzle code: its lanes, or NULL for a code the hardware did not show */
+static const uint8_t *f16v_asw(unsigned int code)
+{
+	static const uint8_t xxxx[] = { USSE2_LANE_VAL_X, USSE2_LANE_VAL_X, USSE2_LANE_VAL_X, USSE2_LANE_VAL_X };
+	static const uint8_t xyzw[] = { USSE2_LANE_VAL_X, USSE2_LANE_VAL_Y, USSE2_LANE_VAL_Z, USSE2_LANE_VAL_W };
+	static const uint8_t yzww[] = { USSE2_LANE_VAL_Y, USSE2_LANE_VAL_Z, USSE2_LANE_VAL_W, USSE2_LANE_VAL_W };
+	static const uint8_t yzxz[] = { USSE2_LANE_VAL_Y, USSE2_LANE_VAL_Z, USSE2_LANE_VAL_X, USSE2_LANE_VAL_Z };
+
+	switch (code) {
+	case USSE2_F16V_ASW_VAL_XXXX:
+		return xxxx;
+	case USSE2_F16V_ASW_VAL_XYZW:
+		return xyzw;
+	case USSE2_F16V_ASW_VAL_YZWW:
+		return yzww;
+	case USSE2_F16V_ASW_VAL_YZXZ:
+		return yzxz;
+	default:
+		return NULL;
+	}
+}
+
+/* sgx2.xml's class 0x02 text: <op> dst.mask, -|A.swizzle|, |B.selects| */
+static void format_f16v(struct out *o, uint32_t lo, uint32_t hi)
+{
+	const char *bar_a = (hi & USSE2_F16V_ABSA_FLAG) ? "|" : "";
+	const char *bar_b = (hi & USSE2_F16V_ABSB_FLAG) ? "|" : "";
+	unsigned int asw = FIELD_GET(USSE2_F16V_ASW_MASK, hi);
+	const uint8_t *lanes = f16v_asw(asw);
+	uint8_t sel[USSE2_F16V_LANES];
+
+	f16v_bsel(lo, hi, sel);
+	out_add(o, "%s ", f16v_op_text[FIELD_GET(USSE2_F16V_OP_MASK, lo)]);
+	pair_text(o, FIELD_GET(USSE2_PAIR_DST_NUM_MASK, lo), FIELD_GET(USSE2_PAIR_DST_BANK_MASK, hi),
+		  pair_bank_text, 4);
+	out_add(o, "%s, %s%s", mask4_text[FIELD_GET(USSE2_F16V_WMASK_MASK, hi)],
+		(hi & USSE2_F16V_NEGA_FLAG) ? "-" : "", bar_a);
+	pair_text(o, FIELD_GET(USSE2_PAIR_ADDEND_NUM_MASK, lo), FIELD_GET(USSE2_PAIR_ADDEND_BANK_MASK, lo),
+		  pair_bank_text, 4);
+	if (lanes)
+		out_add(o, ".%c%c%c%c", "xyzw"[lanes[0]], "xyzw"[lanes[1]], "xyzw"[lanes[2]], "xyzw"[lanes[3]]);
+	out_add(o, "%s, %s", bar_a, bar_b);
+	pair_text(o, FIELD_GET(USSE2_PAIR_SRCB_NUM_MASK, lo), FIELD_GET(USSE2_PAIR_SRCB_BANK_MASK, lo),
+		  pair_bank_text, 4);
+	out_add(o, ".%c%c%c%c%s [", f16v_bsel_text[sel[0]], f16v_bsel_text[sel[1]],
+		f16v_bsel_text[sel[2]], f16v_bsel_text[sel[3]], bar_b);
+	if (!lanes)
+		out_add(o, "asw=%u", asw);
+	item_add(o, "h11", (hi & USSE2_F16V_H11_FLAG) ? 1 : 0, USSE2_F16V_H11_VAL_USUAL);
+	item_add(o, "h17", (hi & USSE2_F16V_H17_FLAG) ? 1 : 0, USSE2_F16V_H17_VAL_USUAL);
+	item_add(o, "h19_20", FIELD_GET(USSE2_F16V_H19_20_MASK, hi), USSE2_F16V_H19_20_VAL_USUAL);
+	item_add(o, "h23_26", FIELD_GET(USSE2_F16V_H23_26_MASK, hi), USSE2_F16V_H23_26_VAL_USUAL);
+	out_add(o, "]");
+}
+
+/* fdual's primary op: l18-19, and h11 as its bit 2 */
+static unsigned int fdual_pop(uint32_t lo, uint32_t hi)
+{
+	return FIELD_GET(USSE2_FDUAL_POP_LOW_MASK, lo) |
+	       ((hi & USSE2_FDUAL_POP_HIGH_FLAG) ? BIT(USSE2_FDUAL_POP_HIGH_BIT_SHIFT) : 0);
+}
+
+/* sgx2.xml fdual: op 3's destination is a pair, the text names its first register */
+static void format_fdual(struct out *o, uint32_t lo, uint32_t hi)
+{
+	unsigned int pop = fdual_pop(lo, hi);
+	unsigned int dn = FIELD_GET(USSE2_FDUAL_DST_NUM_MASK, lo);
+
+	out_add(o, "fdual%s%s r%u, %sr%u [ai=%u asw=%u bi=%u bsw=%u sd=%u smask=%u route=%u",
+		fdual_pop_text[pop], fdual_sop_text[FIELD_GET(USSE2_FDUAL_SOP_MASK, hi)],
+		pop == USSE2_FDUAL_POP_VAL_MUL ? dn * USSE2_PAIR_REGS_PER_PAIR : dn,
+		(hi & USSE2_FDUAL_SNEG_FLAG) ? "-" : "", FIELD_GET(USSE2_FDUAL_SRC_NUM_MASK, lo),
+		FIELD_GET(USSE2_FDUAL_AI_MASK, lo), FIELD_GET(USSE2_FDUAL_ASW_MASK, hi),
+		FIELD_GET(USSE2_FDUAL_BI_MASK, lo), FIELD_GET(USSE2_FDUAL_BSW_MASK, hi),
+		FIELD_GET(USSE2_FDUAL_SD_MASK, lo), FIELD_GET(USSE2_FDUAL_SMASK_MASK, lo),
+		FIELD_GET(USSE2_FDUAL_ROUTE_MASK, lo));
+	if (hi & USSE2_FDUAL_NEG_FLAG)
+		out_add(o, " neg");
+	item_add(o, "l14_15", FIELD_GET(USSE2_FDUAL_L14_15_MASK, lo), USSE2_FDUAL_L14_15_VAL_USUAL);
+	item_add(o, "l20", (lo & USSE2_FDUAL_L20_FLAG) ? 1 : 0, USSE2_FDUAL_L20_VAL_USUAL);
+	item_add(o, "l30_31", FIELD_GET(USSE2_FDUAL_SRC_BANK_MASK, lo), USSE2_PAIR_BANK_VAL_R);
+	item_add(o, "h0_1", FIELD_GET(USSE2_FDUAL_DST_BANK_MASK, hi), USSE2_PAIR_BANK_VAL_R);
+	item_add(o, "h9", (hi & USSE2_FDUAL_H9_FLAG) ? 1 : 0, USSE2_FDUAL_H9_VAL_USUAL);
+	item_add(o, "h10", (hi & USSE2_FDUAL_H10_FLAG) ? 1 : 0, USSE2_FDUAL_H10_VAL_USUAL);
+	item_add(o, "h16_19", FIELD_GET(USSE2_FDUAL_H16_19_MASK, hi), USSE2_FDUAL_H16_19_VAL_USUAL);
+	item_add(o, "h20", (hi & USSE2_FDUAL_H20_FLAG) ? 1 : 0, USSE2_FDUAL_H20_VAL_USUAL);
+	item_add(o, "h21", (hi & USSE2_FDUAL_H21_FLAG) ? 1 : 0, USSE2_FDUAL_H21_VAL_USUAL);
+	item_add(o, "h23", (hi & USSE2_FDUAL_H23_FLAG) ? 1 : 0, USSE2_FDUAL_H23_VAL_USUAL);
+	item_add(o, "h24_25", FIELD_GET(USSE2_FDUAL_H24_25_MASK, hi), USSE2_FDUAL_H24_25_VAL_USUAL);
+	out_add(o, "]");
+}
+
 static void format_sel(struct out *o, uint32_t lo, uint32_t hi)
 {
 	out_add(o, "sel r%u [", FIELD_GET(USSE2_SEL_REG_MASK, lo));
@@ -1356,74 +1839,75 @@ static void format_sel(struct out *o, uint32_t lo, uint32_t hi)
 	out_add(o, "]");
 }
 
+static const char *const move07_mask_text[] = {
+	"none", "x", "y", "xy", "z", "xz", "yz", "xyz", "w", "xw", "yw", "xyw", "zw", "xzw", "yzw", "xyzw"
+};
+
+/* sgx2.xml's move and movp text */
 static void format_move07(struct out *o, uint32_t lo, uint32_t hi)
 {
-	unsigned int sel = ((lo & USSE2_MOVE07_SEL_LO_FLAG) ? 1 : 0) |
-			   ((hi & USSE2_MOVE07_SEL_HI_FLAG) ? 2 : 0);
-	unsigned int slot = FIELD_GET(USSE2_MOVE07_SLOT_MASK, lo);
+	bool p = (hi & USSE2_MOVE07_FORM_FLAG) != 0;
 
-	out_add(o, "move%s [", move07_sel_text[sel]);
-	if (slot)
-		out_add(o, " slot=%u", slot);
-	out_add(o, " ");
-	item_add(o, "l0_5", FIELD_GET(USSE2_MOVE07_L0_5_MASK, lo),
-		 USSE2_MOVE07_L0_5_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "l7_8", FIELD_GET(USSE2_MOVE07_L7_8_MASK, lo),
-		 USSE2_MOVE07_L7_8_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "l9_11", FIELD_GET(USSE2_MOVE07_L9_11_MASK, lo),
-		 USSE2_MOVE07_L9_11_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "l12_17", FIELD_GET(USSE2_MOVE07_L12_17_MASK, lo),
-		 USSE2_MOVE07_L12_17_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "l18", (lo & USSE2_MOVE07_L18_FLAG) ? 1 : 0,
-		 USSE2_MOVE07_L18_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "l22_23", FIELD_GET(USSE2_MOVE07_L22_23_MASK, lo),
-		 USSE2_MOVE07_L22_23_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "l24_25", FIELD_GET(USSE2_MOVE07_L24_25_MASK, lo),
-		 USSE2_MOVE07_L24_25_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "l26_29", FIELD_GET(USSE2_MOVE07_L26_29_MASK, lo),
-		 USSE2_MOVE07_L26_29_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "l30_31", FIELD_GET(USSE2_MOVE07_L30_31_MASK, lo),
-		 USSE2_MOVE07_L30_31_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h0_2", FIELD_GET(USSE2_MOVE07_H0_2_MASK, hi),
-		 USSE2_MOVE07_H0_2_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h4", (hi & USSE2_MOVE07_H4_FLAG) ? 1 : 0, USSE2_MOVE07_H4_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h5", (hi & USSE2_MOVE07_H5_FLAG) ? 1 : 0, USSE2_MOVE07_H5_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h6_7", FIELD_GET(USSE2_MOVE07_H6_7_MASK, hi),
-		 USSE2_MOVE07_H6_7_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h8", (hi & USSE2_MOVE07_H8_FLAG) ? 1 : 0, USSE2_MOVE07_H8_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h9", (hi & USSE2_MOVE07_H9_FLAG) ? 1 : 0, USSE2_MOVE07_H9_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h10", (hi & USSE2_MOVE07_H10_FLAG) ? 1 : 0,
-		 USSE2_MOVE07_H10_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h11", (hi & USSE2_MOVE07_H11_FLAG) ? 1 : 0,
-		 USSE2_MOVE07_H11_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h12_13", FIELD_GET(USSE2_MOVE07_H12_13_MASK, hi),
-		 USSE2_MOVE07_H12_13_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h14_22", FIELD_GET(USSE2_MOVE07_H14_22_MASK, hi),
-		 USSE2_MOVE07_H14_22_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h23", (hi & USSE2_MOVE07_H23_FLAG) ? 1 : 0,
-		 USSE2_MOVE07_H23_VAL_USUAL);
-	out_add(o, " ");
-	item_add(o, "h24_26", FIELD_GET(USSE2_MOVE07_H24_26_MASK, hi),
-		 USSE2_MOVE07_H24_26_VAL_USUAL);
+	out_add(o, "%s.%s [db=%u d=%u sb=%u", p ? "movp" : "move",
+		move07_mask_text[FIELD_GET(USSE2_MOVE07_LANE_MASK, lo)],
+		(unsigned int)FIELD_GET(USSE2_MOVE07_DB_MASK, hi),
+		(unsigned int)FIELD_GET(USSE2_MOVE07_D_MASK, lo),
+		(unsigned int)FIELD_GET(p ? USSE2_MOVEP_SB_MASK : USSE2_MOVE07_SB_MASK, lo));
+	if (p)
+		out_add(o, " s=%u", (unsigned int)FIELD_GET(USSE2_MOVE07_SP_MASK, lo));
+	else
+		out_add(o, " sv=%u c=%u", (unsigned int)FIELD_GET(USSE2_MOVE07_SV_MASK, lo),
+			(unsigned int)!!(lo & USSE2_MOVE07_COMP_HI_FLAG) << USSE2_MOVE07_COMP_HI_BIT_SHIFT |
+			(unsigned int)!!(hi & USSE2_MOVE07_COMP_LO_FLAG));
+	out_add(o, " rpt=%u", (unsigned int)FIELD_GET(USSE2_MOVE07_RPT_MASK, hi));
+	if (!(hi & USSE2_MOVE07_F32_FLAG))
+		out_add(o, " f16");
+	if (!p && (hi & USSE2_MOVE07_X1_FLAG))
+		out_add(o, " x1");
+	if (hi & USSE2_MOVE07_END_FLAG)
+		out_add(o, " end");
+	if (hi & USSE2_MOVE07_STOP_FLAG)
+		out_add(o, " stop");
+	if (p) {
+		item_add(o, "l6_13", FIELD_GET(USSE2_MOVEP_L6_13_MASK, lo), USSE2_MOVEP_L6_13_VAL_USUAL);
+		item_add(o, "l14_17", FIELD_GET(USSE2_MOVEP_L14_17_MASK, lo), USSE2_MOVEP_L14_17_VAL_USUAL);
+		item_add(o, "l30_31", FIELD_GET(USSE2_MOVEP_L30_31_MASK, lo), USSE2_MOVEP_L30_31_VAL_USUAL);
+		item_add(o, "h2", FIELD_GET(USSE2_MOVEP_H2_MASK, hi), USSE2_MOVEP_H2_VAL_USUAL);
+		item_add(o, "h3", FIELD_GET(USSE2_MOVEP_H3_MASK, hi), USSE2_MOVEP_H3_VAL_USUAL);
+		item_add(o, "h4", FIELD_GET(USSE2_MOVEP_H4_MASK, hi), USSE2_MOVEP_H4_VAL_USUAL);
+		item_add(o, "h5", FIELD_GET(USSE2_MOVEP_H5_MASK, hi), USSE2_MOVEP_H5_VAL_USUAL);
+		item_add(o, "h6", FIELD_GET(USSE2_MOVEP_H6_MASK, hi), USSE2_MOVEP_H6_VAL_USUAL);
+		item_add(o, "h7", FIELD_GET(USSE2_MOVEP_H7_MASK, hi), USSE2_MOVEP_H7_VAL_USUAL);
+		item_add(o, "h9", FIELD_GET(USSE2_MOVEP_H9_MASK, hi), USSE2_MOVEP_H9_VAL_USUAL);
+		item_add(o, "h10", FIELD_GET(USSE2_MOVEP_H10_MASK, hi), USSE2_MOVEP_H10_VAL_USUAL);
+		item_add(o, "h11", FIELD_GET(USSE2_MOVEP_H11_MASK, hi), USSE2_MOVEP_H11_VAL_USUAL);
+		item_add(o, "h14", FIELD_GET(USSE2_MOVEP_H14_MASK, hi), USSE2_MOVEP_H14_VAL_USUAL);
+		item_add(o, "h15_16", FIELD_GET(USSE2_MOVEP_H15_16_MASK, hi), USSE2_MOVEP_H15_16_VAL_USUAL);
+		item_add(o, "h17", FIELD_GET(USSE2_MOVEP_H17_MASK, hi), USSE2_MOVEP_H17_VAL_USUAL);
+		item_add(o, "h19", FIELD_GET(USSE2_MOVEP_H19_MASK, hi), USSE2_MOVEP_H19_VAL_USUAL);
+		item_add(o, "h21", FIELD_GET(USSE2_MOVEP_H21_MASK, hi), USSE2_MOVEP_H21_VAL_USUAL);
+		item_add(o, "h23", FIELD_GET(USSE2_MOVEP_H23_MASK, hi), USSE2_MOVEP_H23_VAL_USUAL);
+		item_add(o, "h24", FIELD_GET(USSE2_MOVEP_H24_MASK, hi), USSE2_MOVEP_H24_VAL_USUAL);
+		item_add(o, "h25_26", FIELD_GET(USSE2_MOVEP_H25_26_MASK, hi), USSE2_MOVEP_H25_26_VAL_USUAL);
+	} else {
+		item_add(o, "l0_5", FIELD_GET(USSE2_MOVE07_L0_5_MASK, lo), USSE2_MOVE07_L0_5_VAL_USUAL);
+		item_add(o, "l12_17", FIELD_GET(USSE2_MOVE07_L12_17_MASK, lo), USSE2_MOVE07_L12_17_VAL_USUAL);
+		item_add(o, "l28_29", FIELD_GET(USSE2_MOVE07_L28_29_MASK, lo), USSE2_MOVE07_L28_29_VAL_USUAL);
+		item_add(o, "h2", FIELD_GET(USSE2_MOVE07_H2_MASK, hi), USSE2_MOVE07_H2_VAL_USUAL);
+		item_add(o, "h4", FIELD_GET(USSE2_MOVE07_H4_MASK, hi), USSE2_MOVE07_H4_VAL_USUAL);
+		item_add(o, "h5", FIELD_GET(USSE2_MOVE07_H5_MASK, hi), USSE2_MOVE07_H5_VAL_USUAL);
+		item_add(o, "h6", FIELD_GET(USSE2_MOVE07_H6_MASK, hi), USSE2_MOVE07_H6_VAL_USUAL);
+		item_add(o, "h7", FIELD_GET(USSE2_MOVE07_H7_MASK, hi), USSE2_MOVE07_H7_VAL_USUAL);
+		item_add(o, "h10", FIELD_GET(USSE2_MOVE07_H10_MASK, hi), USSE2_MOVE07_H10_VAL_USUAL);
+		item_add(o, "h11", FIELD_GET(USSE2_MOVE07_H11_MASK, hi), USSE2_MOVE07_H11_VAL_USUAL);
+		item_add(o, "h14_16", FIELD_GET(USSE2_MOVE07_H14_16_MASK, hi), USSE2_MOVE07_H14_16_VAL_USUAL);
+		item_add(o, "h17", FIELD_GET(USSE2_MOVE07_H17_MASK, hi), USSE2_MOVE07_H17_VAL_USUAL);
+		item_add(o, "h19", FIELD_GET(USSE2_MOVE07_H19_MASK, hi), USSE2_MOVE07_H19_VAL_USUAL);
+		item_add(o, "h21", FIELD_GET(USSE2_MOVE07_H21_MASK, hi), USSE2_MOVE07_H21_VAL_USUAL);
+		item_add(o, "h23", FIELD_GET(USSE2_MOVE07_H23_MASK, hi), USSE2_MOVE07_H23_VAL_USUAL);
+		item_add(o, "h24", FIELD_GET(USSE2_MOVE07_H24_MASK, hi), USSE2_MOVE07_H24_VAL_USUAL);
+		item_add(o, "h25_26", FIELD_GET(USSE2_MOVE07_H25_26_MASK, hi), USSE2_MOVE07_H25_26_VAL_USUAL);
+	}
 	out_add(o, "]");
 }
 
@@ -1455,6 +1939,8 @@ static void move08_common_items(struct out *o, uint32_t lo, uint32_t hi,
 	unsigned int h7_8_usual = pck ? USSE2_MOVE_PCK_H7_8_VAL_USUAL :
 				  USSE2_MOVE_VMOV_H7_8_VAL_USUAL;
 
+	if (hi & USSE2_MOVE_END_FLAG)
+		out_add(o, pck ? "end " : "end_guess ");
 	item_add(o, "l18", l18, l18_usual);
 	out_add(o, " ");
 	item_add(o, "h7_8", h7_8, h7_8_usual);
@@ -1469,8 +1955,10 @@ static void move08_common_items(struct out *o, uint32_t lo, uint32_t hi,
 	out_add(o, " ");
 	item_add(o, "h16", (hi & USSE2_MOVE_H16_FLAG) ? 1 : 0, USSE2_MOVE_H16_VAL_USUAL);
 	out_add(o, " ");
-	item_add(o, "h17_21", FIELD_GET(USSE2_MOVE_H17_21_MASK, hi),
-		 USSE2_MOVE_H17_21_VAL_USUAL);
+	item_add(o, "h17", (hi & USSE2_MOVE_H17_FLAG) ? 1 : 0, USSE2_MOVE_H17_VAL_USUAL);
+	out_add(o, " ");
+	item_add(o, "h19_21", FIELD_GET(USSE2_MOVE_H19_21_MASK, hi),
+		 USSE2_MOVE_H19_21_VAL_USUAL);
 	out_add(o, " ");
 	item_add(o, "h23", (hi & USSE2_MOVE_H23_FLAG) ? 1 : 0, USSE2_MOVE_H23_VAL_USUAL);
 	out_add(o, " ");
@@ -1605,11 +2093,14 @@ int sgxemu_usse2_float_format(uint32_t lo, uint32_t hi, char *buf, size_t len)
 	case FK_FDSY:
 	case FK_FMIN:
 	case FK_FMAX:
-	case FK_FOP7:
+	case FK_FDP2:
 		format_falu(&o, lo, hi, k);
 		break;
 	case FK_FSCALAR:
 		format_fscalar(&o, lo, hi);
+		break;
+	case FK_F16:
+		format_f16v(&o, lo, hi);
 		break;
 	case FK_FDP3:
 	case FK_FDP4:
@@ -1617,6 +2108,13 @@ int sgxemu_usse2_float_format(uint32_t lo, uint32_t hi, char *buf, size_t len)
 		break;
 	case FK_C03:
 		format_c03(&o, lo, hi);
+		break;
+	case FK_FDUAL:
+		format_fdual(&o, lo, hi);
+		break;
+	case FK_C04_FORM:
+		/* sgx2.xml unknown.c04: raw */
+		out_add(&o, "unknown 0x%08x, 0x%08x", lo, hi);
 		break;
 	case FK_FMAD4:
 	case FK_FMUL4:
@@ -1743,6 +2241,85 @@ static uint32_t f32_to_bits(double x)
 	if (FIELD_GET(IEEE_F32_EXP_MASK, b) == IEEE_F32_EXP_VAL_ZERO)
 		b &= IEEE_F32_SIGN_FLAG;
 	return b;
+}
+
+/*
+ * frcp and frsq as the SGX544 rounds them (hardware, 2026-12-27: the A31, the S4
+ * and the Fire HD 7 gave the same words; class 0x06 and fdual's rcp and rsq secondaries agree;
+ * usse_sim hw_recip). A quadratic in each of 128 segments (usse2_rsqrcp.h), rounded to nearest,
+ * and each segment's first input as measured: the hardware's word for about 97 to 99% of inputs, one ulp off for the rest (its own inner
+ * rounding is not decoded). A zero or denormal reads as zero and gives a signed infinity, 1/inf
+ * is a signed zero, a NaN (and rsq of a negative number or -inf) gives HW_RECIP_NAN, 1.0 and rsq
+ * of 4^k are exact, and a result below the smallest normal is a signed zero.
+ */
+#define IEEE_F32_MANT_MASK		GENMASK(IEEE_F32_MANT_BITS - 1, 0)
+#define IEEE_F32_INF			0x7f800000u
+#define HW_RECIP_NAN			0x7fffffffu
+#define HW_RECIP_UNIT_BITS		24	/* the tables: the result's mantissa in 2^-24 of [0.5, 1) */
+#define HW_RECIP_HALF			0.5
+
+enum hw_recip_op { HW_RECIP_RCP, HW_RECIP_RSQ };
+
+static uint32_t hw_recip(enum hw_recip_op op, uint32_t x)
+{
+	uint32_t sign = x & IEEE_F32_SIGN_FLAG;
+	unsigned int e = FIELD_GET(IEEE_F32_EXP_MASK, x);
+	uint32_t m = x & IEEE_F32_MANT_MASK;
+	const double *c;
+	const uint32_t *starts;
+	unsigned int seg, tbits;
+	int uexp, rexp, be;
+	bool exact;
+	uint64_t y;
+	double t;
+
+	if (e == IEEE_F32_EXP_VAL_MAX) {
+		if (m)
+			return HW_RECIP_NAN;
+		if (op == HW_RECIP_RCP)
+			return sign;
+		return sign ? HW_RECIP_NAN : 0;
+	}
+	if (e == IEEE_F32_EXP_VAL_ZERO)
+		return sign | IEEE_F32_INF;
+	if (op == HW_RECIP_RSQ && sign)
+		return HW_RECIP_NAN;
+	uexp = (int)e - IEEE_F32_BIAS;
+	if (op == HW_RECIP_RCP) {
+		tbits = USSE2_RCP_T_BITS;
+		seg = m >> tbits;
+		rexp = -uexp;
+		exact = m == 0;
+		c = usse2_rcp_coeffs[seg];
+		starts = usse2_rcp_start;
+	} else {
+		unsigned int odd = (unsigned int)uexp & 1;
+
+		tbits = USSE2_RSQ_T_BITS;
+		seg = odd * (USSE2_RSQRCP_SEGMENTS / 2) + (m >> tbits);
+		rexp = -((uexp - (int)odd) / 2);
+		exact = m == 0 && !odd;
+		c = usse2_rsq_coeffs[seg];
+		starts = usse2_rsq_start;
+	}
+	if (exact) {
+		y = (uint64_t)1 << HW_RECIP_UNIT_BITS;
+	} else if (!(m & (BIT(tbits) - 1))) {
+		y = starts[seg];	/* a segment's first input: measured, off the quadratic */
+	} else {
+		t = (double)(m & (BIT(tbits) - 1)) / (double)BIT(tbits);
+		y = (uint64_t)floor(c[0] + c[1] * t + c[2] * t * t + HW_RECIP_HALF);
+	}
+	be = rexp + IEEE_F32_BIAS - 1;
+	if (y >> HW_RECIP_UNIT_BITS) {
+		y >>= 1;
+		be++;
+	}
+	if (be <= 0)
+		return sign;
+	if (be >= (int)IEEE_F32_EXP_VAL_MAX)
+		return sign | IEEE_F32_INF;
+	return sign | (uint32_t)be << IEEE_F32_EXP_SHIFT | ((uint32_t)y & IEEE_F32_MANT_MASK);
 }
 
 /* F16 bits -> double value (Python struct's half float) */
@@ -2204,6 +2781,28 @@ static void decode_falu(uint32_t lo, uint32_t hi, enum fkind k, struct falu_form
 	}
 }
 
+/* fdp2 (USSE2_FALU_OP_VAL_DP2): the forms run on the hardware */
+static int run_fdp2(struct sgxemu *e, struct sgxemu_task *t, const struct falu_form *f)
+{
+	double sum = 0.0;
+	uint32_t v;
+
+	if (f->four || f->ak >= 0 || f->bk >= 0 || f->acode != USSE2_FDP2_ACODE_VAL_VEC ||
+	    f->a_abs || f->l15_17 || f->l19_21)
+		return fail(e, "fdp2 in a form the hardware has not run");
+	for (unsigned int l = 0; l < USSE2_PAIR_LANES; l++) {
+		double x = f32_from_bits(reg_get(e, t, f->ab, f->first_a + l));
+		double y = f32_from_bits(reg_get(e, t, f->sbb, f->first_b + f->sel[l]));
+
+		sum += x * falu_mod(y, f->b_abs, f->b_neg);
+	}
+	v = f32_to_bits(sum);
+	for (unsigned int l = 0; l < USSE2_PAIR_LANES; l++)
+		if (f->mask & BIT(l))
+			reg_set(t, f->db, f->first_d + l, v);
+	return SGXEMU_FLOAT_RAN;
+}
+
 static int run_falu(struct sgxemu *e, struct sgxemu_task *t, enum fkind k,
 		    const struct falu_form *f)
 {
@@ -2223,8 +2822,8 @@ static int run_falu(struct sgxemu *e, struct sgxemu_task *t, enum fkind k,
 		return fail(e, "falu: a bank-3 destination in a pair-numbered slot is not modeled");
 	if ((k == FK_FDSX || k == FK_FDSY) && !t->quad)
 		return fail(e, "%s outside a pixel task's quad", k == FK_FDSX ? "fdsx" : "fdsy");
-	if (k == FK_FOP7)
-		return fail(e, "fop7 is not modeled: its meaning is unknown");
+	if (k == FK_FDP2)
+		return run_fdp2(e, t, f);
 
 	if (l15_17 > USSE2_FALU_LANE_SEL_MAX ||
 	    (l19_21 & USSE2_FALU_L19_21_L20_FLAG))
@@ -2322,6 +2921,7 @@ static int run_falu(struct sgxemu *e, struct sgxemu_task *t, enum fkind k,
 
 struct fscalar_form {
 	unsigned int wmask, sb, db, op, src_reg, first_d;
+	bool end, f16, stop, undecoded;		/* USSE2_FSCALAR_END_FLAG etc */
 };
 
 static void decode_fscalar(uint32_t lo, uint32_t hi, struct fscalar_form *f)
@@ -2336,6 +2936,45 @@ static void decode_fscalar(uint32_t lo, uint32_t hi, struct fscalar_form *f)
 	f->src_reg = sn * USSE2_PAIR_REGS_PER_PAIR +
 		     ((hi & USSE2_FSCALAR_SRC_LANE_FLAG) ? USSE2_PAIR_LANE1_REG : 0);
 	f->first_d = dn * USSE2_PAIR_REGS_PER_PAIR;
+	f->end = (hi & USSE2_FSCALAR_END_FLAG) != 0;
+	f->stop = (hi & USSE2_FSCALAR_STOP_FLAG) != 0;
+	f->f16 = (hi & USSE2_FSCALAR_F16_FLAG) != 0;
+	f->undecoded = (hi & USSE2_FSCALAR_UNDECODED_HI_MASK) || (lo & USSE2_FSCALAR_UNDECODED_LO_MASK);
+}
+
+/* USSE2_FSCALAR_END_WRITES_GUESS_ENV=1 */
+static bool fscalar_end_writes_guess(void)
+{
+	const char *v = getenv(USSE2_FSCALAR_END_WRITES_GUESS_ENV);
+
+	return v && atoi(v) > 0;
+}
+
+/* a double as F16 bits, rounded to nearest even; flushed to zero below the normals */
+static uint16_t f16_bits_of(double x)
+{
+	float fx = (float)x;
+	uint32_t u, mant, sign, v;
+	int exp;
+	const uint32_t shift = IEEE_F32_MANT_BITS - IEEE_F16_MANT_BITS;
+	const uint32_t inf = (uint32_t)IEEE_F16_EXP_VAL_MAX << IEEE_F16_MANT_BITS;
+
+	memcpy(&u, &fx, sizeof(u));
+	sign = (u & IEEE_F32_SIGN_FLAG) ? IEEE_F16_SIGN_FLAG : 0;
+	exp = (int)FIELD_GET(IEEE_F32_EXP_MASK, u);
+	mant = u & (IEEE_F32_SIGN_FLAG - 1) & ~IEEE_F32_EXP_MASK;
+	if (exp == IEEE_F32_EXP_VAL_MAX)
+		return (uint16_t)(sign | inf | (mant ? BIT(IEEE_F16_MANT_BITS - 1) : 0));
+	exp = exp - IEEE_F32_BIAS + IEEE_F16_BIAS;
+	if (exp <= 0)
+		return (uint16_t)sign;
+	v = (uint32_t)exp << IEEE_F16_MANT_BITS | mant >> shift;
+	mant &= BIT(shift) - 1;
+	if (mant > BIT(shift - 1) || (mant == BIT(shift - 1) && (v & 1)))
+		v++;
+	if (v >= inf)
+		v = inf;
+	return (uint16_t)(sign | v);
 }
 
 /*
@@ -2374,25 +3013,63 @@ static int run_fscalar(struct sgxemu *e, struct sgxemu_task *t, const struct fsc
 
 	if (db == USSE2_PAIR_BANK_VAL_B3)
 		return fail(e, "fscalar: a bank-3 destination in a pair-numbered slot is not modeled");
+	if (f->stop)
+		return fail(e, "fscalar with h20: the hardware stops the task");
+	if (f->undecoded)
+		return fail(e, "fscalar with h17, h19, h22, l13 or l27 is not modeled");
+	if (f->f16 && wmask != USSE2_WMASK_VAL_XY)
+		return fail(e, "fscalar's F16 result (h21) under a write mask other than both lanes was not run");
+	if (f->end && !fscalar_end_writes_guess())
+		return SGXEMU_FLOAT_ENDED;
+	if (f->f16 || f->end) {
+		x = f32_from_bits(reg_get(e, t, sb, src_reg));
+		switch (op) {
+		case USSE2_FSCALAR_OP_VAL_RCP:
+			r = f32_from_bits(hw_recip(HW_RECIP_RCP, reg_get(e, t, sb, src_reg)));
+			break;
+		case USSE2_FSCALAR_OP_VAL_RSQ:
+			r = f32_from_bits(hw_recip(HW_RECIP_RSQ, reg_get(e, t, sb, src_reg)));
+			break;
+		case USSE2_FSCALAR_OP_VAL_LOG2:
+			r = (x > 0.0) ? log2(x) : (x == 0.0) ? -INFINITY : NAN;
+			break;
+		default:
+			r = pow(2.0, x);
+			break;
+		}
+		if (f->f16) {
+			uint16_t h = f16_bits_of(r);
+
+			reg_set(t, db, first_d, (uint32_t)h << USSE2_F16_BITS | h);
+		} else {
+			v = f32_to_bits(r);
+			for (unsigned int l = 0; l < USSE2_PAIR_LANES; l++)
+				if (lane_written(wmask, l))
+					reg_set(t, db, first_d + l, v);
+		}
+		return f->end ? SGXEMU_FLOAT_ENDED : SGXEMU_FLOAT_RAN;
+	}
 	if (op == USSE2_FSCALAR_OP_VAL_RCP) {
 		/* usse_sim's frcp branch reads the source and writes each lane
 		 * in turn, so a lane whose source is the other lane's register
 		 * sees the reciprocal it just wrote
 		 */
 		for (unsigned int l = 0; l < USSE2_PAIR_LANES; l++) {
-			x = f32_from_bits(reg_get(e, t, sb, src_reg));
-			r = (x == 0.0) ? INFINITY : 1.0 / x;
+			v = hw_recip(HW_RECIP_RCP, reg_get(e, t, sb, src_reg));
 			if (lane_written(wmask, l))
-				reg_set(t, db, first_d + l, f32_to_bits(r));
+				reg_set(t, db, first_d + l, v);
 		}
+		return SGXEMU_FLOAT_RAN;
+	}
+	if (op == USSE2_FSCALAR_OP_VAL_RSQ) {
+		v = hw_recip(HW_RECIP_RSQ, reg_get(e, t, sb, src_reg));
+		for (unsigned int l = 0; l < USSE2_PAIR_LANES; l++)
+			if (lane_written(wmask, l))
+				reg_set(t, db, first_d + l, v);
 		return SGXEMU_FLOAT_RAN;
 	}
 	x = f32_from_bits(reg_get(e, t, sb, src_reg));
 	switch (op) {
-	case USSE2_FSCALAR_OP_VAL_RSQ:
-		/* rsq(-0) is -inf (hardware 2026-12-24, our ES 3.0 probe), rsq(+inf) 0 */
-		r = (x == 0.0) ? copysign(INFINITY, x) : (x > 0.0) ? 1.0 / sqrt(x) : NAN;
-		break;
 	case USSE2_FSCALAR_OP_VAL_LOG2:
 		r = (x > 0.0) ? log2(x) : (x == 0.0) ? -INFINITY : NAN;
 		break;
@@ -2404,6 +3081,458 @@ static int run_fscalar(struct sgxemu *e, struct sgxemu_task *t, const struct fsc
 	for (unsigned int l = 0; l < USSE2_PAIR_LANES; l++)
 		if (lane_written(wmask, l))
 			reg_set(t, db, first_d + l, v);
+	return SGXEMU_FLOAT_RAN;
+}
+
+/* ---- 0x04 fdual ---------------------------------------------------------- */
+
+/*
+ * The lanes each order code was seen to read (hardware, 2026-12-27), lane by lane; n is how
+ * many are known (0: the code was never run). A's 5 reads y z w in dp3 and ssq, B's 2 z z z;
+ * the rest were seen on lanes 0-1 only. B's 6 gave x x but is a probable code (guess).
+ */
+struct fdual_lanes {
+	uint8_t n;
+	uint8_t lane[USSE2_FDUAL_DOT_LANES];
+	bool guess;
+};
+
+static const struct fdual_lanes fdual_asw_lanes[USSE2_FDUAL_ASW_CODES] = {
+	[1] = { 2, { USSE2_LANE_VAL_Y, USSE2_LANE_VAL_Y }, false },
+	[4] = { 2, { USSE2_LANE_VAL_X, USSE2_LANE_VAL_Y }, false },
+	[5] = { 3, { USSE2_LANE_VAL_Y, USSE2_LANE_VAL_Z, USSE2_LANE_VAL_W }, false },
+	[7] = { 2, { USSE2_LANE_VAL_X, USSE2_LANE_VAL_Y }, false },
+};
+
+static const struct fdual_lanes fdual_bsw_lanes[USSE2_FDUAL_BSW_CODES] = {
+	[0] = { 2, { USSE2_LANE_VAL_X, USSE2_LANE_VAL_X }, false },
+	[2] = { 3, { USSE2_LANE_VAL_Z, USSE2_LANE_VAL_Z, USSE2_LANE_VAL_Z }, false },
+	[3] = { 2, { USSE2_LANE_VAL_W, USSE2_LANE_VAL_W }, false },
+	[6] = { 2, { USSE2_LANE_VAL_X, USSE2_LANE_VAL_X }, true },
+	[10] = { 2, { USSE2_LANE_VAL_Z, USSE2_LANE_VAL_X }, false },
+};
+
+/* fdual's fields; the guess switches are read once, when the word is decoded */
+struct fdual_form {
+	uint32_t open_lo, open_hi;	/* the open bits set */
+	uint8_t sn, sbank, smask, ai, bi, route, pop, dn, sd, dbank, asw, bsw, sop, h24_25;
+	bool raw_form, sneg, neg, guess, guess_h22, guess_h24;
+};
+
+static bool env_on(const char *name)
+{
+	const char *v = getenv(name);
+
+	return v && atoi(v) > 0;
+}
+
+/* ---- 0x02 fmul16 fadd16 fsubfl16 fsub16b fsub16 fmin16 fmax16 fdp4_16 ---- */
+
+/* the fields; asw is NULL for an unknown code; the guess switch is read once, at the decode */
+struct f16v_form {
+	const uint8_t *asw;
+	uint8_t first_a, first_b, first_d, ab, bb, db, wmask, asw_code, op;
+	uint8_t bsel[USSE2_F16V_LANES];
+	bool abs_a, neg_a, abs_b, open, guess;
+};
+
+static void decode_f16v(uint32_t lo, uint32_t hi, struct f16v_form *f)
+{
+	f->first_a = (uint8_t)(FIELD_GET(USSE2_PAIR_ADDEND_NUM_MASK, lo) * USSE2_PAIR_REGS_PER_PAIR);
+	f->first_b = (uint8_t)(FIELD_GET(USSE2_PAIR_SRCB_NUM_MASK, lo) * USSE2_PAIR_REGS_PER_PAIR);
+	f->first_d = (uint8_t)(FIELD_GET(USSE2_PAIR_DST_NUM_MASK, lo) * USSE2_PAIR_REGS_PER_PAIR);
+	f->ab = (uint8_t)FIELD_GET(USSE2_PAIR_ADDEND_BANK_MASK, lo);
+	f->bb = (uint8_t)FIELD_GET(USSE2_PAIR_SRCB_BANK_MASK, lo);
+	f->db = (uint8_t)FIELD_GET(USSE2_PAIR_DST_BANK_MASK, hi);
+	f->wmask = (uint8_t)FIELD_GET(USSE2_F16V_WMASK_MASK, hi);
+	f->asw_code = (uint8_t)FIELD_GET(USSE2_F16V_ASW_MASK, hi);
+	f->op = (uint8_t)FIELD_GET(USSE2_F16V_OP_MASK, lo);
+	f->asw = f16v_asw(f->asw_code);
+	f16v_bsel(lo, hi, f->bsel);
+	f->abs_a = (hi & USSE2_F16V_ABSA_FLAG) != 0;
+	f->neg_a = (hi & USSE2_F16V_NEGA_FLAG) != 0;
+	f->abs_b = (hi & USSE2_F16V_ABSB_FLAG) != 0;
+	f->open = (hi & (USSE2_F16V_H11_FLAG | USSE2_F16V_H17_FLAG)) ||
+		  FIELD_GET(USSE2_F16V_H19_20_MASK, hi) != USSE2_F16V_H19_20_VAL_USUAL ||
+		  FIELD_GET(USSE2_F16V_H23_26_MASK, hi) != USSE2_F16V_H23_26_VAL_USUAL;
+	f->guess = env_on(USSE2_F16V_GUESS_ENV);
+}
+
+/* the four F16 halves of the pair at @first, widened */
+static void f16v_read(const struct sgxemu *e, const struct sgxemu_task *t, unsigned int bank,
+		      unsigned int first, double v[USSE2_F16V_LANES])
+{
+	for (unsigned int l = 0; l < USSE2_F16V_LANES; l++)
+		v[l] = f16_from_bits((uint16_t)(reg_get(e, t, bank, first + l / USSE2_F16V_LANES_PER_REG) >>
+						(USSE2_F16_BITS * (l % USSE2_F16V_LANES_PER_REG))));
+}
+
+/* a result's bits: past the range the largest finite value (the ASSUMPTION above) */
+static uint32_t f16v_bits(double x)
+{
+	if (fabs(x) > USSE2_F16V_MAX)
+		x = copysign(USSE2_F16V_MAX, x);
+	return f16_bits_of(x);
+}
+
+static int run_f16v(struct sgxemu *e, struct sgxemu_task *t, const struct f16v_form *f)
+{
+	static const double constant[] = {
+		[USSE2_F16V_BSEL_VAL_ZERO] = 0.0, [USSE2_F16V_BSEL_VAL_ONE] = 1.0,
+		[USSE2_F16V_BSEL_VAL_TWO] = 2.0, [USSE2_F16V_BSEL_VAL_HALF] = 0.5,
+	};
+	const char *nm = f16v_op_text[f->op];
+	double a[USSE2_F16V_LANES], b[USSE2_F16V_LANES], x[USSE2_F16V_LANES], y[USSE2_F16V_LANES];
+	double dot = 0.0;
+
+	if (f->open)
+		return fail(e, "%s with an open bit (usse2-isa.md \"Class 0x02 on hardware\") is not modeled", nm);
+	if (!f->asw)
+		return fail(e, "%s: A's swizzle code %u is not known", nm, f->asw_code);
+	if (f->db == USSE2_PAIR_BANK_VAL_B3 || f->ab == USSE2_PAIR_BANK_VAL_B3)
+		return fail(e, "%s: bank 3 on %s was not run", nm,
+			    f->ab == USSE2_PAIR_BANK_VAL_B3 ? "A" : "the destination");
+	/* GUESS: h5 negates A, not the result */
+	if (f->neg_a && (f->op != USSE2_F16V_OP_VAL_MUL || f->abs_a) && !f->guess)
+		return fail(e, "%s: h5 %s was not run (%s=1 negates A)", nm,
+			    f->op == USSE2_F16V_OP_VAL_ADD ? "in an add" :
+			    f->op == USSE2_F16V_OP_VAL_MUL ? "beside A's abs" :
+			    "outside a multiply", USSE2_F16V_GUESS_ENV);
+	f16v_read(e, t, f->ab, f->first_a, a);
+	f16v_read(e, t, f->bb, f->first_b, b);
+	for (unsigned int l = 0; l < USSE2_F16V_LANES; l++) {
+		/* GUESS: select 6 is 2.0 */
+		if (f->bsel[l] == USSE2_F16V_BSEL_VAL_TWO && !f->guess &&
+		    (f->op == USSE2_F16V_OP_VAL_DOT4 || (f->wmask & BIT(l))))
+			return fail(e, "%s: B's select 6 is probably 2.0 (%s=1 reads it so)", nm,
+				    USSE2_F16V_GUESS_ENV);
+		x[l] = a[f->asw[l]];
+		y[l] = f->bsel[l] < USSE2_F16V_BSEL_VAL_ZERO ? b[f->bsel[l]] : constant[f->bsel[l]];
+		if (f->abs_a)
+			x[l] = fabs(x[l]);
+		if (f->neg_a)
+			x[l] = -x[l];
+		if (f->abs_b)
+			y[l] = fabs(y[l]);
+		if (f->op == USSE2_F16V_OP_VAL_DOT4)
+			dot += x[l] * y[l];
+	}
+	for (unsigned int l = 0; l < USSE2_F16V_LANES; l++) {
+		unsigned int reg = f->first_d + l / USSE2_F16V_LANES_PER_REG;
+		unsigned int shift = USSE2_F16_BITS * (l % USSE2_F16V_LANES_PER_REG);
+		double r;
+
+		if (!(f->wmask & BIT(l)))
+			continue;
+		switch (f->op) {
+		case USSE2_F16V_OP_VAL_MUL:
+			r = x[l] * y[l];
+			break;
+		case USSE2_F16V_OP_VAL_ADD:
+			r = x[l] + y[l];
+			break;
+		case USSE2_F16V_OP_VAL_SUBFLOOR:
+			r = y[l] - floor(x[l]);
+			break;
+		case USSE2_F16V_OP_VAL_SUB_B:
+		case USSE2_F16V_OP_VAL_SUB:
+			r = y[l] - x[l];
+			break;
+		/* a NaN operand gives the other, as class 0x01's min and max do */
+		case USSE2_F16V_OP_VAL_MIN:
+			if (isnan(x[l]) || isnan(y[l]))
+				r = isnan(x[l]) ? y[l] : x[l];
+			else
+				r = (y[l] < x[l]) ? y[l] : x[l];
+			break;
+		case USSE2_F16V_OP_VAL_MAX:
+			if (isnan(x[l]) || isnan(y[l]))
+				r = isnan(x[l]) ? y[l] : x[l];
+			else
+				r = (y[l] > x[l]) ? y[l] : x[l];
+			break;
+		default:	/* USSE2_F16V_OP_VAL_DOT4 */
+			r = dot;
+			break;
+		}
+		reg_set(t, f->db, reg, (reg_get(e, t, f->db, reg) & ~(USSE2_F16_MASK << shift)) |
+					       f16v_bits(r) << shift);
+	}
+	return SGXEMU_FLOAT_RAN;
+}
+
+static void decode_fdual(uint32_t lo, uint32_t hi, struct fdual_form *f)
+{
+	memset(f, 0, sizeof(*f));
+	f->raw_form = (hi & USSE2_FDUAL_FORM_FLAG) != 0;
+	f->open_lo = lo & USSE2_FDUAL_OPEN_LO_MASK;
+	f->open_hi = hi & USSE2_FDUAL_OPEN_HI_MASK;
+	f->sn = (uint8_t)FIELD_GET(USSE2_FDUAL_SRC_NUM_MASK, lo);
+	f->sbank = (uint8_t)FIELD_GET(USSE2_FDUAL_SRC_BANK_MASK, lo);
+	f->smask = (uint8_t)FIELD_GET(USSE2_FDUAL_SMASK_MASK, lo);
+	f->ai = (uint8_t)FIELD_GET(USSE2_FDUAL_AI_MASK, lo);
+	f->bi = (uint8_t)FIELD_GET(USSE2_FDUAL_BI_MASK, lo);
+	f->route = (uint8_t)FIELD_GET(USSE2_FDUAL_ROUTE_MASK, lo);
+	f->pop = (uint8_t)fdual_pop(lo, hi);
+	f->dn = (uint8_t)FIELD_GET(USSE2_FDUAL_DST_NUM_MASK, lo);
+	f->sd = (uint8_t)FIELD_GET(USSE2_FDUAL_SD_MASK, lo);
+	f->dbank = (uint8_t)FIELD_GET(USSE2_FDUAL_DST_BANK_MASK, hi);
+	f->asw = (uint8_t)FIELD_GET(USSE2_FDUAL_ASW_MASK, hi);
+	f->bsw = (uint8_t)FIELD_GET(USSE2_FDUAL_BSW_MASK, hi);
+	f->sop = (uint8_t)FIELD_GET(USSE2_FDUAL_SOP_MASK, hi);
+	f->h24_25 = (uint8_t)FIELD_GET(USSE2_FDUAL_H24_25_MASK, hi);
+	f->sneg = (hi & USSE2_FDUAL_SNEG_FLAG) != 0;
+	f->neg = (hi & USSE2_FDUAL_NEG_FLAG) != 0;
+	f->guess = env_on(USSE2_FDUAL_GUESS_ENV);
+	f->guess_h22 = f->raw_form && env_on(USSE2_FDUAL_GUESS_H22_ENV);
+	f->guess_h24 = f->h24_25 == USSE2_FDUAL_H24_25_VAL_SKIP && env_on(USSE2_FDUAL_GUESS_H24_ENV);
+}
+
+/* how many lanes of A, of B, the primary op reads; then the secondary op's of B */
+static unsigned int fdual_pop_a_lanes(unsigned int pop)
+{
+	switch (pop) {
+	case USSE2_FDUAL_POP_VAL_MUL:
+		return USSE2_PAIR_LANES;
+	case USSE2_FDUAL_POP_VAL_DP3:
+	case USSE2_FDUAL_POP_VAL_SSQ:
+		return USSE2_FDUAL_DOT_LANES;
+	case USSE2_FDUAL_POP_VAL_OP0:
+		return 0;
+	default:
+		return 1;
+	}
+}
+
+static unsigned int fdual_pop_b_lanes(unsigned int pop)
+{
+	return pop == USSE2_FDUAL_POP_VAL_SSQ ? 0 : fdual_pop_a_lanes(pop);
+}
+
+static unsigned int fdual_sop_b_lanes(unsigned int sop)
+{
+	switch (sop) {
+	case USSE2_FDUAL_SOP_VAL_DP3:
+		return USSE2_FDUAL_DOT_LANES;
+	case USSE2_FDUAL_SOP_VAL_MAD:
+	case USSE2_FDUAL_SOP_VAL_MUL:
+	case USSE2_FDUAL_SOP_VAL_ADD:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* the first @n lanes of i@reg in the order @l, as values; false if the code doesn't name them */
+static bool fdual_read(struct sgxemu *e, const struct sgxemu_task *t, const struct fdual_lanes *l,
+		       unsigned int reg, unsigned int n, bool guess, const char *who, unsigned int code,
+		       double v[USSE2_FDUAL_DOT_LANES])
+{
+	if (n > l->n) {
+		fail(e, "fdual: %s's order code %u was not run on lane %u", who, code, l->n);
+		return false;
+	}
+	if (n && l->guess && !guess) {
+		fail(e, "fdual: %s's order code %u is probable (%s=1 runs it)", who, code,
+		     USSE2_FDUAL_GUESS_ENV);
+		return false;
+	}
+	for (unsigned int k = 0; k < n; k++)
+		v[k] = f32_from_bits(t->iv[reg][l->lane[k]]);
+	return true;
+}
+
+/* the primary's result into r (pop 3: the pair), the secondary's into i@sd's smask lanes */
+static void fdual_write(struct sgxemu_task *t, const struct fdual_form *f,
+			const uint32_t out[USSE2_PAIR_LANES], uint32_t sres)
+{
+	if (f->pop == USSE2_FDUAL_POP_VAL_MUL) {
+		for (unsigned int k = 0; k < USSE2_PAIR_LANES; k++)
+			reg_set(t, USSE2_PAIR_BANK_VAL_R, f->dn * USSE2_PAIR_REGS_PER_PAIR + k, out[k]);
+	} else {
+		reg_set(t, USSE2_PAIR_BANK_VAL_R, f->dn, out[0]);
+	}
+	for (unsigned int k = 0; k < USSE2_FDUAL_SMASK_LANES; k++)
+		if (f->smask & BIT(k)) {
+			t->iv[f->sd][k] = sres;
+			t->dirty |= SGXEMU_TASK_DIRTY_IV_FLAG;
+		}
+}
+
+static int run_fdual(struct sgxemu *e, struct sgxemu_task *t, const struct fdual_form *f)
+{
+	double a[USSE2_FDUAL_DOT_LANES] = { 0 }, b[USSE2_FDUAL_DOT_LANES] = { 0 };
+	double pa[USSE2_FDUAL_DOT_LANES], pb[USSE2_FDUAL_DOT_LANES];
+	double s, sin, c, r, p[USSE2_PAIR_LANES] = { 0 };
+	unsigned int na, nb, nsb;
+	uint32_t out[USSE2_PAIR_LANES];
+	bool a_routed, b_routed, prim_s = false, prim_ss = false;
+
+	if (f->dbank != USSE2_PAIR_BANK_VAL_R)
+		return fail(e, "fdual: destination bank %u (h0-1) was not decoded", f->dbank);
+	if (f->pop == USSE2_FDUAL_POP_VAL_MUL &&
+	    f->dn * USSE2_PAIR_REGS_PER_PAIR + USSE2_PAIR_LANE1_REG >= USSE2_TEMPS)
+		return fail(e, "fdual: the pair r%u is past r%u", f->dn * USSE2_PAIR_REGS_PER_PAIR,
+			    USSE2_TEMPS - 1);
+	if (f->raw_form) {
+		/* GUESS: the one probe of h22 wrote 0 to both destinations */
+		if (!f->guess_h22)
+			return fail(e, "class 0x04 with h22 set (the h20-22 = 4 form) is not "
+				    "decoded (%s=1 writes 0 to fdual's destinations)",
+				    USSE2_FDUAL_GUESS_H22_ENV);
+		out[0] = out[1] = 0;
+		fdual_write(t, f, out, 0);
+		return SGXEMU_FLOAT_RAN;
+	}
+	if (f->open_lo || f->open_hi)
+		return fail(e, "fdual with open bits set (low 0x%08x, high 0x%08x) is not modeled",
+			    f->open_lo, f->open_hi);
+	if (f->h24_25 != USSE2_FDUAL_H24_25_VAL_USUAL) {
+		/* GUESS: h24 skipped the word (a predicate?) */
+		if (!f->guess_h24)
+			return fail(e, "fdual with h24-25 = %u is not modeled (h24 alone skipped the "
+				    "word: %s=1 skips it)", f->h24_25, USSE2_FDUAL_GUESS_H24_ENV);
+		return SGXEMU_FLOAT_RAN;
+	}
+	if (f->sbank != USSE2_PAIR_BANK_VAL_R && !f->guess)
+		return fail(e, "fdual: S's bank %u (l30-31) is probable (%s=1 reads it)", f->sbank,
+			    USSE2_FDUAL_GUESS_ENV);
+	/* the secondary's mask 0: neither op wrote anything */
+	if (!f->smask)
+		return SGXEMU_FLOAT_RAN;
+	if (f->pop == USSE2_FDUAL_POP_VAL_OP0 && !f->guess)
+		return fail(e, "fdual: primary op 0 wrote 0, open (%s=1 writes 0)", USSE2_FDUAL_GUESS_ENV);
+	if (f->sop < USSE2_FDUAL_SOP_VAL_MOV) {
+		/* GUESS: sops 0-4 change the primary's operands; only pop 3's change was seen */
+		if (!f->guess)
+			return fail(e, "fdual: secondary op %u is probable (%s=1 runs it)", f->sop,
+				    USSE2_FDUAL_GUESS_ENV);
+		if (f->pop != USSE2_FDUAL_POP_VAL_MUL || f->route != USSE2_FDUAL_ROUTE_VAL_S)
+			return fail(e, "fdual: primary op %u or route %u beside secondary op %u is open",
+				    f->pop, f->route, f->sop);
+		if (f->sop == USSE2_FDUAL_SOP_VAL_SSQ)
+			prim_ss = true;
+		else if (f->sop != USSE2_FDUAL_SOP_VAL_ADD)
+			prim_s = true;
+	}
+	if (f->sneg && !f->guess && (f->route != USSE2_FDUAL_ROUTE_VAL_S ||
+				     (f->sop != USSE2_FDUAL_SOP_VAL_RCP &&
+				      f->sop != USSE2_FDUAL_SOP_VAL_MOV)))
+		return fail(e, "fdual: the secondary's negate beside op %u or route %u is probable "
+			    "(%s=1 negates its result)", f->sop, f->route, USSE2_FDUAL_GUESS_ENV);
+
+	/* every source read before anything is written */
+	a_routed = f->route == USSE2_FDUAL_ROUTE_VAL_A || f->route == USSE2_FDUAL_ROUTE_VAL_C ||
+		   prim_s || prim_ss;
+	b_routed = f->route == USSE2_FDUAL_ROUTE_VAL_B || prim_ss;
+	na = a_routed ? 0 : fdual_pop_a_lanes(f->pop);
+	if (f->route == USSE2_FDUAL_ROUTE_VAL_A && na < 1)
+		na = 1;
+	nsb = fdual_sop_b_lanes(f->sop);
+	nb = b_routed ? 0 : fdual_pop_b_lanes(f->pop);
+	if (f->route == USSE2_FDUAL_ROUTE_VAL_B && nb < 1)
+		nb = 1;
+	if (nb < nsb)
+		nb = nsb;
+	if (f->sop == USSE2_FDUAL_SOP_VAL_ADD && na < 1)
+		na = 1;		/* GUESS: its primary reads A0 */
+	if (!fdual_read(e, t, &fdual_asw_lanes[f->asw], f->ai, na, f->guess, "A", f->asw, a) ||
+	    !fdual_read(e, t, &fdual_bsw_lanes[f->bsw], f->bi, nb, f->guess, "B", f->bsw, b))
+		return SGXEMU_FLOAT_FAILED;
+	c = f32_from_bits(t->iv[USSE2_FDUAL_C_IREG][USSE2_LANE_VAL_X]);
+	s = f32_from_bits(reg_get(e, t, f->sbank, f->sn));
+	switch (f->route) {
+	case USSE2_FDUAL_ROUTE_VAL_A:
+		sin = a[0];
+		break;
+	case USSE2_FDUAL_ROUTE_VAL_B:
+		sin = b[0];
+		break;
+	case USSE2_FDUAL_ROUTE_VAL_C:
+		sin = c;
+		break;
+	default:
+		sin = s;
+		break;
+	}
+	for (unsigned int k = 0; k < USSE2_FDUAL_DOT_LANES; k++) {
+		pa[k] = a_routed ? s : a[k];
+		pb[k] = b_routed ? s : b[k];
+	}
+
+	switch (f->sop) {
+	/* the secondary's rcp and rsq give class 0x06's words (hardware, probes3) */
+	case USSE2_FDUAL_SOP_VAL_RCP:
+		r = f32_from_bits(hw_recip(HW_RECIP_RCP, f32_to_bits(sin)));
+		break;
+	case USSE2_FDUAL_SOP_VAL_RSQ:
+		r = f32_from_bits(hw_recip(HW_RECIP_RSQ, f32_to_bits(sin)));
+		break;
+	case USSE2_FDUAL_SOP_VAL_MOV:
+		r = sin;
+		break;
+	case USSE2_FDUAL_SOP_VAL_ADD:
+		r = sin + b[0];
+		break;
+	case USSE2_FDUAL_SOP_VAL_MUL:
+		r = sin * b[0];
+		break;
+	case USSE2_FDUAL_SOP_VAL_SSQ:
+		r = 0.0;
+		for (unsigned int k = 0; k < USSE2_FDUAL_DOT_LANES; k++)
+			r += sin * sin;
+		break;
+	case USSE2_FDUAL_SOP_VAL_DP3:
+		r = 0.0;
+		for (unsigned int k = 0; k < USSE2_FDUAL_DOT_LANES; k++)
+			r += sin * b[k];
+		break;
+	default:	/* USSE2_FDUAL_SOP_VAL_MAD */
+		r = sin * b[0] + f32_from_bits(t->iv[USSE2_FDUAL_SOP_MAD_IREG][USSE2_LANE_VAL_X]);
+		break;
+	}
+	if (f->sneg)
+		r = -r;
+
+	switch (f->pop) {
+	case USSE2_FDUAL_POP_VAL_MUL:
+		if (f->sop == USSE2_FDUAL_SOP_VAL_ADD) {
+			/* GUESS: the one probe gave i0.x * A0 and A0 * B0 */
+			p[0] = f32_from_bits(t->iv[USSE2_FDUAL_SOP_MAD_IREG][USSE2_LANE_VAL_X]) * a[0];
+			p[1] = a[0] * b[0];
+		} else {
+			for (unsigned int k = 0; k < USSE2_PAIR_LANES; k++)
+				p[k] = pa[k] * pb[k];
+		}
+		break;
+	case USSE2_FDUAL_POP_VAL_DP3:
+		for (unsigned int k = 0; k < USSE2_FDUAL_DOT_LANES; k++)
+			p[0] += pa[k] * pb[k];
+		break;
+	case USSE2_FDUAL_POP_VAL_SSQ:
+		for (unsigned int k = 0; k < USSE2_FDUAL_DOT_LANES; k++)
+			p[0] += pa[k] * pa[k];
+		break;
+	case USSE2_FDUAL_POP_VAL_MAD:
+		p[0] = pa[0] * pb[0] + c;
+		break;
+	case USSE2_FDUAL_POP_VAL_ADD:
+		p[0] = pa[0] + pb[0];
+		break;
+	case USSE2_FDUAL_POP_VAL_MUL1:
+		p[0] = pa[0] * pb[0];
+		break;
+	case USSE2_FDUAL_POP_VAL_SUB:
+		p[0] = pa[0] - pb[0];
+		break;
+	default:	/* USSE2_FDUAL_POP_VAL_OP0, GUESS: it wrote 0 */
+		break;
+	}
+	for (unsigned int k = 0; k < USSE2_PAIR_LANES; k++)
+		out[k] = f32_to_bits(f->neg ? -p[k] : p[k]);
+	if (f->pop == USSE2_FDUAL_POP_VAL_OP0)
+		out[0] = out[1] = 0;
+	fdual_write(t, f, out, f32_to_bits(r));
 	return SGXEMU_FLOAT_RAN;
 }
 
@@ -2684,6 +3813,7 @@ static uint32_t move_src_get(const struct sgxemu *e, const struct sgxemu_task *t
 struct pck_form {
 	unsigned int dn, db, mask, xb, zn, zb, xfirst, zfirst, fmt;
 	unsigned int sw[USSE2_MOVE_LANES];
+	bool end;
 };
 
 static void decode_pck(uint32_t lo, uint32_t hi, struct pck_form *f)
@@ -2704,6 +3834,7 @@ static void decode_pck(uint32_t lo, uint32_t hi, struct pck_form *f)
 	f->xfirst = xn * USSE2_PAIR_REGS_PER_PAIR;
 	f->zfirst = f->zn * USSE2_PAIR_REGS_PER_PAIR;
 	f->fmt = FIELD_GET(USSE2_MOVE_H9_11_MASK, hi);
+	f->end = (hi & USSE2_MOVE_END_FLAG) != 0;
 }
 
 static int run_pck(struct sgxemu *e, struct sgxemu_task *t, const struct pck_form *f)
@@ -2751,22 +3882,42 @@ static int run_pck(struct sgxemu *e, struct sgxemu_task *t, const struct pck_for
 			return fail(e, "pck conversion format h9_11=%u is not modeled", fmt);
 		}
 		reg_set(t, db, dst_reg, f32_to_bits(x));
-		return SGXEMU_FLOAT_RAN;
+		return f->end ? SGXEMU_FLOAT_ENDED : SGXEMU_FLOAT_RAN;
 	}
 
 	/* the color pack: four floats to 8-bit unorm, lane 0 in the low byte */
 	{
 		uint32_t lanes[USSE2_MOVE_LANES], out = 0;
+		bool f16 = f->fmt == USSE2_MOVE_H9_11_VAL_F16;
 
 		lanes[0] = move_src_get(e, t, xb, xfirst);
 		lanes[1] = move_src_get(e, t, xb, xfirst + USSE2_PAIR_LANE1_REG);
 		lanes[2] = move_src_get(e, t, zb, zfirst);
 		lanes[3] = move_src_get(e, t, zb, zfirst + USSE2_PAIR_LANE1_REG);
 		for (unsigned int k = 0; k < USSE2_MOVE_LANES; k++) {
-			double x = f32_from_bits(lanes[sw[k]]);
+			double x;
 			unsigned int u;
 
-			if (!isfinite(x)) {
+			if (f16) {
+				/* hardware (usse2-isa.md "h24-26 on hardware", rounds 3
+				 * and 4): F16 halves of the first operand's registers;
+				 * lane k > 0 reads register n + (select >> 1), lane 0
+				 * register n + the second operand's pair number's low
+				 * bit; the half is the select's low bit
+				 */
+				unsigned int reg = xfirst + (k ? sw[k] / USSE2_LANES_PER_PAIR :
+							      zn % USSE2_LANES_PER_PAIR);
+				uint32_t v = move_src_get(e, t, xb, reg);
+
+				x = f16_from_bits((uint16_t)((v >> (USSE2_F16_BITS *
+					(sw[k] % USSE2_LANES_PER_PAIR))) & USSE2_F16_MASK));
+			} else {
+				x = f32_from_bits(lanes[sw[k]]);
+			}
+			if (f16 && isinf(x)) {
+				/* hardware: +inf packs to 0xff (round 4 f4pk) */
+				u = x > 0.0 ? USSE2_U8_MAX_VAL : 0;
+			} else if (!isfinite(x)) {
 				u = 0;
 			} else {
 				double scaled = floor(x * USSE2_U8_DIVISOR +
@@ -2783,7 +3934,7 @@ static int run_pck(struct sgxemu *e, struct sgxemu_task *t, const struct pck_for
 		}
 		reg_set(t, db, dn, out);
 	}
-	return SGXEMU_FLOAT_RAN;
+	return f->end ? SGXEMU_FLOAT_ENDED : SGXEMU_FLOAT_RAN;
 }
 
 static int exec_movi(struct sgxemu *e, struct sgxemu_task *t, uint32_t lo,
@@ -3154,6 +4305,143 @@ static int exec_smp(struct sgxemu *e, struct sgxemu_task *t, uint32_t lo,
 	return smp_run(e, t, lo, hi);
 }
 
+/* the lane move's fields; the guess switch is read once, when the word is decoded */
+struct move07_form {
+	uint8_t mask, d, db, sb, src, rpt;
+	bool movp, f16, x1, end, stop, pair, skip, guess, raw_vec4, open;
+	uint8_t slot;
+};
+
+static void decode_move07(uint32_t lo, uint32_t hi, struct move07_form *f)
+{
+	memset(f, 0, sizeof(*f));
+	f->movp = (hi & USSE2_MOVE07_FORM_FLAG) != 0;
+	f->mask = (uint8_t)FIELD_GET(USSE2_MOVE07_LANE_MASK, lo);
+	f->d = (uint8_t)FIELD_GET(USSE2_MOVE07_D_MASK, lo);
+	f->db = (uint8_t)FIELD_GET(USSE2_MOVE07_DB_MASK, hi);
+	f->rpt = (uint8_t)FIELD_GET(USSE2_MOVE07_RPT_MASK, hi);
+	f->f16 = !(hi & USSE2_MOVE07_F32_FLAG);
+	f->end = (hi & USSE2_MOVE07_END_FLAG) != 0;
+	f->stop = (hi & USSE2_MOVE07_STOP_FLAG) != 0;
+	f->skip = (hi & USSE2_MOVE07_SKIP_FLAG) != 0;
+	f->guess = env_on(USSE2_MOVE07_GUESS_ENV);
+	f->slot = (uint8_t)FIELD_GET(USSE2_MOVE07_SLOT_MASK, lo);
+	f->raw_vec4 = (lo & ~USSE2_MOVE07_SLOT_MASK) == USSE2_MOVE07_LO_RAW_VEC4_COPY &&
+		      hi == USSE2_MOVE07_HI_RAW_VEC4_COPY;
+	if (f->movp) {
+		f->sb = (uint8_t)FIELD_GET(USSE2_MOVEP_SB_MASK, lo);
+		f->src = (uint8_t)FIELD_GET(USSE2_MOVE07_SP_MASK, lo);
+		f->pair = (hi & USSE2_MOVEP_TWO_FLAG) != 0;
+		f->open = (hi & USSE2_MOVEP_OPEN_HI_MASK) ||
+			  (hi & USSE2_MOVEP_USUAL_HI_MASK) != USSE2_MOVEP_USUAL_HI_MASK ||
+			  (lo & USSE2_MOVEP_L14_17_MASK) != USSE2_MOVEP_L14_17_MASK;
+	} else {
+		unsigned int c = (unsigned int)!!(lo & USSE2_MOVE07_COMP_HI_FLAG)
+					 << USSE2_MOVE07_COMP_HI_BIT_SHIFT |
+				 (unsigned int)!!(hi & USSE2_MOVE07_COMP_LO_FLAG);
+
+		f->sb = (uint8_t)FIELD_GET(USSE2_MOVE07_SB_MASK, lo);
+		f->x1 = (hi & USSE2_MOVE07_X1_FLAG) != 0;
+		f->pair = (hi & USSE2_MOVE07_PAIR_FLAG) != 0;
+		f->src = (uint8_t)(f->x1 ? FIELD_GET(USSE2_MOVE07_SV_MASK, lo) * USSE2_PAIR_REGS_PER_PAIR +
+					   (c & USSE2_MOVE07_COMP_LO_VAL_MASK)
+				 : FIELD_GET(USSE2_MOVE07_SV_MASK, lo) * USSE2_MOVE07_SV_REGS + c);
+		/* x1 reads h3 alone: l6 is not read */
+		f->open = (hi & USSE2_MOVE07_OPEN_HI_MASK) || !(hi & USSE2_MOVE07_H10_FLAG);
+	}
+}
+
+/* the F16 low half of @v (@high: its high half), widened */
+static uint32_t move07_half(uint32_t v, bool high)
+{
+	return f32_to_bits(f16_from_bits((uint16_t)(high ? v >> USSE2_F16_BITS : v)));
+}
+
+static int run_move07(struct sgxemu *e, struct sgxemu_task *t, const struct move07_form *f)
+{
+	const char *nm = f->movp ? "movp" : "move";
+
+	if (f->raw_vec4) {
+		uint32_t v[USSE2_MOVE07_SLOT_OUTPUTS];
+
+		for (unsigned int k = 0; k < USSE2_MOVE07_SLOT_OUTPUTS; k++)
+			v[k] = reg_get(e, t, USSE2_PAIR_BANK_VAL_PA, USSE2_MOVE07_COPY_FIRST_PA + k);
+		for (unsigned int k = 0; k < USSE2_MOVE07_SLOT_OUTPUTS; k++)
+			reg_set(t, USSE2_PAIR_BANK_VAL_O, f->slot * USSE2_MOVE07_SLOT_OUTPUTS + k, v[k]);
+		return SGXEMU_FLOAT_RAN;
+	}
+	if (f->open)
+		return fail(e, "%s with an open bit (usse2-isa.md \"0x07 on hardware\") is not modeled", nm);
+	if (f->stop)
+		return fail(e, "%s with h20: the hardware stops the task", nm);
+	if (f->skip) {
+		/* GUESS: h24 skipped the word (a predicate, p0 clear in every probe) */
+		if (!f->guess)
+			return fail(e, "%s with h24 skipped the word on the hardware (%s=1 skips it)", nm,
+				    USSE2_MOVE07_GUESS_ENV);
+		return SGXEMU_FLOAT_RAN;
+	}
+	if ((f->movp ? !f->pair : f->pair) && !f->guess)
+		return fail(e, "%s with h5 %s is probable (%s=1 runs it)", nm, f->movp ? "clear" : "set",
+			    USSE2_MOVE07_GUESS_ENV);
+	if (f->db == USSE2_PAIR_BANK_VAL_B3)
+		return fail(e, "%s into bank 3: nothing was seen written", nm);
+	for (unsigned int k = 0; k <= f->rpt; k++) {
+		unsigned int d = f->d + k, src = f->src + k * USSE2_MOVE07_RPT_STEP;
+		bool into_i = d >= USSE2_MOVE07_D_VAL_I0;
+		uint32_t lane[USSE2_MOVE07_LANES] = { 0 };
+		unsigned int mask = f->mask;
+
+		if (f->movp)
+			src = (f->src + k) * USSE2_PAIR_REGS_PER_PAIR;
+		if (into_i && f->db != USSE2_PAIR_BANK_VAL_R)
+			return fail(e, "%s: destination %u in bank %u is not modeled", nm, d, f->db);
+		if (k && !into_i && !f->guess)
+			return fail(e, "%s: a repeat into a pair is probable (%s=1 writes the next pair)",
+				    nm, USSE2_MOVE07_GUESS_ENV);
+		if (d >= USSE2_MOVE07_D_VAL_I0 + SGXEMU_USSE_IREGS)
+			return fail(e, "%s: destination %u is past i3", nm, d);
+		if (f->movp || f->pair) {
+			uint32_t v0 = reg_get(e, t, f->sb, src);
+
+			if (f->movp && !f->pair) {
+				/* GUESS: both lanes the first register */
+				lane[0] = lane[1] = v0;
+			} else if (f->f16) {
+				lane[0] = move07_half(v0, false);
+				lane[1] = move07_half(v0, true);
+			} else {
+				lane[0] = v0;
+				lane[1] = reg_get(e, t, f->sb, src + 1);
+			}
+			if (f->pair && !f->movp && f->f16)
+				return fail(e, "move with h5 and h8 clear was not run");
+		} else {
+			uint32_t v = reg_get(e, t, f->sb, src);
+
+			if (f->f16)
+				v = move07_half(v, false);
+			for (unsigned int l = 0; l < USSE2_MOVE07_LANES; l++)
+				lane[l] = v;
+			if (f->x1)
+				mask = BIT(USSE2_LANE_VAL_X);
+		}
+		if (f->movp && !f->pair && f->f16)
+			return fail(e, "movp with h5 and h8 clear was not run");
+		if (into_i) {
+			for (unsigned int l = 0; l < USSE2_MOVE07_LANES; l++)
+				if (mask & BIT(l))
+					t->iv[d - USSE2_MOVE07_D_VAL_I0][l] = lane[l];
+		} else {
+			/* z and w write nothing into a pair (seen in r) */
+			for (unsigned int l = 0; l < USSE2_PAIR_LANES; l++)
+				if (mask & BIT(l))
+					reg_set(t, f->db, d * USSE2_PAIR_REGS_PER_PAIR + l, lane[l]);
+		}
+	}
+	return f->end ? SGXEMU_FLOAT_ENDED : SGXEMU_FLOAT_RAN;
+}
+
 /* a float-class word decoded: its kind, the word, and the split classes' fields */
 struct float_form {
 	enum fkind k;
@@ -3162,9 +4450,12 @@ struct float_form {
 		struct fma_form fma;
 		struct falu_form falu;
 		struct fscalar_form fscalar;
+		struct f16v_form f16v;
 		struct fdp_form fdp;
 		struct fmad4_form fmad4;
 		struct pck_form pck;
+		struct fdual_form fdual;
+		struct move07_form move07;
 	};
 };
 
@@ -3198,11 +4489,14 @@ bool sgxemu_usse2_float_decode(uint64_t w, struct sgxemu_float_form *pub)
 	case FK_FDSY:
 	case FK_FMIN:
 	case FK_FMAX:
-	case FK_FOP7:
+	case FK_FDP2:
 		decode_falu(f->lo, f->hi, f->k, &f->falu);
 		break;
 	case FK_FSCALAR:
 		decode_fscalar(f->lo, f->hi, &f->fscalar);
+		break;
+	case FK_F16:
+		decode_f16v(f->lo, f->hi, &f->f16v);
 		break;
 	case FK_FDP3:
 	case FK_FDP4:
@@ -3216,28 +4510,17 @@ bool sgxemu_usse2_float_decode(uint64_t w, struct sgxemu_float_form *pub)
 	case FK_PCK:
 		decode_pck(f->lo, f->hi, &f->pck);
 		break;
+	case FK_FDUAL:
+	case FK_C04_FORM:
+		decode_fdual(f->lo, f->hi, &f->fdual);
+		break;
+	case FK_MOVE07:
+		decode_move07(f->lo, f->hi, &f->move07);
+		break;
 	default:	/* run from the word itself */
 		break;
 	}
 	return true;
-}
-
-/* the class 0x07 word the hardware has run (USSE2_MOVE07_*_RAW_VEC4_COPY); others fail */
-static int run_move07(struct sgxemu *e, struct sgxemu_task *t, uint32_t lo, uint32_t hi)
-{
-	unsigned int slot = FIELD_GET(USSE2_MOVE07_SLOT_MASK, lo);
-	uint32_t shape = lo & ~USSE2_MOVE07_SLOT_MASK;
-
-	if (shape == USSE2_MOVE07_LO_RAW_VEC4_COPY && hi == USSE2_MOVE07_HI_RAW_VEC4_COPY) {
-		uint32_t v[USSE2_MOVE07_SLOT_OUTPUTS];
-
-		for (unsigned int k = 0; k < USSE2_MOVE07_SLOT_OUTPUTS; k++)
-			v[k] = reg_get(e, t, USSE2_PAIR_BANK_VAL_PA, USSE2_MOVE07_COPY_FIRST_PA + k);
-		for (unsigned int k = 0; k < USSE2_MOVE07_SLOT_OUTPUTS; k++)
-			reg_set(t, USSE2_PAIR_BANK_VAL_O, slot * USSE2_MOVE07_SLOT_OUTPUTS + k, v[k]);
-		return SGXEMU_FLOAT_RAN;
-	}
-	return fail(e, "move: the source register is not in the word, so it is not modeled");
 }
 
 int sgxemu_usse2_float_run(struct sgxemu *e, struct sgxemu_task *t,
@@ -3259,10 +4542,12 @@ int sgxemu_usse2_float_run(struct sgxemu *e, struct sgxemu_task *t,
 	case FK_FDSY:
 	case FK_FMIN:
 	case FK_FMAX:
-	case FK_FOP7:
+	case FK_FDP2:
 		return run_falu(e, t, f->k, &f->falu);
 	case FK_FSCALAR:
 		return run_fscalar(e, t, &f->fscalar);
+	case FK_F16:
+		return run_f16v(e, t, &f->f16v);
 	case FK_FDP3:
 	case FK_FDP4:
 		return run_fdp(e, t, &f->fdp);
@@ -3273,10 +4558,13 @@ int sgxemu_usse2_float_run(struct sgxemu *e, struct sgxemu_task *t,
 	case FK_C03:
 		return fail(e, "c03 width %u is not modeled",
 			    FIELD_GET(USSE2_FDP_WIDTH_MASK, hi));
+	case FK_FDUAL:
+	case FK_C04_FORM:
+		return run_fdual(e, t, &f->fdual);
 	case FK_SEL:
 		return fail(e, "sel: the value operands are not decoded, so it is not modeled");
 	case FK_MOVE07:
-		return run_move07(e, t, lo, hi);
+		return run_move07(e, t, &f->move07);
 	case FK_PCK:
 		return run_pck(e, t, &f->pck);
 	case FK_VMOV:

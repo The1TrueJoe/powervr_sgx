@@ -1,0 +1,6 @@
+# the Vulkan driver test cases run-ci.sh runs (sgx_vk544 CASE); "noframe": the case draws nothing
+enum noframe
+clear
+tri
+vary
+cull

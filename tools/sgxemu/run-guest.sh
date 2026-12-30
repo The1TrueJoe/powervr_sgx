@@ -72,7 +72,7 @@ done
 	die "--qemu, --kernel, --modules, --firmware and --test (or --run) are required"
 # the firmware's name for the profile's core (pvrsgx_core.c), and the SGX544's switch
 case $PROFILE in
-a31-mp2 | omap4470) FW_NAME=sgx544_ukernel.bin DEF_MODARGS=sgx544=1 ;;
+a31-mp2 | omap4470 | exynos5410-mp3 | virtual-mp*) FW_NAME=sgx544_ukernel.bin DEF_MODARGS=sgx544=1 ;;
 ce5300) FW_NAME=sgx545.usse DEF_MODARGS= ;;
 omap3630) FW_NAME=sgx530.usse DEF_MODARGS=allow_unisolated=1 ;;
 # the SGX535's switch: sgx535=1, or on the bring-up branch enable_sgx535=1 at gate 6 with

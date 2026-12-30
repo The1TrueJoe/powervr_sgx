@@ -77,7 +77,11 @@
 #define RGN_W0_LAST_FLAGS		(RGN_W0_B28_FLAG | RGN_W0_B31_FLAG)
 #define RGN_W1_WORD			1
 #define RGN_COORD_PX			16
-#define RGN_ENTRIES_MAX			(64 * 64)
+/* the largest array: the region headers' 8-bit coordinates' 4096 pixels a side, 128 tiles (a 3072 x
+ * 3072 target's, sgx544_words.h SGX544_RGN_ENTRIES_MAX, is 96 a side; sgx544-a31.md, "Render
+ * targets past 2048") */
+#define RGN_SIDE_TILES_MAX		128
+#define RGN_ENTRIES_MAX			(RGN_SIDE_TILES_MAX * RGN_SIDE_TILES_MAX)
 /* the control stream */
 #define STREAM_RAW_TERMINATE		0xc0000000u
 #define STREAM_PTR_B26_SHIFT		26
@@ -157,6 +161,15 @@
 #define   ISPA_PASS_TYPE_VAL_OPAQUE	0
 #define   ISPA_PASS_TYPE_VAL_VIEWPORT_GENERATE 3
 #define   ISPA_PASS_TYPE_VAL_PUNCH_THROUGH 4	/* a discarding draw: shade, then write depth */
+/*
+ * The SGX530's depth-feedback pass type (usse2-isa.md "Writing pixel depth"). On the A31 a
+ * depthf in a discarding program's atst8 slot writes its pa float as the pixel's depth under
+ * pass type 5 and pass type 4 alike, and under pass type 0 writes none (hardware, 2026-12-27,
+ * sgx544-a31.md "Several color targets on the A31", D1). model: pass type 5 shades, then
+ * writes depth, as pass type 4 does; only depthf and a kill that kept every pixel were run
+ * under it. Pass types 1, 2, 6 and 7 with a depthf were not run; the model writes none there.
+ */
+#define   ISPA_PASS_TYPE_VAL_DEPTH_FEEDBACK 5
 #define   ISPC_FUNC_VAL_VISIBLE_RESET	0
 #define   ISPC_FUNC_VAL_VISIBLE_SET	1
 /*
@@ -179,10 +192,31 @@
 #define EOT_PITCH_UNIT_PX		2
 #define EOT_R5_WIDTH_MASK		GENMASK(11, 0)
 #define EOT_R5_HEIGHT_MASK		GENMASK(23, 12)
+/*
+ * Several PBE emits in one end-of-tile task (hardware, A31 rev 1.1.5, 2026-12-27,
+ * sgx544-a31.md "Several color targets on the A31"): each emit takes its own r0-r5, so each
+ * target its own format; every emit stores o0, whatever r3 holds; r5 b31 is set on every emit
+ * but the last. Without b31 on an emit that another follows, each tile gets only one of them
+ * and the GPU stays wedged until a reset; with an even number of emits a tile (2, 4, 6) the
+ * render never finishes, and an empty emit (r4 1, r5 0) at the end pads the count to odd.
+ * model: both hangs are reported as errors (sgxemu_fail()) and the stores are made as asked;
+ * the render finishes.
+ */
+#define EOT_R5_CHAIN_SHIFT		31
+#define EOT_R5_CHAIN_FLAG		BIT(EOT_R5_CHAIN_SHIFT)
+#define EOT_EMITS_ODD_MASK		1u
 #define EOT_REG_CTL			0
 #define EOT_REG_DST			1
 #define EOT_REG_PITCH			2
 #define EOT_REG_EXTENT			5
+#define EOT_REG_EMPTY			4
+/*
+ * The empty emit (sgx544_words.h SGX544_STORE2_*): r4 1 and r5 0, which stores no color. A 1 x 1
+ * target's own emit has r5 0 too (its width and height less one) and r4 0, and its pixel is
+ * stored (hardware: the A31, S4 and Fire pass dEQP's fragment executor cases, which draw into
+ * 1 x 1 targets, shaders.builtin_variable.*, census 2026-12-29)
+ */
+#define EOT_R4_VAL_EMPTY		1
 #define PBE_BYTES_PER_PX		4
 /* the emit's unit, lo b21-25 (sgx544_words.h SGX544_EMIT_LO_*) */
 #define EMIT_L_VAL_PBE			25
@@ -236,12 +270,21 @@
 #define DOUTI_COMPS_MASK		GENMASK(23, 22)
 #define DOUTI_LAST_SHIFT		25
 #define DOUTI_LAST_FLAG			BIT(DOUTI_LAST_SHIFT)
+/*
+ * a sampling DOUTI's last-word bit is b11 (sgx544_words.h SGX544_DOUTS_LAST_FLAG), not b25,
+ * which every sampling word the driver writes has set. The PDS's two-sample form (A31
+ * 2026-12-28) clears b11 alone in its first word, which
+ * iterates a varying and samples: the second DOUTI, sampling alone, still runs, its texel
+ * after the first's (clearing b25 too reset the GPU)
+ */
+#define DOUTS_LAST_SHIFT		11
+#define DOUTS_LAST_FLAG			BIT(DOUTS_LAST_SHIFT)
 /* the rasterizer (model): positions snapped to 1/16 pixel, sampled at the pixel center */
 #define RASTER_SUBPIXELS		16.0
 #define RASTER_CENTER			0.5
 #define SPAN_MARGIN_PX			1.0	/* tile_span()'s pixels past the box, for safety */
 /* instructions a 3D task may run before the model calls it a runaway */
-#define TASK_BUDGET			100000
+#define TASK_BUDGET			16000000
 
 static uint32_t rd32(struct sgxemu *e, unsigned int core, uint32_t va, bool *ok)
 {
@@ -348,7 +391,7 @@ static bool run_task(struct sgxemu *e, struct sgxemu_tile *tile, uint32_t w0, in
 	t.core = tile->core;
 	t.pix = &pix;
 	t.pc = sgxemu_pds544_doutu_pc(e, tile->core, w0, false);
-	t.code_base = sgxemu_code_base(e, tile->core, 0);
+	t.code_base = sgxemu_pds544_doutu_base(e, tile->core, w0);
 	if (npa)
 		memcpy(t.pa, pa, (npa < SGXEMU_PDS_ATTRS ? npa : SGXEMU_PDS_ATTRS) * sizeof(uint32_t));
 	if (px >= 0)
@@ -372,6 +415,11 @@ static bool run_task(struct sgxemu *e, struct sgxemu_tile *tile, uint32_t w0, in
 struct coverage {
 	bool in[SGXEMU_TILE_PIXELS];
 	bool killed[SGXEMU_TILE_PIXELS];	/* set by shade(): a discard killed the pixel */
+	/* a pixel shaded only for whether its discard kills it: its color is not written */
+	bool kill_only[SGXEMU_TILE_PIXELS];
+	/* set by shade(): the pixel's depthf ran, and the depth it gave (usse2.c USSE_DEPTHF_*) */
+	bool depth_out[SGXEMU_TILE_PIXELS];
+	float out_z[SGXEMU_TILE_PIXELS];
 	/* the window z and 1/w at each pixel, linear across the window (the position set) */
 	float z[SGXEMU_TILE_PIXELS], rhw[SGXEMU_TILE_PIXELS];
 	float w[SGXEMU_TILE_PIXELS][SGXEMU_TA_VERTICES];
@@ -379,17 +427,65 @@ struct coverage {
 	const float *sets;
 };
 
-/* set @set's component @k at pixel @i */
+/*
+ * Set @set's component @k at pixel @i: the first vertex's value and the other two's
+ * differences from it, weighted. A value the same at all three vertices is that value
+ * exactly at every pixel (hardware, A31 rev 1.1.5, 2026-12-28: a constant F32 color iterated
+ * across a quad and stored as a word, dEQP-VK.pipeline.monolithic.bind_buffers_2.*; the
+ * weighted sum of the three values was one ulp off). model: the sum's other roundings.
+ * An infinity at all three vertices is not a constant: the differences are NaN, and the pixel
+ * reads 0x7fffffff (hardware, A31, 2026-12-28: a flat +inf F32 varying, its value the same at
+ * every vertex, came back as 0x7fffffff in a float32 color store, dEQP-VK.spirv_assembly.
+ * instruction.graphics.16bit_storage.input_output_float_16_to_32.scalar0_vert).
+ * model: that NaN for every NaN the iteration gives.
+ * A point's sets are its one vertex's values, an infinity included (hardware, S4 and A31,
+ * 2026-12-29: dEQP-GLES3 builtin_functions.precision.*.mediump_fragment.vec4, whose executor draws
+ * a 1-px point a value, read ±inf from a flat vec4 iterated as one F32 set and passed, where this
+ * NaN failed 4 cases a function). model: no plane at all, the value as it is.
+ */
+#define ITER_NAN_BITS		0x7fffffffu
+
 static float interp(const struct coverage *c, unsigned int i, unsigned int set, unsigned int k)
 {
-	float v = 0.0f;
+	const float *s = &c->sets[(size_t)set * SGXEMU_TA_SET_COMPS + k];
+	const size_t step = (size_t)c->prim->nsets * SGXEMU_TA_SET_COMPS;
+	float v = s[0];
 
-	for (unsigned int j = 0; j < SGXEMU_TA_VERTICES; j++)
-		v += c->w[i][j] * c->sets[((size_t)j * c->prim->nsets + set) * SGXEMU_TA_SET_COMPS + k];
+	if (c->prim->point)
+		return v;
+	for (unsigned int j = 1; j < SGXEMU_TA_VERTICES; j++)
+		v += c->w[i][j] * (s[j * step] - s[0]);
+	if (isnan(v)) {
+		const uint32_t nan_bits = ITER_NAN_BITS;
+
+		memcpy(&v, &nan_bits, sizeof(v));
+	}
 	return v;
 }
 
 /* a set's two components at pixel @i, with their derivatives over its 2 x 2 quad */
+/*
+ * A PDS sample's coordinate a step below the iterated value (a marked guess, superopt8
+ * 2026-12-28): on the A31 a LINEAR PDS sample at a position exactly on one of the filter's
+ * 1/64-texel steps takes the step below it (32 lines at k/32 texel, 48 at j/256, glmark2
+ * terrain_overlay's blue 88 at half a texel), 1/4096 texel past the step the step itself (17
+ * lines), while a dependent read (smp) of the same coordinate from a register takes the step
+ * itself, as the model's floor does. So the coordinate the PDS hands the sampler is a little
+ * under the value: modeled as one F32 step toward minus infinity. SGXEMU_SAMPLE_EXACT=1: the value
+ * as iterated (the model before).
+ */
+static float sample_nudge(float x)
+{
+	static int exact = -1;
+
+	if (exact < 0) {
+		const char *v = getenv("SGXEMU_SAMPLE_EXACT");
+
+		exact = v && atoi(v) != 0;
+	}
+	return exact ? x : nextafterf(x, -INFINITY);
+}
+
 static void sample_coord(const struct coverage *c, unsigned int i, unsigned int set,
 			 struct sgxemu_tex_coord *tc)
 {
@@ -397,8 +493,8 @@ static void sample_coord(const struct coverage *c, unsigned int i, unsigned int 
 	unsigned int y0 = i & ~(unsigned int)SGXEMU_TILE_PX, y1 = i | SGXEMU_TILE_PX;
 
 	memset(tc, 0, sizeof(*tc));
-	tc->u = interp(c, i, set, 0);
-	tc->v = interp(c, i, set, 1);
+	tc->u = sample_nudge(interp(c, i, set, 0));
+	tc->v = sample_nudge(interp(c, i, set, 1));
 	tc->derivs = true;
 	tc->dudx = interp(c, x1, set, 0) - interp(c, x0, set, 0);
 	tc->dvdx = interp(c, x1, set, 1) - interp(c, x0, set, 1);
@@ -527,7 +623,7 @@ static bool iterate(struct sgxemu *e, const struct sgxemu_tile *tile, const stru
 			at += tregs;
 			samples++;
 		}
-		if (word & DOUTI_LAST_FLAG)
+		if (word & (samples_too ? DOUTS_LAST_FLAG : DOUTI_LAST_FLAG))
 			break;
 	}
 	*npa = at;
@@ -626,6 +722,7 @@ static bool shade_quad(struct sgxemu *e, struct sgxemu_tile *tile, const struct 
 	static struct sgxemu_task t[SGXEMU_QUAD_TASKS];	/* (large: the model is single-threaded) */
 	/* the pa lines of the start each was made from last (zero-initialized, as a start but its pa) */
 	static uint32_t t_lines[SGXEMU_QUAD_TASKS];
+	static struct sgxemu_lead lead;
 	struct sgxemu_pixel pix[SGXEMU_QUAD_TASKS];
 	struct sgxemu_quad q;
 	bool running[SGXEMU_QUAD_TASKS] = { false };
@@ -641,6 +738,8 @@ static bool shade_quad(struct sgxemu *e, struct sgxemu_tile *tile, const struct 
 	if (!any)
 		return true;
 	memset(&q, 0, sizeof(q));
+	q.serial = ++e->quad_serial;
+	lead.n = 0;
 	for (unsigned int k = 0; k < SGXEMU_QUAD_TASKS; k++) {
 		unsigned int npa = prim->npa;
 
@@ -657,6 +756,9 @@ static bool shade_quad(struct sgxemu *e, struct sgxemu_tile *tile, const struct 
 		t[k].quad = &q;
 		t[k].clockwise = c->prim && c->prim->back;
 		t[k].quad_idx = k;
+		t[k].lead = &lead;
+		t[k].leads = !k;
+		t[k].decision = 0;
 		memcpy(t[k].o, tile->o[i[k]], sizeof(tile->o[i[k]]));
 		q.t[k] = &t[k];
 		q.covered[k] = c->in[i[k]];
@@ -692,7 +794,9 @@ static bool shade_quad(struct sgxemu *e, struct sgxemu_tile *tile, const struct 
 		}
 		sgxemu_time_pixel(e, i[k], &t[k]);
 		c->killed[i[k]] = t[k].killed;
-		if (!t[k].failed && !t[k].killed)
+		c->depth_out[i[k]] = !t[k].failed && t[k].depth_out;
+		c->out_z[i[k]] = f32(t[k].depth_raw);
+		if (!t[k].failed && !t[k].killed && !c->kill_only[i[k]])
 			memcpy(tile->o[i[k]], t[k].o, sizeof(tile->o[i[k]]));
 	}
 	return true;
@@ -738,7 +842,7 @@ static void shade(struct sgxemu *e, struct sgxemu_tile *tile, const uint32_t pds
 		if (prim.pa[n])
 			start.pa_lines |= sgxemu_task_dirty_pa(n);
 	start.pc = sgxemu_pds544_doutu_pc(e, tile->core, prim.doutu[0], false);
-	start.code_base = sgxemu_code_base(e, tile->core, 0);
+	start.code_base = sgxemu_pds544_doutu_base(e, tile->core, prim.doutu[0]);
 	sgxemu_time_shade(e, pass, background, pds[BG_PCTL_WORD], prim.ndouti, sampling_doutis(&prim),
 			  start.pc);
 	for (unsigned int y = 0; y < SGXEMU_TILE_PX; y += QUAD_PX)
@@ -768,8 +872,18 @@ static void background(struct sgxemu *e, struct sgxemu_tile *tile, uint32_t bloc
 	c.prim = NULL;
 	for (unsigned int y = 0; y < SGXEMU_TILE_PX; y++)
 		for (unsigned int x = 0; x < SGXEMU_TILE_PX; x++)
-			c.in[y * SGXEMU_TILE_PX + x] = tile->x0 + x < w && tile->y0 + y < h;
+			c.in[y * SGXEMU_TILE_PX + x] = x < tile->px && y < tile->px &&
+						       tile->x0 + x < w && tile->y0 + y < h;
 	shade(e, tile, bg, &c, ISPA_PASS_TYPE_VAL_OPAQUE, true);
+	/* at 4x the background's color is every sample's (model) */
+	if (tile->ms)
+		for (unsigned int si = 0; si < SGXEMU_TILE_PIXELS; si++) {
+			unsigned int i = si / SGXEMU_TILE_PX / SGXEMU_MS_SPLIT * SGXEMU_TILE_PX +
+					 si % SGXEMU_TILE_PX / SGXEMU_MS_SPLIT;
+
+			if (c.in[i])
+				tile->so[si] = tile->o[i][0];
+		}
 }
 
 /* a position snapped to the rasterizer's grid (model: 1/16 pixel, the host objects' unit) */
@@ -869,6 +983,30 @@ static void tile_span(const double v[OBJ_VERTICES][2], unsigned int axis, double
 		*hi = last < 0.0 ? 0 : (unsigned int)last + 1;
 }
 
+/*
+ * A 4x render's sample @k of the tile's pixel (@x, @y): its index in the tile's grid of samples
+ * (struct sgxemu_tile), and its place in the pixel from the 3D's sample positions, byte k of
+ * SGX544_CR_3D_SAMPLE_POS. Sample k sits at (2 x + k % 2, 2 y + k / 2) of the grid, and at
+ * 0xeaa26e26's (6, 2), (14, 6), (2, 10), (10, 14) sixteenths, Vulkan's standard 4x positions in
+ * Vulkan's order (hardware, A31, 2026-12-29: sgx544-a31.md "What a 4x render stores without the
+ * resolve, and the 4x ZLS buffer", a 4x depth ramp read raw from ZLS). One sample: the pixel
+ * itself, at its center.
+ */
+static unsigned int ms_index(unsigned int x, unsigned int y, unsigned int k)
+{
+	return (SGXEMU_MS_SPLIT * y + k / SGXEMU_MS_SPLIT) * SGXEMU_TILE_PX + SGXEMU_MS_SPLIT * x +
+	       k % SGXEMU_MS_SPLIT;
+}
+
+static void ms_pos(const struct sgxemu *e, const struct sgxemu_tile *tile, unsigned int k,
+		   double *dx, double *dy)
+{
+	uint32_t b = e->core[tile->core].w[SGX544_CR_3D_SAMPLE_POS / 4] >> (k * SGX544_SAMPLE_POS_BITS);
+
+	*dx = FIELD_GET(SGX544_SAMPLE_POS_X_MASK, b) / (double)SGX544_SAMPLE_POS_UNIT;
+	*dy = FIELD_GET(SGX544_SAMPLE_POS_Y_MASK, b) / (double)SGX544_SAMPLE_POS_UNIT;
+}
+
 /* An occlusion query's draw had a sample pass: its result word to 1 (ISPA_VIS_TEST_FLAG). */
 static void vis_result(struct sgxemu *e, struct sgxemu_tile *tile, uint32_t ispb)
 {
@@ -895,12 +1033,34 @@ static void triangle(struct sgxemu *e, struct sgxemu_tile *tile, const struct sg
 			     DEPTH_BIAS_LOG2_BITS) - DEPTH_BIAS_LOG2_VAL_STEP;
 	float slope = 0.0f;
 	bool vis_gen = FIELD_GET(ISPA_PASS_TYPE_MASK, ispa) == ISPA_PASS_TYPE_VAL_VIEWPORT_GENERATE;
-	/* model: a punch-through draw's depth and stencil pass updates wait for the pixel
-	 * task, and a pixel its discard killed makes none (the depth and stencil tests
-	 * themselves run first, as for an opaque draw) */
-	bool punch = FIELD_GET(ISPA_PASS_TYPE_MASK, ispa) == ISPA_PASS_TYPE_VAL_PUNCH_THROUGH;
+	/* model: a punch-through or depth-feedback draw's depth and stencil pass updates wait
+	 * for the pixel task, and a pixel its discard killed makes none (a punch-through draw's
+	 * depth and stencil tests themselves run first, with the interpolated depth, as for an
+	 * opaque draw). A pixel whose depthf ran writes its depth (hardware,
+	 * ISPA_PASS_TYPE_VAL_DEPTH_FEEDBACK), as it is: no polygon offset. A depth-feedback draw's
+	 * depth test is the depth the pixel's depthf gave (hardware, A31 rev 1.1.5, 2026-12-28:
+	 * a quad at z 0 whose program writes 0.2, GREATER over a clear of 0.1, writes 0.2,
+	 * dEQP-VK.renderpasses.renderpass1.depth_stencil_write_conditions.depth_*); model: the
+	 * test waits for the pixel task, its stencil ops with it, and a pixel with no depthf is
+	 * tested with its interpolated depth. A depth-feedback draw's stencil fail update waits
+	 * for the pixel task too: a pixel its discard killed makes none (hardware, A31 rev 1.1.5,
+	 * 2026-12-28: a depth-feedback program that discards every pixel, stencil test failing,
+	 * fail op increment, leaves the stencil as it was,
+	 * dEQP-VK.fragment_operations.early_fragment.discard_no_early_fragment_tests_stencil);
+	 * model: a punch-through draw's the same, and its depth fail update;
+	 * model: the program runs for such a pixel, only to learn whether it is killed (its color
+	 * is not written), and the fail update is made when it is not */
+	bool feedback = FIELD_GET(ISPA_PASS_TYPE_MASK, ispa) == ISPA_PASS_TYPE_VAL_DEPTH_FEEDBACK;
+	bool punch = FIELD_GET(ISPA_PASS_TYPE_MASK, ispa) == ISPA_PASS_TYPE_VAL_PUNCH_THROUGH || feedback;
+	/* (per sample at 4x, as the tile's depth: struct sgxemu_tile) */
 	static float pend_z[SGXEMU_TILE_PIXELS];
 	static bool pend[SGXEMU_TILE_PIXELS];
+	/* a 4x render's samples whose color this draw writes (o0 of their pixel, after the shade) */
+	static bool cw[SGXEMU_TILE_PIXELS];
+	const unsigned int samples = tile->ms ? SGXEMU_MS_SAMPLES : 1;
+	/* a punch-through or depth-feedback pixel's fail update waiting for the pixel task: its
+	 * ISPC op field + 1 */
+	static unsigned int pend_fail[SGXEMU_TILE_PIXELS];
 	bool sten = (ispa & ISPA_ISPC_FLAG) && !vis_gen;
 	uint32_t sref = FIELD_GET(ISPA_SREF_MASK, ispa);
 	uint32_t swmask = FIELD_GET(ISPC_WMASK_MASK, ispc), scmask = FIELD_GET(ISPC_CMASK_MASK, ispc);
@@ -914,6 +1074,15 @@ static void triangle(struct sgxemu *e, struct sgxemu_tile *tile, const struct sg
 	bool vis_passed = false;
 
 	sgxemu_time_object(e);
+	/*
+	 * A31 2026-12-28: a depth-feedback object with no color write (ISPA b21) writes no depth:
+	 * no pixel task runs for it, so its depthf never writes, and the interpolated depth is not
+	 * written either (a CTS depth-only render, gl_FragDepth 1/255 and 1.0 over a clear of 1/255,
+	 * read back the clear everywhere; with b21 clear the same draw writes its depths).
+	 * model (a guess, not looked at): its stencil updates and visibility are none either
+	 */
+	if (feedback && (ispa & ISPA_NO_COLOR_FLAG))
+		return;
 	for (unsigned int k = 0; k < OBJ_VERTICES; k++) {
 		v[k][0] = snap(in[k].x);
 		v[k][1] = snap(in[k].y);
@@ -939,15 +1108,30 @@ static void triangle(struct sgxemu *e, struct sgxemu_tile *tile, const struct sg
 	c.prim = prim;
 	c.sets = sets;
 	memset(c.in, 0, sizeof(c.in));
+	memset(c.depth_out, 0, sizeof(c.depth_out));
 	memset(pend, 0, sizeof(pend));
+	memset(pend_fail, 0, sizeof(pend_fail));
+	memset(c.kill_only, 0, sizeof(c.kill_only));
+	if (tile->ms)
+		memset(cw, 0, sizeof(cw));
 	tile_span(v, 0, tile->x0, &bx0, &bx1);
 	tile_span(v, 1, tile->y0, &by0, &by1);
+	if (bx1 > tile->px)
+		bx1 = tile->px;
+	if (by1 > tile->px)
+		by1 = tile->px;
 	for (unsigned int y = by0; y < by1; y++)
-		for (unsigned int x = bx0; x < bx1; x++) {
-			double cx = (double)(tile->x0 + x) + RASTER_CENTER, cy = (double)(tile->y0 + y) + RASTER_CENTER;
+		for (unsigned int x = bx0; x < bx1; x++)
+		for (unsigned int k = 0; k < samples; k++) {
+			double sx = RASTER_CENTER, sy = RASTER_CENTER;
+
+			if (tile->ms)
+				ms_pos(e, tile, k, &sx, &sy);
+			double cx = (double)(tile->x0 + x) + sx, cy = (double)(tile->y0 + y) + sy;
 			const double *p0 = v[order[0]], *p1 = v[order[1]], *p2 = v[order[2]];
 			double e0 = edge(p1, p2, cx, cy), e1 = edge(p2, p0, cx, cy), e2 = edge(p0, p1, cx, cy);
-			unsigned int i = y * SGXEMU_TILE_PX + x;
+			/* the pixel (its program, coverage), and the sample (depth, stencil) */
+			unsigned int i = y * SGXEMU_TILE_PX + x, si = tile->ms ? ms_index(x, y, k) : i;
 			float zz;
 
 			if (!edge_in(e0, p1, p2) || !edge_in(e1, p2, p0) || !edge_in(e2, p0, p1))
@@ -957,38 +1141,49 @@ static void triangle(struct sgxemu *e, struct sgxemu_tile *tile, const struct sg
 			if (units || factor)
 				zz += (float)factor * slope + (float)units * ldexpf(f32_step(zz), unit_log2);
 			if (vis_gen) {
-				tile->visible[i] = sfunc == ISPC_FUNC_VAL_VISIBLE_SET;
+				tile->visible[si] = sfunc == ISPC_FUNC_VAL_VISIBLE_SET;
 				continue;
 			}
-			if (!tile->visible[i])
+			if (!tile->visible[si])
 				continue;
-			if (sten && !stencil_test(sfunc, sref, tile->stencil[i], scmask)) {
-				tile->stencil[i] = stencil_op(FIELD_GET(ISPC_SFAIL_MASK, ispc),
-							      tile->stencil[i], sref, swmask);
+			if (sten && !stencil_test(sfunc, sref, tile->stencil[si], scmask)) {
+				if (punch) {
+					pend_fail[si] = FIELD_GET(ISPC_SFAIL_MASK, ispc) + 1;
+					c.in[i] = c.kill_only[i] = any = true;
+					continue;
+				}
+				tile->stencil[si] = stencil_op(FIELD_GET(ISPC_SFAIL_MASK, ispc),
+							      tile->stencil[si], sref, swmask);
 				continue;
 			}
-			if (!depth_test(cmp, zz, tile->depth[i])) {
+			if (!feedback && !depth_test(cmp, zz, tile->depth[si])) {
+				if (sten && punch) {
+					pend_fail[si] = FIELD_GET(ISPC_ZFAIL_MASK, ispc) + 1;
+					c.in[i] = c.kill_only[i] = any = true;
+					continue;
+				}
 				if (sten)
-					tile->stencil[i] = stencil_op(FIELD_GET(ISPC_ZFAIL_MASK, ispc),
-								      tile->stencil[i], sref, swmask);
+					tile->stencil[si] = stencil_op(FIELD_GET(ISPC_ZFAIL_MASK, ispc),
+								      tile->stencil[si], sref, swmask);
 				continue;
 			}
 			if (punch) {
-				pend[i] = true;
-				pend_z[i] = zz;
+				pend[si] = true;
+				pend_z[si] = zz;
 				c.in[i] = true;
 				any = true;
 				continue;
 			}
 			vis_passed = true;
 			if (sten)
-				tile->stencil[i] = stencil_op(FIELD_GET(ISPC_ZPASS_MASK, ispc),
-							      tile->stencil[i], sref, swmask);
+				tile->stencil[si] = stencil_op(FIELD_GET(ISPC_ZPASS_MASK, ispc),
+							      tile->stencil[si], sref, swmask);
 			if (!(ispa & ISPA_DWRITE_OFF_FLAG))
-				tile->depth[i] = zz;
+				tile->depth[si] = zz;
 			if (ispa & ISPA_NO_COLOR_FLAG)
 				continue;
 			c.in[i] = true;
+			cw[si] = true;
 			any = true;
 		}
 	if (vis_passed && (ispa & ISPA_VIS_TEST_FLAG))
@@ -1004,19 +1199,72 @@ static void triangle(struct sgxemu *e, struct sgxemu_tile *tile, const struct sg
 				    c.in[qi + SGXEMU_TILE_PX + 1]))
 			pixel_weights(&c, tile, in, v, order, area, i);
 	}
+	/* a depth-feedback pixel's color as it was, put back when the depth its depthf gave fails
+	 * the test (hardware: dEQP-GLES3 shaders.fragdepth.compare passes on the A31, the S4 and
+	 * the Fire, gl9g, a quad whose program writes 0.5 under LESS over a ramp keeps the ramp's
+	 * color where the ramp is nearer; the model wrote the color before the test, gl10g) */
+	static uint32_t keep_o[SGXEMU_TILE_PIXELS][SGXEMU_PIXEL_OUTPUTS];
+
+	if (feedback)
+		for (unsigned int i = 0; i < SGXEMU_TILE_PIXELS; i++)
+			if (pend[i])
+				memcpy(keep_o[i], tile->o[i], sizeof(keep_o[i]));
+	/*
+	 * model (4x): the program runs once a pixel, at its center, and its o0 goes to each sample
+	 * of the pixel the draw covered and passed; what it reads of o0 before (a blend in the
+	 * program) is the color of the pixel's first such sample. Not looked at on the hardware:
+	 * whether a pixel's samples are shaded apart (dEQP's derivatives at 4x pass on the A31, S4
+	 * and Fire, as a quad of pixels gives them)
+	 */
+	if (any && tile->ms)
+		for (unsigned int y = 0; y < tile->px; y++)
+			for (unsigned int x = 0; x < tile->px; x++)
+				for (unsigned int k = 0; k < samples; k++)
+					if (cw[ms_index(x, y, k)] || pend[ms_index(x, y, k)]) {
+						tile->o[y * SGXEMU_TILE_PX + x][0] = tile->so[ms_index(x, y, k)];
+						break;
+					}
 	if (any)
 		shade(e, tile, pds, &c, FIELD_GET(ISPA_PASS_TYPE_MASK, ispa), false);
+	if (punch) {
+		for (unsigned int y = 0; y < tile->px; y++)
+			for (unsigned int x = 0; x < tile->px; x++)
+				for (unsigned int k = 0; k < samples; k++) {
+					unsigned int i = y * SGXEMU_TILE_PX + x, si = tile->ms ? ms_index(x, y, k) : i;
+					float z = c.depth_out[i] ? c.out_z[i] : pend_z[si];
+
+					if (pend_fail[si] && !c.killed[i])
+						tile->stencil[si] = stencil_op(pend_fail[si] - 1, tile->stencil[si],
+									       sref, swmask);
+					if (!pend[si] || c.killed[i])
+						continue;
+					if (feedback && !depth_test(cmp, z, tile->depth[si])) {
+						if (!tile->ms)
+							memcpy(tile->o[i], keep_o[i], sizeof(tile->o[i]));
+						if (sten)
+							tile->stencil[si] = stencil_op(FIELD_GET(ISPC_ZFAIL_MASK, ispc),
+										       tile->stencil[si], sref, swmask);
+						continue;
+					}
+					vis_passed = true;
+					cw[si] = true;
+					if (sten)
+						tile->stencil[si] = stencil_op(FIELD_GET(ISPC_ZPASS_MASK, ispc),
+									       tile->stencil[si], sref, swmask);
+					if (!(ispa & ISPA_DWRITE_OFF_FLAG))
+						tile->depth[si] = z;
+				}
+	}
+	if (any && tile->ms)
+		for (unsigned int si = 0; si < SGXEMU_TILE_PIXELS; si++)
+			if (cw[si])
+				tile->so[si] = tile->o[(si / SGXEMU_TILE_PX / SGXEMU_MS_SPLIT) * SGXEMU_TILE_PX +
+						       si % SGXEMU_TILE_PX / SGXEMU_MS_SPLIT][0];
 	if (!punch)
 		return;
-	for (unsigned int i = 0; i < SGXEMU_TILE_PIXELS; i++) {
-		if (!pend[i] || c.killed[i])
-			continue;
-		if (sten)
-			tile->stencil[i] = stencil_op(FIELD_GET(ISPC_ZPASS_MASK, ispc),
-						      tile->stencil[i], sref, swmask);
-		if (!(ispa & ISPA_DWRITE_OFF_FLAG))
-			tile->depth[i] = pend_z[i];
-	}
+	/* (tablet: a discarding draw that leaves pixels reads as visible) */
+	if (vis_passed && (ispa & ISPA_VIS_TEST_FLAG))
+		vis_result(e, tile, ispb);
 }
 
 /* A host-written object (sgx544_object()): its ISP words, then the triangle in 16ths. */
@@ -1079,22 +1327,29 @@ static void stream(struct sgxemu *e, struct sgxemu_tile *tile, uint32_t req_base
 }
 
 static void pixel_event(struct sgxemu *e, struct sgxemu_tile *tile, uint32_t conds,
-			unsigned int tx, unsigned int ty, bool last)
+			unsigned int x0, unsigned int y0, bool last)
 {
 	const struct sgxemu_bank *b = &e->core[tile->core];
 	uint32_t in[2] = { 0, 0 };
 	struct sgxemu_pds_out out;
 
 	if (conds & SGXEMU_PDS_COND_PE_A_FLAG)
-		in[0] = FIELD_PREP(PE_IN0_X_MASK, tx * SGXEMU_TILE_PX / PE_IN0_POS_UNIT_PX) |
-			FIELD_PREP(PE_IN0_Y_MASK, ty * SGXEMU_TILE_PX / PE_IN0_POS_UNIT_PX) |
+		in[0] = FIELD_PREP(PE_IN0_X_MASK, x0 / PE_IN0_POS_UNIT_PX) |
+			FIELD_PREP(PE_IN0_Y_MASK, y0 / PE_IN0_POS_UNIT_PX) |
 			PE_IN0_END_OF_TILE_FLAG | (last ? PE_IN0_LAST_TILE_FLAG : 0);
 	if (sgxemu_pds544_run(e, tile->core, b->w[SGX544_CR_PIXEL_EVENT_PDS / 4],
 			      (int)(b->w[SGX544_CR_PIXEL_EVENT_ROWS / 4] * 4), in, conds,
 			      SGXEMU_PDS544_PRIMARY, &out))
 		return;
-	if (out.launched)
-		run_task(e, tile, out.doutu[0], -1, -1, out.pa, out.npa, NULL);
+	if (!out.launched)
+		return;
+	tile->pbe_emits = 0;
+	tile->pbe_chained = false;
+	run_task(e, tile, out.doutu[0], -1, -1, out.pa, out.npa, NULL);
+	if (tile->pbe_emits && !(tile->pbe_emits & EOT_EMITS_ODD_MASK) && !e->err[0])
+		sgxemu_fail(e, "3D: the end-of-tile task of tile (%u, %u) made %u PBE emits: on the A31 "
+			    "an even count never finishes the render (pad it with an empty emit, r4 1 "
+			    "and r5 0)", x0 / tile->px, y0 / tile->px, tile->pbe_emits);
 }
 
 static void tile_begin(struct sgxemu *e, struct sgxemu_tile *tile, unsigned int core,
@@ -1110,6 +1365,12 @@ static void tile_begin(struct sgxemu *e, struct sgxemu_tile *tile, unsigned int 
 	tile->core = core;
 	tile->x0 = x0;
 	tile->y0 = y0;
+	/* a 4x render: a render over region headers whose sample positions aren't the 1x value */
+	tile->ms = e->core[core].w[SGX544_CR_3D_RENDER_TYPE / 4] == SGX544_RENDER_TYPE_VAL_REGIONS &&
+		   e->core[core].w[SGX544_CR_3D_SAMPLE_POS / 4] &&
+		   e->core[core].w[SGX544_CR_3D_SAMPLE_POS / 4] != SGX544_SAMPLE_POS_1X_VAL;
+	tile->px = tile->ms ? SGXEMU_TILE_MS_PX : SGXEMU_TILE_PX;
+	memset(tile->so, 0, sizeof(tile->so));
 }
 
 /* The ZLS's load (@store false) or store of one tile's depth and stencil planes. */
@@ -1119,8 +1380,11 @@ static void zls(struct sgxemu *e, struct sgxemu_tile *tile, bool store)
 	uint32_t ctl = b->w[SGX544_CR_ZLS_CTL / 4], base = b->w[SGX_CR_BIF_ZLS_REQ_BASE / 4];
 	bool depth = ctl & (store ? SGX544_ZLS_CTL_DEPTH_STORE_FLAG : SGX544_ZLS_CTL_DEPTH_LOAD_FLAG);
 	bool sten = ctl & (store ? SGX544_ZLS_CTL_STENCIL_STORE_FLAG : SGX544_ZLS_CTL_STENCIL_LOAD_FLAG);
-	uint32_t block = (tile->y0 / SGXEMU_TILE_PX) * (FIELD_GET(SGX544_ZLS_CTL_STRIDE_MASK, ctl) + 1) +
-			 tile->x0 / SGXEMU_TILE_PX;
+	/* (at 4x the tile's samples: the 1x layout of a target twice as wide and high, hardware, A31,
+	 * 2026-12-29, sgx544-a31.md "What a 4x render stores without the resolve, and the 4x ZLS
+	 * buffer") */
+	uint32_t block = (tile->y0 / tile->px) * (FIELD_GET(SGX544_ZLS_CTL_STRIDE_MASK, ctl) + 1) +
+			 tile->x0 / tile->px;
 	uint32_t dva = base + b->w[(store ? SGX544_CR_ZLS_DEPTH_STORE : SGX544_CR_ZLS_DEPTH_LOAD) / 4] +
 		       block * SGXEMU_TILE_PIXELS * (uint32_t)sizeof(float);
 	uint32_t sva = base + (b->w[(store ? SGX544_CR_ZLS_STENCIL_STORE : SGX544_CR_ZLS_STENCIL_LOAD) / 4] &
@@ -1161,7 +1425,7 @@ static void one_tile(struct sgxemu *e, struct sgxemu_tile *tile, unsigned int co
 	if (e->scene_3d)
 		ta_triangles(e, tile, e->scene_3d);
 	zls(e, tile, true);
-	pixel_event(e, tile, SGXEMU_PDS_COND_PE_A_FLAG, x0 / SGXEMU_TILE_PX, y0 / SGXEMU_TILE_PX, last);
+	pixel_event(e, tile, SGXEMU_PDS_COND_PE_A_FLAG, x0, y0, last);
 	sgxemu_time_tile_end(e, tile);
 	e->stats.tiles++;
 	e->stats.core_tiles[core]++;
@@ -1274,7 +1538,7 @@ void sgxemu_3d_run(struct sgxemu *e)
 	 * round). model: it runs on the last core's last tile, after every core's tiles.
 	 */
 	if (ended)
-		pixel_event(e, tile, 0, tile->x0 / SGXEMU_TILE_PX, tile->y0 / SGXEMU_TILE_PX, false);
+		pixel_event(e, tile, 0, tile->x0, tile->y0, false);
 	sgxemu_time_render_end(e, transfer);
 	/* model: a TA scene's pages go back before the end is raised, so a task the end starts
 	 * sees both */
@@ -1288,29 +1552,102 @@ void sgxemu_3d_run(struct sgxemu *e)
 	e->scene_3d = NULL;
 }
 
-/* The PBE: the tile's o0 to the target. */
-static bool pbe_store(struct sgxemu *e, struct sgxemu_tile *tile, const uint32_t s[SGXEMU_EMIT_REGS])
+/* An end-of-tile task's PBE emit: one after an emit without r5 b31 (EOT_R5_CHAIN_FLAG). */
+static void pbe_emit_check(struct sgxemu *e, struct sgxemu_tile *tile, const uint32_t s[SGXEMU_EMIT_REGS])
+{
+	if (tile->pbe_emits && !tile->pbe_chained && !e->err[0])
+		sgxemu_fail(e, "3D: PBE emit %u of tile (%u, %u) follows one without r5 b31: on the "
+			    "A31 each tile then gets only one of them and the GPU wedges",
+			    tile->pbe_emits + 1, tile->x0 / SGXEMU_TILE_PX, tile->y0 / SGXEMU_TILE_PX);
+	tile->pbe_chained = s[EOT_REG_EXTENT] & EOT_R5_CHAIN_FLAG;
+	tile->pbe_emits++;
+}
+
+/*
+ * A 4x tile's pixel (@x, @y) as a resolving emit stores it: each byte the mean of its four
+ * samples' bytes, rounded down (capture ms4, docs/STATE.md "Multisampling (4x)": an edge's
+ * green at 1/4, 2/4 and 3/4 coverage read 3f, 7f and bf). (Without the resolve pbe_store()
+ * stores the samples themselves.)
+ */
+#define RESOLVE_BYTE_BITS		8
+#define RESOLVE_BYTE_MASK		0xffu
+#define RESOLVE_WORD_BYTES		4
+static uint32_t resolve_px(const struct sgxemu_tile *tile, unsigned int x, unsigned int y)
+{
+	uint32_t out = 0;
+
+	for (unsigned int b = 0; b < RESOLVE_WORD_BYTES; b++) {
+		uint32_t sum = 0;
+
+		for (unsigned int k = 0; k < SGXEMU_MS_SAMPLES; k++)
+			sum += tile->so[ms_index(x, y, k)] >> (b * RESOLVE_BYTE_BITS) & RESOLVE_BYTE_MASK;
+		out |= (sum / SGXEMU_MS_SAMPLES) << (b * RESOLVE_BYTE_BITS);
+	}
+	return out;
+}
+
+/*
+ * The PBE: the tile's o0 to the target, in the format this emit's r0 gives (EOT_R5_CHAIN_FLAG:
+ * every emit stores o0, whatever r3 holds). o1 is not a second color of the pixel on the A31
+ * (a pixel task's o1 read back the previous render's color); the model keeps o0-o3 per pixel.
+ */
+static bool pbe_store(struct sgxemu *e, struct sgxemu_tile *tile, const uint32_t s[SGXEMU_EMIT_REGS],
+		      bool resolve)
 {
 	unsigned int pitch = (FIELD_GET(EOT_R2_HALF_PITCH_MASK, s[EOT_REG_PITCH]) + 1) * EOT_PITCH_UNIT_PX;
 	unsigned int w = FIELD_GET(EOT_R5_WIDTH_MASK, s[EOT_REG_EXTENT]) + 1;
 	unsigned int h = FIELD_GET(EOT_R5_HEIGHT_MASK, s[EOT_REG_EXTENT]) + 1;
 	unsigned int chan = FIELD_GET(EOT_R0_CHAN_MASK, s[EOT_REG_CTL]);
 
-	/* the second store task's r5 = 0 stores no color (sgx544_words.h SGX544_STORE2_*) */
-	if (!s[EOT_REG_EXTENT])
+	pbe_emit_check(e, tile, s);
+	/* the second store task's r4 = 1, r5 = 0 stores no color (sgx544_words.h SGX544_STORE2_*) */
+	if (!s[EOT_REG_EXTENT] && s[EOT_REG_EMPTY] == EOT_R4_VAL_EMPTY)
 		return true;
 	if (chan != EOT_R0_CHAN_VAL_DIRECT && chan != EOT_R0_CHAN_VAL_ROTL8)
 		return false;
-	for (unsigned int y = 0; y < SGXEMU_TILE_PX; y++) {
+	/* (on hardware b22 at 1x halves the stored width: sgx544-a31.md, as below; not modeled) */
+	if (resolve && !tile->ms) {
+		sgxemu_fail(e, "3D: a resolving PBE emit in a render of one sample a pixel is not modeled");
+		return true;
+	}
+	/*
+	 * A 4x store without the resolve writes the tile's samples, 32 x 32 texels, at the origin of
+	 * the 32-pixel tile it is a quarter of, so the four quarters overwrite each other and the last
+	 * one stays (hardware, A31, 2026-12-29: sgx544-a31.md "What a 4x render stores without the
+	 * resolve, and the 4x ZLS buffer")
+	 */
+	if (tile->ms && !resolve) {
+		unsigned int ox = tile->x0 - tile->x0 % SGXEMU_TILE_PX, oy = tile->y0 - tile->y0 % SGXEMU_TILE_PX;
+
+		for (unsigned int y = 0; y < SGXEMU_TILE_PX && oy + y < h; y++) {
+			uint32_t row[SGXEMU_TILE_PX];
+			unsigned int n = 0;
+
+			for (unsigned int x = 0; x < SGXEMU_TILE_PX && ox + x < w; x++, n++) {
+				uint32_t v = tile->so[y * SGXEMU_TILE_PX + x];
+
+				row[x] = chan == EOT_R0_CHAN_VAL_ROTL8 ? rotr(v, 32 - EOT_CHAN_ROTL8_BITS) : v;
+			}
+			if (n && sgxemu_mmu_write(e, tile->core, SGXEMU_REQ_3D, SGX544_BIF_REQ_ISP_SHIFT,
+						  s[EOT_REG_DST] + ((oy + y) * pitch + ox) * PBE_BYTES_PER_PX,
+						  row, n * PBE_BYTES_PER_PX)) {
+				sgxemu_fail(e, "3D: the PBE's store to 0x%08x faulted", s[EOT_REG_DST]);
+				return true;
+			}
+		}
+		tile->stores++;
+		return true;
+	}
+	for (unsigned int y = 0; y < tile->px; y++) {
 		uint32_t row[SGXEMU_TILE_PX];
 		unsigned int n = 0;
 
 		if (tile->y0 + y >= h)
 			break;
 		if (tile->x0 < w)
-			sgxemu_time_store(e, w - tile->x0 < SGXEMU_TILE_PX ? w - tile->x0 : SGXEMU_TILE_PX);
-		for (unsigned int x = 0; x < SGXEMU_TILE_PX && tile->x0 + x < w; x++, n++) {
-			uint32_t v = tile->o[y * SGXEMU_TILE_PX + x][0];
+			sgxemu_time_store(e, w - tile->x0 < tile->px ? w - tile->x0 : tile->px);
+		for (unsigned int x = 0; x < tile->px && tile->x0 + x < w; x++, n++) {
+			uint32_t v = tile->ms ? resolve_px(tile, x, y) : tile->o[y * SGXEMU_TILE_PX + x][0];
 
 			/* 3 stores o0 rotated left by 8: the word is that rotation of o0 */
 			row[x] = chan == EOT_R0_CHAN_VAL_ROTL8 ? rotr(v, 32 - EOT_CHAN_ROTL8_BITS) : v;
@@ -1339,13 +1676,13 @@ bool sgxemu_3d_emit(struct sgxemu *e, struct sgxemu_task *t, unsigned int l,
 
 	switch (l) {
 	case EMIT_L_VAL_PBE:
-		return pbe_store(e, tile, s);
+		return pbe_store(e, tile, s, false);
+	case EMIT_L_VAL_PBE | EMIT_L_RESOLVE_FLAG:
+		return pbe_store(e, tile, s, true);
 	case EMIT_L_VAL_END_OF_RENDER:
 		tile->render_ended = true;
 		return true;
 	}
-	if (l == (EMIT_L_VAL_PBE | EMIT_L_RESOLVE_FLAG))
-		sgxemu_fail(e, "3D: a 4x resolve is not modeled yet");
 	return false;
 }
 

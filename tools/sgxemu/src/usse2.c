@@ -11,7 +11,9 @@
  * sgxemu_usse2_format() prints the forms in sgx2-disasm's words, so the
  * decoder can be checked against it over a whole program (make check-dis).
  */
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "sgxemu_int.h"
@@ -39,6 +41,9 @@
 #define   USSE_CLASS_VAL_LD		0x1d
 #define   USSE_CLASS_VAL_ST		0x1e
 #define   USSE_CLASS_VAL_SPECIAL	0x1f
+#define   USSE_CLASS_VAL_RLP		0x0e
+#define   USSE_CLASS_VAL_IMA8		0x13
+#define   USSE_CLASS_VAL_ADIF		0x16
 /* the special class's groups (h20-22) and their ops */
 #define USSE_SPECIAL_GROUP_LO		52
 #define USSE_SPECIAL_GROUP_HI		54
@@ -65,6 +70,52 @@
 #define USSE_SMLSI_NOSCHED_POS		50
 #define USSE_SMLSI_B51_POS		51
 #define USSE_SMLSI_B55_POS		55
+/*
+ * The MOE group's other ops, the SGX545's layouts (sgx2.xml smoa, #moe12; hardware, A31 2026-12-27,
+ * usse2-isa.md "The MOE group's other ops"): smr (op 1), smbo (op 3) and imo (op 4) carry four
+ * 12-bit values, v0 h4-15, v1 l24-31 + h0-3, v2 l12-23, v3 l0-11; smoa (op 0) four signed
+ * 10-bit ones, v3 l0-9, v2 l10-19, v1 l20-29, v0 l30-31 + h0-7, and four 2-bit modes h8-15.
+ * v0..v3 offset the dst, src0, src1 and src2 operands (SGXEMU_MOE_*): around a [moe] store of
+ * r4 and a [moe] load into r4, smoa v3 = 2 and smbo v3 = 2 made the store's data r6, smbo
+ * v0 = 2 the load's destination r6; imo adds to the offsets (imo #0 does not undo them) and
+ * after imo v0 = 2 a limm's destination moved too. smr changed nothing seen. Not run: smoa's
+ * v0..v2 and modes, v1 and v2 on a register operand, negative values, the offsets on any
+ * other instruction or on a repeat (the model stops the task there).
+ */
+#define   USSE_MOE_OP_VAL_SMOA		0
+#define   USSE_MOE_OP_VAL_SMR		1
+#define   USSE_MOE_OP_VAL_SMBO		3
+#define   USSE_MOE_OP_VAL_IMO		4
+#define USSE_MOE12_V3_LO		0
+#define USSE_MOE12_V3_HI		11
+#define USSE_MOE12_V2_LO		12
+#define USSE_MOE12_V2_HI		23
+#define USSE_MOE12_V1LO_LO		24
+#define USSE_MOE12_V1LO_HI		31
+#define USSE_MOE12_V1HI_LO		32
+#define USSE_MOE12_V1HI_HI		35
+#define USSE_MOE12_V1LO_BITS		8
+#define USSE_MOE12_V0_LO		36
+#define USSE_MOE12_V0_HI		47
+#define USSE_MOE12_BITS			12
+#define USSE_SMOA_V3_LO			0
+#define USSE_SMOA_V3_HI			9
+#define USSE_SMOA_V2_LO			10
+#define USSE_SMOA_V2_HI			19
+#define USSE_SMOA_V1_LO			20
+#define USSE_SMOA_V1_HI			29
+#define USSE_SMOA_V0_LO			30
+#define USSE_SMOA_V0_HI			39
+#define USSE_SMOA_BITS			10
+#define USSE_SMOA_MODES_LO		40
+#define USSE_SMOA_MODES_HI		47
+/* the visibility group (h20-22 = 3): op 1 atst8, op 3 depthf (below) */
+#define   USSE_SPECIAL_GROUP_VAL_VIS	3
+/*
+ * group 5 (h20-22 = 5): ops 0-7 all stopped the task before any store, with no fault
+ * (hardware, A31 2026-12-27, usse2-isa.md "The special class and the class map")
+ */
+#define   USSE_SPECIAL_GROUP_VAL_STOP	5
 #define USSE_FLOW_OP_LO			38
 #define USSE_FLOW_OP_HI			40
 #define   USSE_FLOW_OP_VAL_BA		0
@@ -84,18 +135,33 @@
 #define   USSE_OTHER_OP_VAL_WDF		1
 #define   USSE_OTHER_OP_VAL_EMIT	3
 #define   USSE_OTHER_OP_VAL_LIMM	4
-#define   USSE_OTHER_OP_VAL_SLCWAIT	5
+#define   USSE_OTHER_OP_VAL_LOCK	5
 #define   USSE_OTHER_OP_VAL_CREG	6
 /*
- * The other group's op 5 with every other bit clear but h0 (0xfd200000, 0xfd200001):
- * hardware (round 4): with no memory operation before it, or after a load and a wdf, the
- * task goes on; after a store, or an ldr and a wdf, the task makes no further memory
- * operation until the CPU writes the SLC command 0x4d2c (sgxemu_hw.h SGX544_CR_MASTER_SLC_FLUSH),
- * then it goes on. A wait for the SLC's flush, then; a task's own str to 0x4d2c did not end
- * it. model: done at once (the model's memory has no SLC)
+ * lock #n / release #n (sgx2.xml lock and release; hardware, A31 2026-12-27, usse2-isa.md
+ * "lock and release"): the other group's op 5 with l0 clear (lock) or set (release), n in
+ * l4-6 and h0 (drc=1, behaving the same) the only other bits. Eight locks shared by every
+ * task of the GPU (SGXEMU_LOCKS): lock #n waits while n is held, by another task or by the
+ * same one (it is not recursive), then takes it; release #n frees it, a free lock's release
+ * goes on. A held lock outlives its task and the soft reset; only a release or the power-up
+ * frees it, not the CPU's SLC command 0x4d2c. The four instances of a pixel task share it:
+ * 4096 pixels adding 1 under lock #0 added 1024 (A31, S4 and Fire). Round 4's reading of
+ * this word, a wait for 0x4d2c after a store, came from a lock its earlier case left held.
  */
-#define USSE_SLCWAIT_RAW		0xfd20000000000000ull
-#define USSE_SLCWAIT_H0_POS		32
+#define USSE_LOCK_RAW			0xfd20000000000000ull
+#define USSE_LOCK_RELEASE_POS		0	/* l0 */
+#define USSE_LOCK_N_LO			4	/* l4-6 */
+#define USSE_LOCK_N_HI			6
+#define USSE_LOCK_DRC_POS		32	/* h0 */
+#define USSE_LOCK_FIELDS_MASK		(BIT64(USSE_LOCK_RELEASE_POS) | \
+					 (uint64_t)GENMASK(USSE_LOCK_N_HI, USSE_LOCK_N_LO) | \
+					 BIT64(USSE_LOCK_DRC_POS))
+/*
+ * flow op 0 with h9 and h19, the SGX545's op0x98 (00000000 f8080200): it stops the task,
+ * no later store landing and no fault (hardware, A31 2026-12-27, usse2-isa.md "What did not
+ * show"); only that word was run
+ */
+#define USSE_WORD_OP98_RAW		0xf808020000000000ull
 #define USSE_CREG_KIND_LO		32
 #define USSE_CREG_KIND_HI		51
 /*
@@ -209,6 +275,26 @@
 #define USSE_ATST8_ZERO_HI		40
 #define USSE_ATST8_PRED_LO		41
 #define USSE_ATST8_PRED_HI		42
+/*
+ * depthf (sgx2.xml depthf; hardware, A31 rev 1.1.5, 2026-12-27, sgx544-a31.md "Several color
+ * targets on the A31", D1): group 3 op 3, the SGX545 form. src0 the pa register holding the
+ * depth (atst8's color field, l14-20 with h2), the kill test's sa words in src1/src2 (atst8's),
+ * PRED2 in h9-10, h18 ending phase 0, no destination (l21-27 and h0-1 clear). In atst8's place
+ * under ISP pass type 5 or 4 the pixel's depth is src0's float; under pass type 0 none is written.
+ */
+#define USSE_DEPTHF_SUB_VAL		3
+#define USSE_DEPTHF_DST_LO		USSE_ATST8_DST_LO
+#define USSE_DEPTHF_DST_HI		USSE_ATST8_DST_HI
+#define USSE_DEPTHF_DST_BANK_LO		USSE_ATST8_DST_BANK_LO
+#define USSE_DEPTHF_DST_BANK_HI		USSE_ATST8_DST_BANK_HI
+#define USSE_DEPTHF_DEPTH_LO		USSE_ATST8_COLOR_LO	/* a pa register */
+#define USSE_DEPTHF_DEPTH_HI		USSE_ATST8_COLOR_HI
+#define USSE_DEPTHF_DEPTH_PA_POS	USSE_ATST8_COLOR_PA_POS
+/*
+ * A depthf whose predicate is false kills the pixel as atst8's does: neither depth nor color
+ * is written (hardware, A31 2026-12-27, a discard's rows under pass type 5: they kept the
+ * clear's depth and color). With no predicate it kills nothing.
+ */
 #define USSE_END_POS			50
 #define USSE_NOSCHED_SHIFT		43	/* h11 in #flow (nop [nosched]) */
 #define USSE_WDF_DRC_POS		32	/* wdf's DRC, h0 */
@@ -223,9 +309,26 @@
  * EDM task"): g21 0x1f in an event task, 0x1e in an emitted one; the others 0 */
 #define USSE_G17_NUM			81
 #define USSE_G21_NUM			85
+/*
+ * g45 and g17 in a pixel or vertex task: a spilling program's region key, 4 x g45 + g17
+ * (hardware, sgx2-spilling.md "Fifth round": g17 0-3 in a quad, g40 = 4 x g17). The model
+ * runs one task (or one quad) at a time and gives both 0, one region [model]
+ */
+#define USSE_G45_NUM			(USSE_G16_NUM + 29)
+#define USSE_SPILL_KEY_RAW		0
 #define USSE_G22_NUM			86
 #define USSE_G21_EVENT_RAW		0x1f
 #define USSE_G21_EMITTED_RAW		0x1e
+/*
+ * g21, g22 and g24 in a vertex task (hardware, A31 2026-12-29, sgx2-spilling.md "Vertex tasks'
+ * slots"): g21 0x1d-0x1f (the task's slot, guess), g22 the instance's group of four in the
+ * task (0-7: the `l` slot / 4), g24 8-0xb or 0x18-0x1b. The model's one task at a time takes
+ * 0x1f, 0 and 8 [model]
+ */
+#define USSE_G24_NUM			88
+#define USSE_G21_VERTEX_RAW		0x1f
+#define USSE_G22_VERTEX_RAW		0
+#define USSE_G24_VERTEX_RAW		0x8
 #define USSE_G16_CCW_SHIFT		0
 #define USSE_G16_CCW_FLAG		BIT(USSE_G16_CCW_SHIFT)	/* a field that counts pairs names r(2n) */
 /* emit: lo bits 21-25 name the unit (sgx544_words.h SGX544_EMIT_LO_L_MASK) */
@@ -294,6 +397,21 @@ enum usse_bank {
 #define USSE_IMA32_HALF_SHIFT		16
 #define USSE_IMA32_B56_POS		56
 #define USSE_BITWISE_IMM_BANK_RAW	2	/* S2B == 2 with S2E: the 16-bit immediate */
+/*
+ * The byte classes (sgx2.xml ima8, adif, adifsum, rlp; hardware, A31 2026-12-27 and the
+ * pixel path on the A31, S4 and Fire, usse2-isa.md "The byte classes"), only the forms run:
+ * ima8 (0x13) per byte src0 + src1 * src2 with the default selects (h3-15 clear; a byte
+ * overflowing was not run); adif (0x16, h20-21 = 0) per byte |src1 - src2|; adifsum (h6 set)
+ * the four bytes' |src1 - src2| summed plus src0's low 16 bits; rlp (0x0e) src1 << 1 with pN
+ * (l14-15) in bit 0, repeated over the next registers as the bitwise classes repeat (only a
+ * clear predicate was run)
+ */
+#define USSE_BYTEOPS_IMA8_ZERO_LO	35
+#define USSE_BYTEOPS_IMA8_ZERO_HI	47
+#define USSE_BYTEOPS_ADIFSUM_POS	38	/* h6 */
+#define USSE_ADIFSUM_SRC0_MASK		GENMASK(15, 0)
+#define USSE_RLP_PN_LO			14
+#define USSE_RLP_PN_HI			15
 
 /* the test ALU ops the model runs (sgx2.xml #test-alu) */
 #define TEST_ALU_VAL_FADD		0
@@ -406,7 +524,44 @@ enum usse_bank {
 #define IMAE_T2_VAL_S16			1
 #define IMAE_T2_VAL_U32			2
 #define LD_SIZE_VAL_D			0
+/*
+ * ld/st's sizes b and w (h4-5 = 2, 1), the SGX545's (hardware, A31 2026-12-27, usse2-isa.md
+ * "byte and halfword ld and st"): a load reads one byte or halfword, zero-extended; a store
+ * writes only that byte or half of the word. With [moe] an immediate offset k counts units of
+ * the size from the base, without it one unit further. Not run: a register offset, a
+ * repeat, pre- and post-increment (the model stops the task there).
+ */
+#define LD_SIZE_VAL_W			1
+#define LD_SIZE_VAL_B			2
+/*
+ * ld's size q (h4-5 = 3, hardware, A31 2026-12-27, usse2-isa.md "A load of two dwords"): a load
+ * of two dwords into d and d + 1. Its immediate offset counts bytes: with [moe] base + n, without
+ * it base + 8 + n. Not run: a store of that size, a register offset, a repeat, pre- and
+ * post-increment, an MOE offset (the model stops the task there).
+ */
+#define LD_SIZE_VAL_Q			3
+#define LD_QWORD_BYTES			8
+#define LD_QWORD_NO_MOE_BYTES		8	/* without [moe]: eight bytes further */
+#define LD_DWORD_BYTES			4
+#define LD_HALF_BYTES			2
+#define LD_BYTE_BYTES			1
+#define LD_SUBWORD_NO_MOE_UNITS		1	/* without [moe]: one unit further */
+#define USSE_BYTE_BITS			8
+#define USSE_BYTE_MASK			0xffu
+#define USSE_BYTES_PER_DWORD		4
 #define LD_AM_VAL_A			0
+/*
+ * h10-11 = 1, `l` (local): a spill word's form on the SGX544 (hardware, sgx2-spilling.md
+ * rounds 6 and 7): the offset operand is a register holding S << 16 | a byte offset, and
+ * the instance's slot within its 64-slot region is slot x S further on; the region is the
+ * base the program made from g45 and g17. With S 0 every instance shares the address
+ * (round 7's L0). Modeled: the dword form with a register offset and no repeat; the
+ * slot is the pixel's place in its quad (a vertex or event task, run alone, slot 0),
+ * which keeps the quad's four apart: the hardware's slot numbering is its own [model]
+ */
+#define LD_AM_VAL_L			1
+#define LD_LOCAL_SLOT_SHIFT		16
+#define LD_LOCAL_BYTE_MASK		0xffffu
 #define EMIT_TGT_VAL_T0			0
 #define EMIT_TGT_VAL_T1			1	/* the TA: a state block or a vertex's outputs */
 #define EMIT_TGT_VAL_T2			2
@@ -431,9 +586,10 @@ enum usse_bank {
 enum kind {
 	K_UNKNOWN, K_LIMM, K_BITWISE, K_TEST, K_TESTMASK, K_IMAE, K_IMA16, K_IMA32, K_LD, K_ST,
 	K_BR, K_BA, K_LAPC, K_NOP, K_WDF, K_IDF, K_LDR, K_STR, K_EMIT, K_FA44, K_PHAS_END,
-	K_PHAS, K_SMLSI, K_SETL, K_SAVL, K_SUSPEND, K_SLCWAIT, K_ATST8,
+	K_PHAS, K_SMLSI, K_SETL, K_SAVL, K_SUSPEND, K_LOCK, K_SMOA, K_SMR, K_SMBO, K_IMO,
+	K_STOP, K_VIS_NOP, K_IMA8, K_ADIF, K_ADIFSUM, K_RLP, K_ATST8, K_DEPTHF,
 };
-#define K_KINDS				(K_ATST8 + 1)	/* K_ATST8 stays last */
+#define K_KINDS				(K_DEPTHF + 1)	/* K_DEPTHF stays last */
 
 enum bw_op { BW_AND, BW_OR, BW_XOR, BW_SHL, BW_ROL, BW_SHR, BW_ASR, BW_NONE };
 
@@ -454,11 +610,17 @@ struct insn {
 	bool ldr_reg;			/* ldr: the index is s2's value, not imm */
 	bool ldcache;			/* ld: h1 (USSE_LD_CACHE_POS), sgx2-asm's f2_2 */
 	bool preinc, postinc;		/* ld/st: h8, h9 (USSE_LDST_PREINC_POS) */
+	bool local;			/* ld/st: the `l` mode (LD_AM_VAL_L) */
 	int8_t moe_inc[SGXEMU_MOE_OPERANDS];	/* smlsi: dst, src0, src1, src2 */
 	bool moe_unmodeled;		/* smlsi: a swizzle or a limit */
 	bool skipinv, nosched, syncs, f2_26, f3_5, texf32;
 	unsigned int drc;
 	unsigned int emit_l;		/* emit: lo bits 21-25, the unit and its form */
+	unsigned int size;		/* ld/st: the bytes it moves (LD_*_BYTES) */
+	bool release;			/* lock: release #n (imm is n) */
+	bool moe_bad;			/* smoa/smbo/imo: a value or mode the model doesn't run */
+	int16_t moe_val[SGXEMU_MOE_OPERANDS];	/* smoa, smbo, imo: v0..v3 */
+	const char *stop_why;		/* K_STOP: what the hardware did */
 	/* testmask: the raw 10-bit operands and its extra fields */
 	uint32_t tm_d, tm_s1, tm_s2;
 	unsigned int ttype, h12_15;
@@ -653,11 +815,57 @@ static void decode_other(uint64_t w, struct insn *in)
 	}
 }
 
+/* a @bits-bit field's value as a signed one */
+static int16_t sext(uint32_t v, unsigned int bits)
+{
+	return (int16_t)((int32_t)(v << (32 - bits)) >> (32 - bits));
+}
+
+/* smoa, smr, smbo, imo (USSE_MOE_OP_VAL_*): their values, and whether the model runs them */
+static void decode_moe_offsets(uint64_t w, unsigned int op, struct insn *in)
+{
+	uint32_t v[SGXEMU_MOE_OPERANDS];
+
+	in->nosched = B(w, USSE_SMLSI_NOSCHED_POS);
+	if (op == USSE_MOE_OP_VAL_SMOA) {
+		in->k = K_SMOA;
+		in->moe_val[SGXEMU_MOE_DST] = sext(F(w, USSE_SMOA_V0_LO, USSE_SMOA_V0_HI), USSE_SMOA_BITS);
+		in->moe_val[SGXEMU_MOE_SRC0] = sext(F(w, USSE_SMOA_V1_LO, USSE_SMOA_V1_HI), USSE_SMOA_BITS);
+		in->moe_val[SGXEMU_MOE_SRC1] = sext(F(w, USSE_SMOA_V2_LO, USSE_SMOA_V2_HI), USSE_SMOA_BITS);
+		in->moe_val[SGXEMU_MOE_SRC2] = sext(F(w, USSE_SMOA_V3_LO, USSE_SMOA_V3_HI), USSE_SMOA_BITS);
+		/* only v3, and only a positive one, was run (USSE_MOE_OP_VAL_SMOA) */
+		in->moe_bad = F(w, USSE_SMOA_MODES_LO, USSE_SMOA_MODES_HI) ||
+			      in->moe_val[SGXEMU_MOE_DST] || in->moe_val[SGXEMU_MOE_SRC0] ||
+			      in->moe_val[SGXEMU_MOE_SRC1] || in->moe_val[SGXEMU_MOE_SRC2] < 0;
+		return;
+	}
+	v[SGXEMU_MOE_DST] = F(w, USSE_MOE12_V0_LO, USSE_MOE12_V0_HI);
+	v[SGXEMU_MOE_SRC0] = F(w, USSE_MOE12_V1LO_LO, USSE_MOE12_V1LO_HI) |
+			     F(w, USSE_MOE12_V1HI_LO, USSE_MOE12_V1HI_HI) << USSE_MOE12_V1LO_BITS;
+	v[SGXEMU_MOE_SRC1] = F(w, USSE_MOE12_V2_LO, USSE_MOE12_V2_HI);
+	v[SGXEMU_MOE_SRC2] = F(w, USSE_MOE12_V3_LO, USSE_MOE12_V3_HI);
+	in->k = op == USSE_MOE_OP_VAL_SMR ? K_SMR : op == USSE_MOE_OP_VAL_SMBO ? K_SMBO : K_IMO;
+	for (unsigned int k = 0; k < SGXEMU_MOE_OPERANDS; k++) {
+		in->moe_val[k] = sext(v[k], USSE_MOE12_BITS);
+		/* negative values (or smbo's top half, unsigned in sgx2.xml) were not run */
+		if (in->moe_val[k] < 0)
+			in->moe_bad = true;
+	}
+}
+
 static void decode_moe(uint64_t w, struct insn *in)
 {
-	if (F(w, USSE_MOE_OP_LO, USSE_MOE_OP_HI) != USSE_MOE_OP_VAL_SMLSI ||
-	    F(w, USSE_SMLSI_ZERO_LO, USSE_SMLSI_ZERO_HI) || B(w, USSE_SMLSI_B51_POS) ||
+	unsigned int op = F(w, USSE_MOE_OP_LO, USSE_MOE_OP_HI);
+
+	if (F(w, USSE_SMLSI_ZERO_LO, USSE_SMLSI_ZERO_HI) || B(w, USSE_SMLSI_B51_POS) ||
 	    B(w, USSE_SMLSI_B55_POS))
+		return;
+	if (op == USSE_MOE_OP_VAL_SMOA || op == USSE_MOE_OP_VAL_SMR || op == USSE_MOE_OP_VAL_SMBO ||
+	    op == USSE_MOE_OP_VAL_IMO) {
+		decode_moe_offsets(w, op, in);
+		return;
+	}
+	if (op != USSE_MOE_OP_VAL_SMLSI)
 		return;
 	in->k = K_SMLSI;
 	for (unsigned int k = 0; k < SGXEMU_MOE_OPERANDS; k++) {
@@ -689,9 +897,16 @@ static void decode(uint64_t w, struct insn *in)
 		in->k = K_SUSPEND;
 		return;
 	}
-	if ((w & ~BIT64(USSE_SLCWAIT_H0_POS)) == USSE_SLCWAIT_RAW) {
-		in->k = K_SLCWAIT;
-		in->drc = B(w, USSE_SLCWAIT_H0_POS);
+	if ((w & ~USSE_LOCK_FIELDS_MASK) == USSE_LOCK_RAW) {
+		in->k = K_LOCK;
+		in->release = B(w, USSE_LOCK_RELEASE_POS);
+		in->imm = F(w, USSE_LOCK_N_LO, USSE_LOCK_N_HI);
+		in->drc = B(w, USSE_LOCK_DRC_POS);
+		return;
+	}
+	if (w == USSE_WORD_OP98_RAW) {
+		in->k = K_STOP;
+		in->stop_why = "op0x98 (flow op 0 with h9 and h19) stops the task on the hardware";
 		return;
 	}
 	switch (cls) {
@@ -803,14 +1018,60 @@ static void decode(uint64_t w, struct insn *in)
 		in->sgn = B(w, USSE_IMA32_SGN_POS);
 		in->rpt = F(w, USSE_IMA32_RPT_LO, USSE_IMA32_RPT_HI);
 		in->skipinv = B(w, USSE_INT_SKIPINV_POS);
-		/* hi, cin and negp are not run (hi changes nothing on hardware; cin adds 1) */
-		if (B(w, 50) || B(w, USSE_INT_NOSCHED_POS) || B(w, USSE_IMA32_B35_POS) ||
+		/* hi, cin and negp are not run (hi changes nothing on hardware; cin adds 1). nosched
+		 * changes no result: the A31 runs the iregs form of dEQP-VK.ubo.*.std140.f16vec4.both,
+		 * 36 ima32 nosched words, to the right pixels (superopt6, 2026-12-28) */
+		in->nosched = B(w, USSE_INT_NOSCHED_POS);
+		if (B(w, 50) || B(w, USSE_IMA32_B35_POS) ||
 		    F(w, USSE_IMA32_HI_LO, USSE_IMA32_HI_HI) || B(w, USSE_IMA32_NEGP_POS) ||
 		    F(w, USSE_IMA32_CIN_LO, USSE_IMA32_CIN_HI) ||
 		    B(w, USSE_IMA32_B53_POS) || B(w, USSE_IMA32_B56_POS))
 			return;
 		in->f12 = B(w, USSE_IMA32_SRC1_HI_POS);
 		in->k = K_IMA32;
+		return;
+	case USSE_CLASS_VAL_IMA8:
+	case USSE_CLASS_VAL_ADIF:
+		/* sgx2.xml ima8 (#ima8 on #int) and adif/adifsum (#int); usse2-isa.md "The byte
+		 * classes": only the forms run on the hardware (USSE_BYTEOPS_*) */
+		in->pred = pred2(F(w, 57, 58));
+		in->d = dst10(F(w, 21, 27), F(w, 32, 33), B(w, 51));
+		in->s0 = src0_9(F(w, 14, 20), B(w, 34));
+		in->s1 = src10(F(w, 7, 13), F(w, 30, 31), B(w, 49));
+		in->s2 = src10(F(w, 0, 6), F(w, 28, 29), B(w, 48));
+		in->skipinv = B(w, USSE_INT_SKIPINV_POS);
+		if (B(w, USSE_END_POS) || B(w, USSE_INT_NOSCHED_POS) || F(w, 52, 53) || B(w, 56))
+			return;
+		if (cls == USSE_CLASS_VAL_IMA8) {
+			/* the default selects, no negate, saturation or repeat (h3-15 clear) */
+			if (F(w, USSE_BYTEOPS_IMA8_ZERO_LO, USSE_BYTEOPS_IMA8_ZERO_HI))
+				return;
+			in->k = K_IMA8;
+		} else if (B(w, USSE_BYTEOPS_ADIFSUM_POS)) {
+			/* h3-5 and h7-15 clear: no repeat, no s0f13 */
+			if (F(w, USSE_BYTEOPS_IMA8_ZERO_LO, USSE_BYTEOPS_ADIFSUM_POS - 1) ||
+			    F(w, USSE_BYTEOPS_ADIFSUM_POS + 1, USSE_BYTEOPS_IMA8_ZERO_HI))
+				return;
+			in->k = K_ADIFSUM;
+		} else {
+			/* no src0, h2-15 clear */
+			if (F(w, 14, 20) || F(w, 34, USSE_BYTEOPS_IMA8_ZERO_HI))
+				return;
+			in->k = K_ADIF;
+		}
+		return;
+	case USSE_CLASS_VAL_RLP:
+		/* sgx2.xml rlp: src2's slot holds 0x300 (l0-6 clear, l28-29 = 2, h16 set) */
+		in->pred = F(w, 56, 58);
+		in->d = dst10(F(w, 21, 27), F(w, 32, 33), B(w, 51));
+		in->s1 = src10(F(w, 7, 13), F(w, 30, 31), B(w, 49));
+		in->pdst = F(w, USSE_RLP_PN_LO, USSE_RLP_PN_HI);
+		in->rpt = F(w, 44, 47);
+		in->skipinv = B(w, USSE_SKIPINV_POS);
+		if (F(w, 0, 6) || F(w, 16, 20) || F(w, 28, 29) != USSE_BITWISE_IMM_BANK_RAW ||
+		    !B(w, 48) || F(w, 34, 43) || B(w, USSE_END_POS) || F(w, 52, 54))
+			return;
+		in->k = K_RLP;
 		return;
 	case USSE_CLASS_VAL_LD:
 	case USSE_CLASS_VAL_ST:
@@ -819,14 +1080,35 @@ static void decode(uint64_t w, struct insn *in)
 		in->s1 = src10(F(w, 7, 13), F(w, 30, 31), B(w, 49));
 		in->rpt = F(w, 44, 47);
 		in->moe = B(w, 53);
-		/* skipinv (h23, ISA.md "hw 1d") changes nothing for a task the model runs */
+		/* skipinv (h23, ISA.md "hw 1d"): a store's, below */
 		in->skipinv = B(w, USSE_SKIPINV_POS);
-		/* only the dword, absolute-mode, plain form; h1 (USSE_LD_CACHE_POS) either way */
+		/* the dword, byte and halfword absolute-mode forms; h1 (USSE_LD_CACHE_POS) either way */
 		in->ldcache = B(w, USSE_LD_CACHE_POS);
 		in->preinc = B(w, USSE_LDST_PREINC_POS);
 		in->postinc = B(w, USSE_LDST_POSTINC_POS);
+		switch (F(w, 36, 37)) {
+		case LD_SIZE_VAL_D:
+			in->size = LD_DWORD_BYTES;
+			break;
+		case LD_SIZE_VAL_W:
+			in->size = LD_HALF_BYTES;
+			break;
+		case LD_SIZE_VAL_B:
+			in->size = LD_BYTE_BYTES;
+			break;
+		case LD_SIZE_VAL_Q:
+			if (cls != USSE_CLASS_VAL_LD)
+				return;
+			in->size = LD_QWORD_BYTES;
+			break;
+		default:
+			return;
+		}
+		in->local = F(w, 42, 43) == LD_AM_VAL_L;
 		if (B(w, 35) || B(w, 38) || (in->preinc && in->postinc) ||
-		    B(w, 51) || B(w, 52) || F(w, 36, 37) != LD_SIZE_VAL_D || F(w, 42, 43) != LD_AM_VAL_A)
+		    B(w, 51) || B(w, 52) ||
+		    (F(w, 42, 43) != LD_AM_VAL_A &&
+		     !(in->local && in->size == LD_DWORD_BYTES && !in->rpt && !in->preinc && !in->postinc)))
 			return;
 		if (cls == USSE_CLASS_VAL_LD) {
 			in->d = (struct opnd){ B(w, 39) ? BANK_PA : BANK_R, F(w, 21, 27) };
@@ -879,6 +1161,38 @@ static void decode(uint64_t w, struct insn *in)
 			in->s1 = (struct opnd){ BANK_SA, F(w, USSE_ATST8_SA0_LO, USSE_ATST8_SA0_HI) };
 			in->s2 = (struct opnd){ BANK_SA, F(w, USSE_ATST8_SA1_LO, USSE_ATST8_SA1_HI) };
 			in->end = B(w, USSE_END_POS);
+			return;
+		}
+		if (F(w, USSE_PHAS_GROUP_LO, USSE_PHAS_GROUP_HI) == USSE_ATST8_GROUP_VAL &&
+		    F(w, USSE_PHAS_SUB_LO, USSE_PHAS_SUB_HI) == USSE_DEPTHF_SUB_VAL) {
+			if (F(w, USSE_ATST8_SA_BANKS_LO, USSE_ATST8_SA_BANKS_HI) != USSE_ATST8_SA_BANKS_VAL ||
+			    !B(w, USSE_DEPTHF_DEPTH_PA_POS) || F(w, USSE_DEPTHF_DST_LO, USSE_DEPTHF_DST_HI) ||
+			    F(w, USSE_DEPTHF_DST_BANK_LO, USSE_DEPTHF_DST_BANK_HI) ||
+			    F(w, USSE_ATST8_ZERO_LO, USSE_ATST8_ZERO_HI) ||
+			    F(w, USSE_PHAS_ZERO2_LO, USSE_PHAS_ZERO2_HI) || B(w, USSE_PHAS_LAST_POS) ||
+			    B(w, USSE_PHAS_B55_POS))
+				return;
+			in->k = K_DEPTHF;
+			in->pred = pred2(F(w, USSE_ATST8_PRED_LO, USSE_ATST8_PRED_HI));
+			in->s0 = (struct opnd){ BANK_PA, F(w, USSE_DEPTHF_DEPTH_LO, USSE_DEPTHF_DEPTH_HI) };
+			in->s1 = (struct opnd){ BANK_SA, F(w, USSE_ATST8_SA0_LO, USSE_ATST8_SA0_HI) };
+			in->s2 = (struct opnd){ BANK_SA, F(w, USSE_ATST8_SA1_LO, USSE_ATST8_SA1_HI) };
+			in->end = B(w, USSE_END_POS);
+			return;
+		}
+		if (F(w, USSE_SPECIAL_GROUP_LO, USSE_SPECIAL_GROUP_HI) == USSE_SPECIAL_GROUP_VAL_VIS &&
+		    F(w, USSE_PHAS_SUB_LO, USSE_PHAS_SUB_HI) != USSE_ATST8_SUB_VAL &&
+		    F(w, USSE_PHAS_SUB_LO, USSE_PHAS_SUB_HI) != USSE_DEPTHF_SUB_VAL) {
+			/* the visibility group's other ops (pcoeff's and ptoff's slot, 2, 4-7): in
+			 * depthf's place without [end] they changed nothing seen; with it every job
+			 * timed out (hardware, A31 2026-12-27, usse2-isa.md "What did not show") */
+			in->k = K_VIS_NOP;
+			in->end = B(w, USSE_END_POS);
+			return;
+		}
+		if (F(w, USSE_SPECIAL_GROUP_LO, USSE_SPECIAL_GROUP_HI) == USSE_SPECIAL_GROUP_VAL_STOP) {
+			in->k = K_STOP;
+			in->stop_why = "group 5 of the special class stops the task on the hardware";
 			return;
 		}
 		if (F(w, USSE_SPECIAL_GROUP_LO, USSE_SPECIAL_GROUP_HI) == USSE_SPECIAL_GROUP_VAL_FLOW)
@@ -1143,6 +1457,9 @@ int sgxemu_usse2_format(uint32_t lo, uint32_t hi, char *buf, size_t len)
 				dbank_text[F(w, USSE_ATST8_DST_BANK_LO, USSE_ATST8_DST_BANK_HI)], in.d.num,
 				in.s0.num, in.s1.num, in.s2.num, in.end ? " [end]" : "");
 	}
+	case K_DEPTHF:
+		return snprintf(buf, len, "%sdepthf pa%u, sa%u, sa%u%s", pred_text[in.pred], in.s0.num,
+				in.s1.num, in.s2.num, in.end ? " [end]" : "");
 	case K_BITWISE:
 		if (in.skipinv)
 			flags_add(fl, sizeof(fl), " skipinv", 0);
@@ -1231,6 +1548,8 @@ int sgxemu_usse2_format(uint32_t lo, uint32_t hi, char *buf, size_t len)
 			flags_add(fl, sizeof(fl), " rpt=%u", in.rpt + 1);
 		if (in.k == K_IMA32 && in.f12)
 			flags_add(fl, sizeof(fl), " s1hi", 0);
+		if (in.nosched)
+			flags_add(fl, sizeof(fl), " nosched", 0);
 		if (in.t2 == IMAE_T2_VAL_U32)
 			flags_add(fl, sizeof(fl), " t2=u32", 0);
 		else if (in.t2 == IMAE_T2_VAL_S16)
@@ -1261,11 +1580,19 @@ int sgxemu_usse2_format(uint32_t lo, uint32_t hi, char *buf, size_t len)
 			flags_add(fl, sizeof(fl), " rpt=%u", in.rpt + 1);
 		opnd_text(b, sizeof(b), in.s0);
 		opnd_text(c, sizeof(c), in.s1);
-		if (in.k == K_LD)
-			return snprintf(buf, len, "%sld.a.d %s, %s, %s" FLAGS_FMT, pred_text[in.pred],
-					opnd_text(a, sizeof(a), in.d), b, c, FLAGS_ARGS(fl));
-		return snprintf(buf, len, "%sst.a.d %s, %s, %s" FLAGS_FMT, pred_text[in.pred], b, c,
-				opnd_text(d, sizeof(d), in.s2), FLAGS_ARGS(fl));
+		{
+			const char *sz = in.size == LD_BYTE_BYTES ? "b" : in.size == LD_HALF_BYTES ? "w" :
+					 in.size == LD_QWORD_BYTES ? "q" : "d";
+
+			const char *am = in.local ? "l" : "a";
+
+			if (in.k == K_LD)
+				return snprintf(buf, len, "%sld.%s.%s %s, %s, %s" FLAGS_FMT,
+						pred_text[in.pred], am, sz, opnd_text(a, sizeof(a), in.d), b,
+						c, FLAGS_ARGS(fl));
+			return snprintf(buf, len, "%sst.%s.%s %s, %s, %s" FLAGS_FMT, pred_text[in.pred],
+					am, sz, b, c, opnd_text(d, sizeof(d), in.s2), FLAGS_ARGS(fl));
+		}
 	case K_BR:
 	case K_BA:
 		return snprintf(buf, len, "%s%s #%d%s", pred_text[in.pred], in.k == K_BR ? "br" : "ba",
@@ -1321,8 +1648,53 @@ int sgxemu_usse2_format(uint32_t lo, uint32_t hi, char *buf, size_t len)
 		return snprintf(buf, len, "%ssavl %s", pred_text[in.pred], opnd_text(a, sizeof(a), in.d));
 	case K_SUSPEND:
 		return snprintf(buf, len, "suspend");
-	case K_SLCWAIT:
-		return snprintf(buf, len, "slcwait%s", in.drc ? " [h0]" : "");
+	case K_LOCK:
+		if (in.drc)
+			flags_add(fl, sizeof(fl), " drc=%u", in.drc);
+		return snprintf(buf, len, "%s #%u" FLAGS_FMT, in.release ? "release" : "lock", in.imm,
+				FLAGS_ARGS(fl));
+	case K_SMOA:
+	case K_SMR:
+	case K_SMBO:
+	case K_IMO: {
+		static const char *const names[] = {
+			[K_SMOA] = "smoa", [K_SMR] = "smr", [K_SMBO] = "smbo", [K_IMO] = "imo",
+		};
+
+		if (in.nosched)
+			flags_add(fl, sizeof(fl), " nosched", 0);
+		return snprintf(buf, len, "%s #%d, #%d, #%d, #%d" FLAGS_FMT, names[in.k],
+				in.moe_val[SGXEMU_MOE_DST], in.moe_val[SGXEMU_MOE_SRC0],
+				in.moe_val[SGXEMU_MOE_SRC1], in.moe_val[SGXEMU_MOE_SRC2], FLAGS_ARGS(fl));
+	}
+	case K_STOP:
+		if (w == USSE_WORD_OP98_RAW)
+			return snprintf(buf, len, "op0x98");
+		return snprintf(buf, len, "g5.op%u", (unsigned int)F(w, USSE_PHAS_SUB_LO, USSE_PHAS_SUB_HI));
+	case K_VIS_NOP:
+		return snprintf(buf, len, "vis.op%u%s", (unsigned int)F(w, USSE_PHAS_SUB_LO, USSE_PHAS_SUB_HI),
+				in.end ? " [end]" : "");
+	case K_IMA8:
+		return snprintf(buf, len, "%sima8 %s, %s, %s, %s [c0=s0 c1=s1 c2=s2 a0=s0a]",
+				pred_text[in.pred], opnd_text(a, sizeof(a), in.d),
+				opnd_text(b, sizeof(b), in.s0), opnd_text(c, sizeof(c), in.s1),
+				opnd_text(d, sizeof(d), in.s2));
+	case K_ADIF:
+		return snprintf(buf, len, "%sadif %s, %s, %s", pred_text[in.pred],
+				opnd_text(a, sizeof(a), in.d), opnd_text(b, sizeof(b), in.s1),
+				opnd_text(c, sizeof(c), in.s2));
+	case K_ADIFSUM:
+		return snprintf(buf, len, "%sadifsum %s, %s, %s, %s", pred_text[in.pred],
+				opnd_text(a, sizeof(a), in.d), opnd_text(b, sizeof(b), in.s0),
+				opnd_text(c, sizeof(c), in.s1), opnd_text(d, sizeof(d), in.s2));
+	case K_RLP:
+		if (in.skipinv)
+			flags_add(fl, sizeof(fl), " skipinv", 0);
+		if (in.rpt)
+			flags_add(fl, sizeof(fl), " rpt=%u", in.rpt + 1);
+		return snprintf(buf, len, "%srlp %s, %s, p%u" FLAGS_FMT, pred_text[in.pred],
+				opnd_text(a, sizeof(a), in.d), opnd_text(b, sizeof(b), in.s1), in.pdst,
+				FLAGS_ARGS(fl));
 	case K_EMIT:
 		if (in.end)
 			flags_add(fl, sizeof(fl), " end", 0);
@@ -1423,6 +1795,15 @@ static bool rd(struct sgxemu *e, struct sgxemu_task *t, struct opnd o, uint32_t 
 				return true;
 			}
 			return false;
+		}
+		if (o.num == USSE_G17_NUM || o.num == USSE_G45_NUM) {
+			*v = USSE_SPILL_KEY_RAW;
+			return true;
+		}
+		if (t->ta && (o.num == USSE_G21_NUM || o.num == USSE_G22_NUM || o.num == USSE_G24_NUM)) {
+			*v = o.num == USSE_G21_NUM ? USSE_G21_VERTEX_RAW :
+			     o.num == USSE_G22_NUM ? USSE_G22_VERTEX_RAW : USSE_G24_VERTEX_RAW;
+			return true;
 		}
 		if (o.num != USSE_G16_NUM || !t->pix)
 			return false;
@@ -1606,6 +1987,7 @@ static bool mem_op(struct sgxemu *e, struct sgxemu_task *t)
 }
 
 static double testmask_f32(uint32_t b);
+static double test_result_f32(double r);
 
 static bool test(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
 {
@@ -1627,11 +2009,14 @@ static bool test(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
 			return stall(e, t, "test source bank");
 		fa = testmask_f32(a);
 		fb = testmask_f32(b);
-		r = in->alu == TEST_ALU_VAL_FSUB ? fa - fb : fa + fb;
+		r = test_result_f32(in->alu == TEST_ALU_VAL_FSUB ? fa - fb : fa + fb);
 		sign = r < 0.0;
 		zero = r == 0.0;
 		ts = term(in->cond & TEST_COND_TERM_MASK, sign, and_comb);
 		tz = term((in->cond >> TEST_COND_ZERO_SHIFT) & TEST_COND_TERM_MASK, zero, and_comb);
+		/* (a NaN's sign term fails either way: testmask_cond_nan's GUESS) */
+		if (isnan(r) && (in->cond & TEST_COND_TERM_MASK) != TEST_TERM_VAL_NONE)
+			ts = false;
 		t->p[in->pdst % USSE_PREDS] = and_comb ? ts && tz : ts || tz;
 		return true;
 	}
@@ -1689,6 +2074,18 @@ static double testmask_f32(uint32_t b)
 	return (double)f;
 }
 
+/*
+ * A float test's a - b as the hardware has it: a float32, a denormal one zero. Measured through
+ * Vulkan's comparison precision cases on the A31 (2026-12-29, vk8g): 0x1.000002p-126 and
+ * 0x1.000000p-126, both normal, tested equal, and neither less than the other.
+ */
+static double test_result_f32(double r)
+{
+	const float f = (float)r;
+
+	return isnormal(f) || isinf(f) || isnan(f) ? (double)f : 0.0;
+}
+
 /* testmask's sources and destination count bank r in pairs (MODE 3, no fmt) */
 static bool testmask_read(struct sgxemu *e, struct sgxemu_task *t, uint32_t raw, uint32_t *v)
 {
@@ -1740,6 +2137,19 @@ static bool testmask_write(struct sgxemu *e, struct sgxemu_task *t, uint32_t raw
 	return stall(e, t, "testmask destination bank");
 }
 
+/*
+ * A float test whose result is NaN (inf - inf): neither its sign nor its zero holds, and a term on
+ * the sign fails whether it asks for the sign set or clear, so only "not zero" (NE) passes. Measured
+ * through Vulkan's comparison precision cases on the A31, S4 and Fire (2026-12-29, vk8g): for two
+ * equal infinities a - b tested LT, GE and EQ were all false. GUESS, the form: that it is the
+ * result's NaN that the terms see, as the zero flag clear and the sign "unordered"; the other
+ * conditions (LE, GT, NEG, POS) of a NaN are this rule's, not seen.
+ */
+static bool testmask_cond_nan(unsigned int cond)
+{
+	return cond == TEST_COND_VAL_NE;
+}
+
 static bool testmask_cond(unsigned int cond, bool sign, bool zero, bool *ok)
 {
 	*ok = true;
@@ -1780,10 +2190,12 @@ static bool testmask(struct sgxemu *e, struct sgxemu_task *t, const struct insn 
 		return false;
 	x = testmask_f32(a);
 	y = testmask_f32(b);
-	r = in->alu == TEST_ALU_VAL_FSUB ? x - y : x + y;
+	r = test_result_f32(in->alu == TEST_ALU_VAL_FSUB ? x - y : x + y);
 	sign = r < 0.0;
 	zero = r == 0.0;
 	pass = testmask_cond(in->cond, sign, zero, &ok);
+	if (ok && isnan(r))
+		pass = testmask_cond_nan(in->cond);
 	if (!ok)
 		return stall(e, t, "testmask condition not modeled");
 	switch (in->ttype) {
@@ -1869,6 +2281,170 @@ static struct opnd step_by(struct opnd o, unsigned int i, int inc)
  * A load without moe is one memory operation whatever its repeat; a store, or a load with
  * moe, one per iteration.
  */
+static bool ldst_sub(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
+{
+	bool ld = in->k == K_LD;
+	uint32_t off, base, v = 0;
+
+	if (in->rpt || in->preinc || in->postinc)
+		return stall(e, t, "a byte or halfword ld/st with a repeat or an increment was not run");
+	if (in->s1.bank != BANK_IMM)
+		return stall(e, t, "a byte or halfword ld/st with a register offset was not run");
+	if (!rd(e, t, in->s1, &off) || !rd(e, t, in->s0, &base))
+		return stall(e, t, "ld/st address bank");
+	if (!sgxemu_usse_mem_op(e, t))
+		return false;
+	if (!ld && !rd(e, t, in->s2, &v))
+		return stall(e, t, "store data bank");
+	if (!sgxemu_usse_sub_access(e, t, ld, base, off, in->moe, in->size, &v))
+		return false;
+	if (ld && !wr(e, t, in->d, v))
+		return stall(e, t, "load destination bank");
+	return true;
+}
+
+/*
+ * ld.a.q (LD_SIZE_VAL_Q): two dwords at base + n bytes with [moe], base + 8 + n without, into d
+ * and d + 1; one memory operation
+ */
+static bool ld_pair(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
+{
+	uint32_t off, base, addr;
+	uint8_t buf[LD_QWORD_BYTES];
+
+	if (in->rpt || in->preinc || in->postinc)
+		return stall(e, t, "a two-dword ld with a repeat or an increment was not run");
+	if (in->s1.bank != BANK_IMM)
+		return stall(e, t, "a two-dword ld with a register offset was not run");
+	if (in->d.bank != BANK_R && in->d.bank != BANK_PA)
+		return stall(e, t, "a two-dword ld outside r and pa was not run");
+	if (t->moe_off_on)
+		return stall(e, t, "a two-dword ld under the MOE's offsets was not run");
+	if (!rd(e, t, in->s1, &off) || !rd(e, t, in->s0, &base))
+		return stall(e, t, "ld/st address bank");
+	if (!mem_op(e, t))
+		return false;
+	addr = base + off + (in->moe ? 0 : LD_QWORD_NO_MOE_BYTES);
+	if (sgxemu_mmu_read(e, t->core, task_req(t), SGX544_BIF_REQ_USSE_DATA_SHIFT, addr, buf,
+			    sizeof(buf)))
+		return stall(e, t, "load fault");
+	for (unsigned int k = 0; k < LD_QWORD_BYTES / LD_DWORD_BYTES; k++) {
+		const uint8_t *b = buf + k * LD_DWORD_BYTES;
+		uint32_t v = (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 |
+			     (uint32_t)b[3] << 24;
+
+		if (!wr(e, t, step_by(in->d, k, 1), v))
+			return stall(e, t, "load destination bank");
+	}
+	return true;
+}
+
+/* mem_op(), for the code cache's handler of ldst_sub()'s forms */
+bool sgxemu_usse_mem_op(struct sgxemu *e, struct sgxemu_task *t)
+{
+	return mem_op(e, t);
+}
+
+/*
+ * ldst_sub()'s access, after its memory operation is counted and its operands read (the code
+ * cache's handler shares it): the address from @base, @off and @moe, then a load of @size
+ * bytes into *@v or a store of *@v's low @size bytes; false (the task stopped) on a fault
+ */
+bool sgxemu_usse_sub_access(struct sgxemu *e, struct sgxemu_task *t, bool ld, uint32_t base,
+			    uint32_t off, bool moe, unsigned int size, uint32_t *v)
+{
+	uint32_t addr = base + (off + (moe ? 0 : LD_SUBWORD_NO_MOE_UNITS)) * size;
+	uint8_t buf[LD_DWORD_BYTES] = { 0 };
+
+	if (ld) {
+		if (sgxemu_mmu_read(e, t->core, task_req(t), SGX544_BIF_REQ_USSE_DATA_SHIFT, addr, buf,
+				    size))
+			return stall(e, t, "load fault");
+		*v = 0;
+		for (unsigned int i = 0; i < size; i++)
+			*v |= (uint32_t)buf[i] << (USSE_BYTE_BITS * i);
+		return true;
+	}
+	for (unsigned int i = 0; i < size; i++)
+		buf[i] = (uint8_t)(*v >> (USSE_BYTE_BITS * i));
+	if (sgxemu_mmu_write(e, t->core, task_req(t), SGX544_BIF_REQ_USSE_DATA_SHIFT, addr, buf, size))
+		return stall(e, t, "store fault");
+	return true;
+}
+
+/*
+ * The MOE's operand offsets (USSE_MOE_OP_VAL_*) on a [moe] ld/st or a limm, into @out: false
+ * (the task stopped) where the hardware never ran the form
+ */
+static bool moe_offsets(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in,
+			struct insn *out)
+{
+	const int16_t *o = t->moe_off;
+
+	*out = *in;
+	if (!t->moe_off_on)
+		return true;
+	if (in->k == K_LIMM) {
+		if (!o[SGXEMU_MOE_DST])
+			return true;
+		if (in->d.bank != BANK_R)
+			return stall(e, t, "an MOE destination offset on a limm outside r was not run");
+		out->d.num += o[SGXEMU_MOE_DST];
+		return true;
+	}
+	if (!in->moe)
+		return stall(e, t, "the MOE's offsets on an ld/st without [moe] were not run");
+	if (in->rpt)
+		return stall(e, t, "the MOE's offsets on a repeated ld/st were not run");
+	if (o[SGXEMU_MOE_SRC0] || (o[SGXEMU_MOE_SRC1] && in->s1.bank != BANK_IMM))
+		return stall(e, t, "an MOE offset on an ld/st's base or register offset was not run");
+	if (in->k == K_LD && o[SGXEMU_MOE_DST]) {
+		if (in->d.bank != BANK_R)
+			return stall(e, t, "an MOE destination offset outside r was not run");
+		out->d.num += o[SGXEMU_MOE_DST];
+	}
+	if (in->k == K_ST && o[SGXEMU_MOE_SRC2]) {
+		if (in->s2.bank != BANK_R)
+			return stall(e, t, "an MOE data offset outside r was not run");
+		out->s2.num += o[SGXEMU_MOE_SRC2];
+	}
+	return true;
+}
+
+/* an `l` dword load or store (LD_AM_VAL_L) */
+static bool ld_local(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
+{
+	uint32_t base, off, v, addr;
+	uint8_t buf[LD_DWORD_BYTES];
+	unsigned int slot = t->quad ? t->quad_idx : 0;
+
+	if (in->s1.bank == BANK_IMM)
+		return stall(e, t, "an `l` load or store with an immediate offset (not modeled)");
+	if (!rd(e, t, in->s0, &base) || !rd(e, t, in->s1, &off))
+		return stall(e, t, "ld/st address bank");
+	addr = base + slot * (off >> LD_LOCAL_SLOT_SHIFT) + (off & LD_LOCAL_BYTE_MASK);
+	if (!mem_op(e, t))
+		return false;
+	if (in->k == K_LD) {
+		if (sgxemu_mmu_read(e, t->core, task_req(t), SGX544_BIF_REQ_USSE_DATA_SHIFT, addr, buf,
+				    sizeof(buf)))
+			return stall(e, t, "load fault");
+		v = (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 |
+		    (uint32_t)buf[3] << 24;
+		return wr(e, t, in->d, v) || stall(e, t, "load destination bank");
+	}
+	if (!rd(e, t, in->s2, &v))
+		return stall(e, t, "store data bank");
+	buf[0] = (uint8_t)v;
+	buf[1] = (uint8_t)(v >> 8);
+	buf[2] = (uint8_t)(v >> 16);
+	buf[3] = (uint8_t)(v >> 24);
+	if (sgxemu_mmu_write(e, t->core, task_req(t), SGX544_BIF_REQ_USSE_DATA_SHIFT, addr, buf,
+			     sizeof(buf)))
+		return stall(e, t, "store fault");
+	return true;
+}
+
 static bool ldst(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
 {
 	bool ld = in->k == K_LD;
@@ -1879,6 +2455,12 @@ static bool ldst(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
 	struct opnd last = in->s0;
 	uint32_t off;
 
+	if (in->local)
+		return ld_local(e, t, in);
+	if (in->size == LD_QWORD_BYTES)
+		return ld_pair(e, t, in);
+	if (in->size != LD_DWORD_BYTES)
+		return ldst_sub(e, t, in);
 	if (!rd(e, t, in->s1, &off))
 		return stall(e, t, "ld/st address bank");
 	if (ld && !in->moe && !mem_op(e, t))
@@ -1928,6 +2510,133 @@ static bool ldst(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
 	return true;
 }
 
+/* the kinds that run while the MOE's offsets are not zero: no register operand, or moe_offsets()'s */
+static bool moe_offsets_run(enum kind k)
+{
+	switch (k) {
+	case K_LD: case K_ST: case K_LIMM: case K_NOP: case K_WDF: case K_IDF: case K_FA44:
+	case K_PHAS: case K_PHAS_END: case K_BR: case K_BA: case K_LAPC: case K_SUSPEND:
+	case K_LOCK: case K_SMOA: case K_SMR: case K_SMBO: case K_IMO: case K_SMLSI: case K_STOP:
+	case K_VIS_NOP:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/*
+ * lock #n (USSE_LOCK_RAW): false (the task stopped) when n is held by any task but a sibling
+ * of this pixel task's quad that has not passed this word yet: on the hardware it waits for a
+ * release, and in the model no task that could make one is still running
+ */
+static bool lock_take(struct sgxemu *e, struct sgxemu_task *t, unsigned int n)
+{
+	uint32_t bit = BIT(n), me = t->quad ? BIT(t->quad_idx) : 0;
+
+	if (!(e->locks_held & bit)) {
+		e->locks_held |= bit;
+		e->lock_quad[n] = t->quad ? t->quad->serial : 0;
+		e->lock_tasks[n] = me;
+		return true;
+	}
+	if (t->quad && e->lock_quad[n] == t->quad->serial && !(e->lock_tasks[n] & me)) {
+		e->lock_tasks[n] |= me;
+		return true;
+	}
+	return stall(e, t, "a lock already held (by this task, or one that ended holding it): the "
+			   "hardware waits for a release that no running task will make");
+}
+
+static void lock_release(struct sgxemu *e, unsigned int n)
+{
+	e->locks_held &= ~BIT(n);
+	e->lock_quad[n] = 0;
+	e->lock_tasks[n] = 0;
+}
+
+bool sgxemu_usse_lock_op(struct sgxemu *e, struct sgxemu_task *t, unsigned int n, bool release)
+{
+	if (!release)
+		return lock_take(e, t, n);
+	lock_release(e, n);
+	return true;
+}
+
+/* smoa / smbo set the MOE's offsets, imo adds to them (USSE_MOE_OP_VAL_*) */
+static void moe_offsets_set(struct sgxemu_task *t, const struct insn *in)
+{
+	t->moe_off_on = false;
+	for (unsigned int k = 0; k < SGXEMU_MOE_OPERANDS; k++) {
+		if (in->k == K_IMO)
+			t->moe_off[k] = (int16_t)(t->moe_off[k] + in->moe_val[k]);
+		else
+			t->moe_off[k] = in->moe_val[k];
+		if (t->moe_off[k])
+			t->moe_off_on = true;
+	}
+}
+
+/* the four bytes of @v, byte 0 the lowest */
+static void bytes_of(uint32_t v, unsigned int b[USSE_BYTES_PER_DWORD])
+{
+	for (unsigned int i = 0; i < USSE_BYTES_PER_DWORD; i++)
+		b[i] = (v >> (USSE_BYTE_BITS * i)) & USSE_BYTE_MASK;
+}
+
+/* ima8, adif, adifsum (USSE_BYTEOPS_*) */
+static bool byteop(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
+{
+	unsigned int x[USSE_BYTES_PER_DWORD], y[USSE_BYTES_PER_DWORD], z[USSE_BYTES_PER_DWORD];
+	uint32_t a = 0, b, c, v = 0;
+
+	if ((in->k != K_ADIF && !rd(e, t, in->s0, &a)) || !rd(e, t, in->s1, &b) ||
+	    !rd(e, t, in->s2, &c))
+		return stall(e, t, "byte-class source bank");
+	bytes_of(a, x);
+	bytes_of(b, y);
+	bytes_of(c, z);
+	for (unsigned int i = 0; i < USSE_BYTES_PER_DWORD; i++) {
+		unsigned int r;
+
+		switch (in->k) {
+		case K_IMA8:
+			r = x[i] + y[i] * z[i];
+			if (r > USSE_BYTE_MASK)
+				return stall(e, t, "an ima8 byte past 255 was not run");
+			v |= r << (USSE_BYTE_BITS * i);
+			break;
+		case K_ADIF:
+			r = y[i] > z[i] ? y[i] - z[i] : z[i] - y[i];
+			v |= r << (USSE_BYTE_BITS * i);
+			break;
+		default:
+			v += y[i] > z[i] ? y[i] - z[i] : z[i] - y[i];
+			break;
+		}
+	}
+	if (in->k == K_ADIFSUM)
+		v += a & USSE_ADIFSUM_SRC0_MASK;
+	if (!wr(e, t, in->d, v))
+		return stall(e, t, "byte-class destination bank");
+	return true;
+}
+
+/* rlp (USSE_RLP_*): src1 << 1 with pN in bit 0, a register a repeat */
+static bool rlp(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
+{
+	if (t->p[in->pdst % USSE_PREDS])
+		return stall(e, t, "an rlp with its predicate set was not run");
+	for (unsigned int i = 0; i <= in->rpt; i++) {
+		uint32_t x;
+
+		if (!rd(e, t, step(in->s1, i), &x))
+			return stall(e, t, "rlp source bank");
+		if (!wr(e, t, step(in->d, i), x << 1))
+			return stall(e, t, "rlp destination bank");
+	}
+	return true;
+}
+
 /* Run one instruction; false when the task ended or stalled (e->task_live says which). */
 static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const struct insn *dec)
 {
@@ -1944,6 +2653,8 @@ static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const
 		sgxemu_logf(e, SGXEMU_TRACE_INSNS_FLAG, "%08x: %s  ; %08x %08x", t->pc, text,
 			    (uint32_t)w, (uint32_t)(w >> 32));
 	}
+	if (t->moe_off_on && !moe_offsets_run(in.k))
+		return stall(e, t, "the MOE's offsets (smoa, smbo, imo) on this instruction were not run");
 	if (in.k == K_UNKNOWN) {
 		/* the float, vector and sample classes (usse2_float.c) */
 		int f = sgxemu_usse2_float_exec(e, t, w);
@@ -1971,10 +2682,14 @@ static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const
 			    (uint32_t)(w >> 32), t->pc);
 		return stall(e, t, "unknown instruction");
 	}
-	/* atst8's predicate is its kill test, not a skip */
-	if (in.k != K_ATST8 && !pred_ok(t, in.pred, &bad)) {
-		if (bad)
-			return stall(e, t, "predicate pn is not modeled");
+	/* atst8's predicate is its kill test, not a skip; depthf's is handled in its case */
+	bool holds = pred_ok(t, in.pred, &bad);
+
+	if (bad && in.k != K_ATST8 && in.k != K_DEPTHF)
+		return stall(e, t, "predicate pn is not modeled");
+	if (in.pred && (in.k == K_BR || in.k == K_BA || in.k == K_LAPC))
+		holds = sgxemu_branch_taken(t, holds);
+	if (in.k != K_ATST8 && in.k != K_DEPTHF && !holds) {
 		t->pc = next;
 		return true;
 	}
@@ -1989,6 +2704,8 @@ static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const
 		/* memory is in order in the model: nothing to wait for */
 		break;
 	case K_LIMM:
+		if (!moe_offsets(e, t, dec, &in))
+			return false;
 		if (!wr(e, t, in.d, in.imm))
 			return stall(e, t, "limm destination bank");
 		if (in.end)
@@ -2027,8 +2744,46 @@ static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const
 		break;
 	case K_LD:
 	case K_ST:
-		if (!ldst(e, t, &in))
+		/* hardware: a store with skipinv does nothing in an instance that isn't valid
+		 * (usse2-isa.md "Loads and stores from a pixel task"); model: a quad's uncovered
+		 * pixels are such, their loads harmless */
+		if (in.k == K_ST && in.skipinv && t->quad && !t->quad->covered[t->quad_idx])
+			break;
+		if (!moe_offsets(e, t, dec, &in) || !ldst(e, t, &in))
 			return false;
+		break;
+	case K_IMA8:
+	case K_ADIF:
+	case K_ADIFSUM:
+		if (!byteop(e, t, &in))
+			return false;
+		break;
+	case K_RLP:
+		if (!rlp(e, t, &in))
+			return false;
+		break;
+	case K_LOCK:
+		if (in.release)
+			lock_release(e, in.imm);
+		else if (!lock_take(e, t, in.imm))
+			return false;
+		break;
+	case K_SMOA:
+	case K_SMBO:
+	case K_IMO:
+		if (in.moe_bad)
+			return stall(e, t, "an MOE offset value or mode that was not run");
+		moe_offsets_set(t, &in);
+		break;
+	case K_SMR:
+		/* hardware: no effect seen (2 in v0, v2 or v3; 1 in v3 on the A31, S4 and Fire) */
+		break;
+	case K_STOP:
+		return stall(e, t, in.stop_why);
+	case K_VIS_NOP:
+		if (in.end)
+			return stall(e, t, "a visibility op other than atst8 and depthf with [end]: the "
+					   "hardware's job timed out");
 		break;
 	case K_BR:
 		/* hardware: relative to the branch, in instructions */
@@ -2064,9 +2819,6 @@ static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const
 			e->limited_ops = 0;
 		next = t->entry;
 		break;
-	case K_SLCWAIT:
-		/* model: the model's memory has no SLC to wait for (USSE_SLCWAIT_RAW) */
-		break;
 	case K_NOP:
 		if (in.end)
 			return false;
@@ -2098,6 +2850,32 @@ static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const
 			break;
 		if (!t->has_phase1)
 			return stall(e, t, "atst8 ends phase 0, but no phas.i named phase 1");
+		next = t->phase1;
+		break;
+	}
+	case K_DEPTHF: {
+		/* the pixel's depth from a pa register (hardware, A31 2026-12-27; USSE_DEPTHF_*):
+		 * sgx544_3d.c writes it under ISP pass type 5 or 4. A false predicate kills the
+		 * pixel as atst8's does, and [end] ends phase 0 as atst8's does. model: the sa
+		 * words are not read (only the kill's were run) and every register survives the
+		 * phase change */
+		bool on = pred_ok(t, in.pred, &bad);
+		uint32_t v;
+
+		if (bad)
+			return stall(e, t, "depthf predicate");
+		if (!on) {
+			t->killed = true;
+			return false;
+		}
+		if (!rd(e, t, in.s0, &v))
+			return stall(e, t, "depthf operand");
+		t->depth_out = true;
+		t->depth_raw = v;
+		if (!in.end)
+			break;
+		if (!t->has_phase1)
+			return stall(e, t, "depthf ends phase 0, but no phas.i named phase 1");
 		next = t->phase1;
 		break;
 	}
@@ -2326,7 +3104,13 @@ bool sgxemu_usse_describe(uint64_t w, struct sgxemu_usse_form *f)
 		[K_IDF] = SGXEMU_USSE_FORM_IDF, [K_FA44] = SGXEMU_USSE_FORM_FA44,
 		[K_PHAS] = SGXEMU_USSE_FORM_PHAS, [K_BR] = SGXEMU_USSE_FORM_BR,
 		[K_BA] = SGXEMU_USSE_FORM_BA, [K_LAPC] = SGXEMU_USSE_FORM_LAPC,
-		[K_ATST8] = SGXEMU_USSE_FORM_OTHER,
+		[K_ATST8] = SGXEMU_USSE_FORM_OTHER, [K_DEPTHF] = SGXEMU_USSE_FORM_DEPTHF,
+		[K_LOCK] = SGXEMU_USSE_FORM_LOCK, [K_SMOA] = SGXEMU_USSE_FORM_MOE_SET,
+		[K_SMBO] = SGXEMU_USSE_FORM_MOE_SET, [K_IMO] = SGXEMU_USSE_FORM_MOE_ADD,
+		[K_SMR] = SGXEMU_USSE_FORM_SMR, [K_VIS_NOP] = SGXEMU_USSE_FORM_VIS_NOP,
+		[K_LD] = SGXEMU_USSE_FORM_LD, [K_ST] = SGXEMU_USSE_FORM_ST,
+		[K_IMA8] = SGXEMU_USSE_FORM_IMA8, [K_ADIF] = SGXEMU_USSE_FORM_ADIF,
+		[K_ADIFSUM] = SGXEMU_USSE_FORM_ADIFSUM, [K_RLP] = SGXEMU_USSE_FORM_RLP,
 	};
 	struct insn in;
 
@@ -2345,5 +3129,16 @@ bool sgxemu_usse_describe(uint64_t w, struct sgxemu_usse_form *f)
 	f->inv = in.inv;
 	f->link = in.link;
 	f->end = in.end;
+	f->s0 = (struct sgxemu_usse_opnd){ banks[in.s0.bank], in.s0.num };
+	f->release = in.release;
+	f->pdst = (uint8_t)in.pdst;
+	f->size = (uint8_t)in.size;
+	f->moe = in.moe;
+	f->preinc = in.preinc;
+	f->skipinv = in.skipinv;
+	f->postinc = in.postinc;
+	f->moe_bad = in.moe_bad;
+	memcpy(f->moe_val, in.moe_val, sizeof(f->moe_val));
+	f->moe_runs = moe_offsets_run(in.k);
 	return f->kind != SGXEMU_USSE_FORM_OTHER;
 }

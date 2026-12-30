@@ -1,0 +1,36 @@
+pipe-loader: a virtio-gpu card goes to kmsro when virgl is not built (not for upstream yet)
+
+A build without virgl gives virtio_gpu a stub descriptor, which fails
+with "driver missing", so the kmsro fallback never runs. Without virgl,
+send a virtio-gpu card to kmsro, which pairs it with a render-only GPU
+as it does for other displays. The SGX544 emulator's guests use it:
+QEMU's virtio-gpu is the display and the emulated SGX renders.
+
+--- a/src/gallium/auxiliary/pipe-loader/meson.build	2026-12-23 15:43:25.570478186 -0500
++++ b/src/gallium/auxiliary/pipe-loader/meson.build	2026-12-23 15:43:25.586478313 -0500
+@@ -51,6 +51,9 @@
+ if with_gallium_zink
+   renderonly_drivers_c_args += '-DGALLIUM_ZINK'
+ endif
++if with_gallium_virgl
++  renderonly_drivers_c_args += '-DGALLIUM_VIRGL'
++endif
+ 
+ libpipe_loader_static = static_library(
+   'pipe_loader_static',
+--- a/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c	2026-12-23 15:43:25.571478194 -0500
++++ b/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c	2026-12-23 15:43:40.595598152 -0500
+@@ -175,6 +175,13 @@
+ 
+    ddev->dd = get_driver_descriptor(ddev->base.driver_name);
+ 
++#if !defined(GALLIUM_VIRGL)
++   /* Without virgl, a virtio-gpu card is only a display: kmsro pairs it
++    * with a render-only GPU, as it does for any other display. */
++   if (strcmp(ddev->base.driver_name, "virtio_gpu") == 0)
++      ddev->dd = NULL;
++#endif
++
+    /* vgem is a virtual device; don't try using it with kmsro */
+    if (strcmp(ddev->base.driver_name, "vgem") == 0)
+       goto fail;

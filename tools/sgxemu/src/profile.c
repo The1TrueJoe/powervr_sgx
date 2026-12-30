@@ -41,7 +41,7 @@
 		.desc = "virtual SGX544MP" #n ": the per-core formulas, GUESSED past three cores", \
 		.ops = &sgxemu_sgx544_ops,					\
 		.family = SGXEMU_FAMILY_SGX544, .isa = SGXEMU_ISA_USSE2, .bus = SGXEMU_BUS_MMIO, \
-		.cores = (n), .master = true,					\
+		.cores = (n), .pipes = SGX544_PIPES, .master = true,		\
 		.core_id_off = SGX544_CR_CORE_ID, .core_rev_off = SGX544_CR_CORE_REVISION, \
 		.core_id = VIRTUAL_CORE_ID_RAW(n), .core_rev = A31_CORE_REV_RAW, \
 		.master_core_id = VIRTUAL_CORE_ID_RAW(n), .master_core_rev = A31_CORE_REV_RAW, \
@@ -67,6 +67,8 @@
 #define SGX535_CLOCK_HZ			400000000	/* the driver's; the CE4100's own is unknown */
 #define SGX535_CE4100_PCI_DEVICE	0x2e5b		/* sgx535.md "The CE4100 integration" */
 #define SGX_WINDOW_ONE_BANK_BYTES	0x4000		/* PVRSGX_REGS_MIN */
+/* USSE pipes a core: the SGX544's four (g17 reads 0-3, docs/porting/sgx2-spilling.md) */
+#define SGX544_PIPES			4
 #define SGX544_DIR_LISTS		8
 #define SGX545_DIR_LISTS		16
 #define SGX530_DIR_LISTS		1
@@ -83,7 +85,7 @@ static const struct sgxemu_profile profiles[] = {
 		.desc = "Allwinner A31, SGX544MP2 1.1.5 (the Nextway F9X)",
 		.ops = &sgxemu_sgx544_ops,
 		.family = SGXEMU_FAMILY_SGX544, .isa = SGXEMU_ISA_USSE2, .bus = SGXEMU_BUS_MMIO,
-		.cores = 2, .master = true,
+		.cores = 2, .pipes = SGX544_PIPES, .master = true,
 		.core_id_off = SGX544_CR_CORE_ID, .core_rev_off = SGX544_CR_CORE_REVISION,
 		.core_id = A31_CORE_ID_RAW, .core_rev = A31_CORE_REV_RAW,
 		.master_core_id = A31_CORE_ID_RAW, .master_core_rev = A31_CORE_REV_RAW,
@@ -102,7 +104,7 @@ static const struct sgxemu_profile profiles[] = {
 		.ops = &sgxemu_sgx544_ops,
 		.family = SGXEMU_FAMILY_SGX544, .isa = SGXEMU_ISA_USSE2, .bus = SGXEMU_BUS_MMIO,
 		.wrapper = SGXEMU_WRAPPER_TI_OCP,
-		.cores = 1, .master = false,
+		.cores = 1, .pipes = SGX544_PIPES, .master = false,
 		.core_id_off = SGX544_CR_CORE_ID, .core_rev_off = SGX544_CR_CORE_REVISION,
 		.core_id = OMAP4470_CORE_ID_RAW, .core_rev = OMAP4470_CORE_REV_RAW,
 		/* 0x4010 and 0x4014 read 0 (sgx544-omap4470.md) */
@@ -119,7 +121,7 @@ static const struct sgxemu_profile profiles[] = {
 		.desc = "Samsung Exynos 5410, SGX544MP3 (Galaxy S4 GT-I9500): GUESSED from the A31's",
 		.ops = &sgxemu_sgx544_ops,
 		.family = SGXEMU_FAMILY_SGX544, .isa = SGXEMU_ISA_USSE2, .bus = SGXEMU_BUS_MMIO,
-		.cores = 3, .master = true,
+		.cores = 3, .pipes = SGX544_PIPES, .master = true,
 		.core_id_off = SGX544_CR_CORE_ID, .core_rev_off = SGX544_CR_CORE_REVISION,
 		.core_id = MP3_CORE_ID_RAW, .core_rev = MP3_CORE_REV_RAW,
 		.master_core_id = MP3_CORE_ID_RAW, .master_core_rev = MP3_CORE_REV_RAW,
@@ -229,6 +231,11 @@ const char *sgxemu_profile_desc(const struct sgxemu_profile *p)
 unsigned int sgxemu_profile_cores(const struct sgxemu_profile *p)
 {
 	return p->cores;
+}
+
+unsigned int sgxemu_profile_pipes(const struct sgxemu_profile *p)
+{
+	return p->pipes;
 }
 
 uint32_t sgxemu_profile_window_bytes(const struct sgxemu_profile *p)

@@ -20,6 +20,7 @@
  *    channel k; 16-bit formats widened with red in byte 0, as round 47 measured).
  */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "pixel.h"
@@ -36,9 +37,17 @@
 #define T0_MIN_LINEAR_FLAG		BIT(T0_MIN_LINEAR_SHIFT)
 #define T0_MAG_LINEAR_SHIFT		12
 #define T0_MAG_LINEAR_FLAG		BIT(T0_MAG_LINEAR_SHIFT)
-#define T0_B17_26_MASK			GENMASK(26, 17)
-#define   T0_B17_26_VAL_NO_MIPS		0x3ff
-#define   T0_B17_26_VAL_MIPS		0x3fc
+/*
+ * The last level read, counted from T1's size, or no mipmaps, and the level of detail's bias,
+ * (field - 63) / 8 (hardware 2026-12-27, mesa/tests/sgx_lodfield.c on the A31: a last level of 0
+ * to 7 of an eight-level chain and of 8 to 14, the whole chain; a bias field of 31 reads four
+ * levels down). The chain's place in memory is the whole one's whatever the last level is.
+ */
+#define T0_LAST_LEVEL_MASK		GENMASK(20, 17)
+#define   T0_LAST_LEVEL_VAL_NO_MIPS	15
+#define T0_LOD_BIAS_MASK		GENMASK(26, 21)
+#define   T0_LOD_BIAS_VAL_NONE		63
+#define T0_LOD_BIAS_STEPS		8.0f	/* a level */
 #define T0_PITCH_LOW_MASK		GENMASK(11, 9)
 #define T0_PITCH_REST_MASK		GENMASK(26, 17)
 #define T0_PITCH_LOW_BITS		3
@@ -63,6 +72,13 @@
 #define   T1_FORMAT_VAL_F32F32		0x1e
 #define   T1_FORMAT_VAL_UNORM16		0x09
 #define   T1_FORMAT_VAL_UNORM16X2	0x0f
+/* (hardware, sgx544-a31.md "The sweep": each code's fields, channel 0 the lowest, and that all of
+ * these filter) */
+#define   T1_FORMAT_VAL_SNORM16		0x0a
+#define   T1_FORMAT_VAL_SNORM16X2	0x10
+#define   T1_FORMAT_VAL_UNORM10X3_2	0x0e
+#define   T1_FORMAT_VAL_RGB9E5		0x19
+#define   T1_FORMAT_VAL_R11G11B10F	0x1a
 #define T1_LAYOUT_MASK			GENMASK(31, 29)
 #define   T1_LAYOUT_VAL_2D		0	/* twiddled */
 #define   T1_LAYOUT_VAL_CUBE		2
@@ -85,6 +101,22 @@
 #define F32_BYTES			4
 #define UNORM16_BYTES			2
 #define UNORM16_MAX			65535.0f
+#define SNORM16_MAX			32767.0f
+#define UNORM10_R_MASK			GENMASK(9, 0)
+#define UNORM10_G_MASK			GENMASK(19, 10)
+#define UNORM10_B_MASK			GENMASK(29, 20)
+#define UNORM10_A_MASK			GENMASK(31, 30)
+#define RGB9E5_R_MASK			GENMASK(8, 0)
+#define RGB9E5_G_MASK			GENMASK(17, 9)
+#define RGB9E5_B_MASK			GENMASK(26, 18)
+#define RGB9E5_E_MASK			GENMASK(31, 27)
+#define RGB9E5_BIAS			24	/* the exponent's 15 and the mantissa's 9 bits */
+#define F11_R_MASK			GENMASK(10, 0)
+#define F11_G_MASK			GENMASK(21, 11)
+#define F11_B_MASK			GENMASK(31, 22)
+/* an 11- or 10-bit float as a half: its mantissa's missing low bits */
+#define F11_TO_F16_SHIFT		4
+#define F10_TO_F16_SHIFT		5
 #define F16_SIGN_SHIFT			15
 #define F16_SIGN_FLAG			BIT(F16_SIGN_SHIFT)
 #define F16_EXP_MASK			GENMASK(14, 10)
@@ -186,11 +218,15 @@
 #define TEX_COORD_MANTISSA_BITS		15
 #define TEX_SUBTEXEL_BITS		6
 #define TEX_SUBTEXEL_STEPS		((float)(1u << TEX_SUBTEXEL_BITS))
+/* a filtered channel rounded half up to a byte value (f32_ret_quantized, u8_half_up) */
+#define TEX_F32_RET_HALF		0.5f
 
 struct tex {
 	unsigned int w, h, pw, ph, bytes, layout, fmt, select, pitch;
 	uint32_t base, t0;
 	bool mips, cube, etc1;
+	unsigned int last_level;
+	float bias;
 	enum sgxemu_req req;		/* whose directory the texels are read through */
 	int face;			/* a cube read's face, or TEX_FACE_NONE */
 	uint32_t face0, face_bytes;	/* face 0's base, and the bytes from one face to the next */
@@ -214,6 +250,19 @@ static unsigned int log2u(unsigned int n)
 	while ((1u << (l + 1)) <= n)
 		l++;
 	return l;
+}
+
+/* a side as the texture unit's LOD counts it (sgxemu_tex544_sample): the power of two at or below
+ * it, doubled when the bit below its top one is set */
+#define LOD_SIZE_ROUND_BITS		1	/* the bit below the top one decides */
+static unsigned int lod_size(unsigned int n)
+{
+	unsigned int top;
+
+	if (!n)
+		return 1;
+	top = 1u << (31 - __builtin_clz(n));
+	return top > 1 && (n & (top >> LOD_SIZE_ROUND_BITS)) ? top << 1 : top;
 }
 
 static size_t twiddle(unsigned int x, unsigned int y, unsigned int pw, unsigned int ph)
@@ -253,6 +302,13 @@ static int fmt_bytes(unsigned int fmt)
 		return UNORM16_BYTES;
 	case T1_FORMAT_VAL_UNORM16X2:
 		return 2 * UNORM16_BYTES;
+	case T1_FORMAT_VAL_SNORM16:
+		return UNORM16_BYTES;
+	case T1_FORMAT_VAL_SNORM16X2:
+	case T1_FORMAT_VAL_UNORM10X3_2:
+	case T1_FORMAT_VAL_RGB9E5:
+	case T1_FORMAT_VAL_R11G11B10F:
+		return 2 * UNORM16_BYTES;
 	}
 	return -1;
 }
@@ -270,6 +326,15 @@ static float f16_to_f32(uint16_t h)
 	else
 		v = ldexpf((float)m, 1 - F16_EXP_BIAS - F16_MANT_BITS);
 	return (h & F16_SIGN_FLAG) ? -v : v;
+}
+
+/* v rounded to a half's 11 significant bits (a 10-bit unorm's return) */
+static float f16_round(float v)
+{
+	int exp;
+	float m = frexpf(v, &exp);
+
+	return ldexpf(rintf(ldexpf(m, F16_MANT_BITS + 1)), exp - (F16_MANT_BITS + 1));
 }
 
 static int parse(struct sgxemu *e, const uint32_t t[SGXEMU_PDS_DOUTT_WORDS], struct tex *x)
@@ -304,7 +369,9 @@ static int parse(struct sgxemu *e, const uint32_t t[SGXEMU_PDS_DOUTT_WORDS], str
 		x->layout = T1_LAYOUT_VAL_2D;	/* each face a twiddled chain */
 		/* fall through */
 	case T1_LAYOUT_VAL_2D:
-		x->mips = FIELD_GET(T0_B17_26_MASK, x->t0) == T0_B17_26_VAL_MIPS;
+		x->last_level = FIELD_GET(T0_LAST_LEVEL_MASK, x->t0);
+		x->mips = x->last_level != T0_LAST_LEVEL_VAL_NO_MIPS;
+		x->bias = ((float)FIELD_GET(T0_LOD_BIAS_MASK, x->t0) - T0_LOD_BIAS_VAL_NONE) / T0_LOD_BIAS_STEPS;
 		break;
 	case T1_LAYOUT_VAL_LINEAR:
 		x->pitch = (x->w + LINEAR_PITCH_ROUND_TEXELS - 1) / LINEAR_PITCH_ROUND_TEXELS *
@@ -356,6 +423,26 @@ static void level_units(const struct tex *t, unsigned int lv, unsigned int *uw, 
 	}
 	*uw = pw;
 	*uh = ph;
+}
+
+/*
+ * ... and the units of level lv's own size, padded: its squares are twiddled as a texture of that
+ * size, though it starts where the chain above it ends (hardware 2026-12-27, our driver's
+ * mesa/tests/sgx_npotlevels.c: 57 x 44's level 4, 3 x 2 with the chain's room for 4 x 4, is read in a
+ * 4 x 2's order)
+ */
+static void level_own_units(const struct tex *t, unsigned int lv, unsigned int *uw, unsigned int *uh)
+{
+	unsigned int w = t->w >> lv, h = t->h >> lv;
+
+	w = pad(w ? w : 1);
+	h = pad(h ? h : 1);
+	if (t->etc1) {
+		w = (w + ETC1_BLOCK_TEXELS - 1) / ETC1_BLOCK_TEXELS;
+		h = (h + ETC1_BLOCK_TEXELS - 1) / ETC1_BLOCK_TEXELS;
+	}
+	*uw = w;
+	*uh = h;
 }
 
 static int clamp255(int v)
@@ -425,7 +512,7 @@ static int texel(struct sgxemu *e, unsigned int core, const struct tex *t, unsig
 			level_units(t, l, &pw, &ph);
 			at += (size_t)pw * ph * t->bytes;
 		}
-		level_units(t, lv, &pw, &ph);
+		level_own_units(t, lv, &pw, &ph);
 		if (t->etc1) {
 			ux /= ETC1_BLOCK_TEXELS;
 			uy /= ETC1_BLOCK_TEXELS;
@@ -494,6 +581,12 @@ static int texel(struct sgxemu *e, unsigned int core, const struct tex *t, unsig
 				c[k] = hv[k];
 			if (t->select == T3_SELECT_VAL_ONE_BGR)
 				c[3] = 1.0f;
+		} else if (t->select == T3_SELECT_VAL_RGBA) {
+			/* (R16F and RG16F: as stored; what the texel lacks as the 8-bit formats) */
+			c[0] = hv[0];
+			c[1] = t->fmt == T1_FORMAT_VAL_F16F16 ? hv[1] : 0.0f;
+			c[2] = 0.0f;
+			c[3] = 1.0f;
 		} else if (t->fmt == T1_FORMAT_VAL_F16F16) {
 			c[0] = c[1] = c[2] = hv[0];
 			c[3] = hv[1];
@@ -514,6 +607,45 @@ static int texel(struct sgxemu *e, unsigned int core, const struct tex *t, unsig
 			c[k] = (float)(b[UNORM16_BYTES * k] |
 				       b[UNORM16_BYTES * k + 1] << BYTE_BITS) / UNORM16_MAX;
 		return 0;
+	case T1_FORMAT_VAL_SNORM16:
+	case T1_FORMAT_VAL_SNORM16X2:
+		c[0] = c[1] = c[2] = 0.0f;
+		c[3] = 1.0f;
+		for (unsigned int k = 0; k < t->bytes / UNORM16_BYTES; k++) {
+			float n = (float)(int16_t)(b[UNORM16_BYTES * k] |
+						   b[UNORM16_BYTES * k + 1] << BYTE_BITS) / SNORM16_MAX;
+
+			c[k] = n < -1.0f ? -1.0f : n;	/* model: -32768 as GL has it */
+		}
+		return 0;
+	case T1_FORMAT_VAL_UNORM10X3_2: {
+		const float max = (float)FIELD_MAX(UNORM10_R_MASK);
+		const bool swap = t->select == T3_SELECT_VAL_PACKED16;
+
+		c[swap ? 2 : 0] = f16_round((float)FIELD_GET(UNORM10_R_MASK, v) / max);
+		c[1] = f16_round((float)FIELD_GET(UNORM10_G_MASK, v) / max);
+		c[swap ? 0 : 2] = f16_round((float)FIELD_GET(UNORM10_B_MASK, v) / max);
+		c[3] = f16_round((float)FIELD_GET(UNORM10_A_MASK, v) / (float)FIELD_MAX(UNORM10_A_MASK));
+		return 0;
+	}
+	case T1_FORMAT_VAL_RGB9E5: {
+		const int exp = (int)FIELD_GET(RGB9E5_E_MASK, v) - RGB9E5_BIAS;
+
+		c[0] = ldexpf((float)FIELD_GET(RGB9E5_R_MASK, v), exp);
+		c[1] = ldexpf((float)FIELD_GET(RGB9E5_G_MASK, v), exp);
+		c[2] = ldexpf((float)FIELD_GET(RGB9E5_B_MASK, v), exp);
+		c[3] = 1.0f;
+		return 0;
+	}
+	case T1_FORMAT_VAL_R11G11B10F: {
+		const bool swap = t->select == T3_SELECT_VAL_PACKED16;
+
+		c[swap ? 2 : 0] = f16_to_f32((uint16_t)(FIELD_GET(F11_R_MASK, v) << F11_TO_F16_SHIFT));
+		c[1] = f16_to_f32((uint16_t)(FIELD_GET(F11_G_MASK, v) << F11_TO_F16_SHIFT));
+		c[swap ? 0 : 2] = f16_to_f32((uint16_t)(FIELD_GET(F11_B_MASK, v) << F10_TO_F16_SHIFT));
+		c[3] = 1.0f;
+		return 0;
+	}
 	case T1_FORMAT_VAL_F32:
 	case T1_FORMAT_VAL_F32F32:
 		c[0] = c[1] = c[2] = 0.0f;
@@ -862,21 +994,31 @@ int sgxemu_tex544_sample(struct sgxemu *e, unsigned int core,
 		 * on the tablet with the driver's repeat words) */
 		tc = &face_tc;
 	}
+	if (t.mips && levels > t.last_level + 1)
+		levels = t.last_level + 1;
 	if (tc->lod_known) {
 		lod = tc->lod;
 	} else if (tc->derivs) {
-		/* an NPOT 2D mipmap's LOD is the padded size's (hardware 2026-12-21, npotseam: a
-		 * NEAREST_MIPMAP_LINEAR read of 63 x 57 mixes the next level in by about
-		 * log2(64 / 57) more than GL along t; our driver's sgx_compiler.h SGX_NPOT_LOD) */
-		const bool padded = t.mips && !t.cube;
-		const float lw = (float)(padded ? t.pw : t.w), lh = (float)(padded ? t.ph : t.h);
+		/*
+		 * an NPOT 2D mipmap's LOD is that of each side rounded to a power of two, up when the
+		 * bit below its top one is set, else down (hardware: npotseam 2026-12-21, a
+		 * NEAREST_MIPMAP_LINEAR read of 63 x 57 mixes the next level in by about log2(64 / 57)
+		 * more than GL along t; gl11g 2026-12-29, arrlvl on the S4 and the A31: 57 x 44 and
+		 * 44 x 57 under CLAMP_TO_EDGE read level 0 at 1 and 0.85 times the level's size and
+		 * level 1 at 0.75 and 0.7, and with t alone at 0.6 level 0, where 64 x 64 reads level 1:
+		 * 57 counts as 64 and 44 as 32). The rule fits every probe; a side between 1.41 and
+		 * 1.5 times a power of two, where rounding log2 would go the other way, is not tried.
+		 * Our driver's sgx_compiler.h SGX_NPOT_LOD
+		 */
+		const bool npot_mip = t.mips && !t.cube;
+		const float lw = (float)(npot_mip ? lod_size(t.w) : t.w), lh = (float)(npot_mip ? lod_size(t.h) : t.h);
 		float sx = hypotf(tc->dudx * lw, tc->dvdx * lh);
 		float sy = hypotf(tc->dudy * lw, tc->dvdy * lh);
 		float s = sx > sy ? sx : sy;
 
 		lod = s > 0.0f ? log2f(s) : -INFINITY;
 	}
-	lod += tc->bias;
+	lod += tc->bias + t.bias;
 	if (lod <= 0.0f || levels == 1) {
 		/* magnified (or one level): the magnification filter at level 0, minified the min one */
 		return filter(e, core, &t, 0, lod <= 0.0f ? mag_lin : min_lin, tc->u, tc->v, c);
@@ -898,6 +1040,24 @@ int sgxemu_tex544_sample(struct sgxemu *e, unsigned int core,
 	return 0;
 }
 
+/*
+ * A packed U8 return (a texel that is the color, a PDS sample's): each filtered channel rounded
+ * half up too. GUESS (superopt9, 2026-12-28, the same em run): c3-tx_nd_zw's 126.5 came back 127 on
+ * every pixel of the A31, where nearest-even gives 126. SGXEMU_TEX_F32_EXACT=1 also restores
+ * nearest-even here (the model before).
+ */
+static bool u8_half_up(void)
+{
+	static int exact = -1;
+
+	if (exact < 0) {
+		const char *v = getenv("SGXEMU_TEX_F32_EXACT");
+
+		exact = v && atoi(v) != 0;
+	}
+	return !exact;
+}
+
 uint32_t sgxemu_tex544_pack_u8(const float c[SGXEMU_TEX_CHANNELS])
 {
 	uint32_t v = 0;
@@ -905,7 +1065,8 @@ uint32_t sgxemu_tex544_pack_u8(const float c[SGXEMU_TEX_CHANNELS])
 	for (unsigned int k = 0; k < SGXEMU_TEX_CHANNELS; k++) {
 		float x = c[k] < 0.0f ? 0.0f : c[k] > 1.0f ? 1.0f : c[k];
 
-		v |= ((uint32_t)lrintf(x * U8_MAX_VAL) & BYTE_MASK) << (BYTE_BITS * k);
+		v |= ((uint32_t)(u8_half_up() ? floorf(x * U8_MAX_VAL + TEX_F32_RET_HALF)
+					       : lrintf(x * U8_MAX_VAL)) & BYTE_MASK) << (BYTE_BITS * k);
 	}
 	return v;
 }
@@ -962,6 +1123,29 @@ static uint16_t f16_bits(float f)
 	}
 }
 
+/*
+ * A dependent read's four-F32 return of an RGBA8888 texel (a LINEAR one too): the filtered channel
+ * rounded to a whole byte value, half up, before it is handed back as a float (0-255, or 0-1 with
+ * T3's normalize bit). GUESS (superopt9, 2026-12-28, the superopt9 run's em): on the
+ * A31 every pixel of c3-tx_nd_zw (a read at (0.75, 1.0): channels of 191.5, 126.5 and 127.5 between
+ * the taps) came back 192, 127 and 128, and c3-tx_dep_chain's second read lands where a first
+ * texel of 128, not 127.5, puts it; the exact value gave 126 and the wrong texel. Only half-texel
+ * cases were seen, so half up against nearest-even is settled by 126.5 -> 127 alone; other formats
+ * are not covered (they stay exact). SGXEMU_TEX_F32_EXACT=1: the exact value (the model before).
+ */
+
+static bool f32_ret_quantized(const uint32_t words[SGXEMU_PDS_DOUTT_WORDS])
+{
+	static int exact = -1;
+
+	if (exact < 0) {
+		const char *v = getenv("SGXEMU_TEX_F32_EXACT");
+
+		exact = v && atoi(v) != 0;
+	}
+	return !exact && FIELD_GET(T1_FORMAT_MASK, words[TEX_WORD_T1]) == T1_FORMAT_VAL_RGBA8888;
+}
+
 void sgxemu_tex544_put(const uint32_t words[SGXEMU_PDS_DOUTT_WORDS], const float c[SGXEMU_TEX_CHANNELS],
 		       unsigned int regs, uint32_t *out)
 {
@@ -973,14 +1157,32 @@ void sgxemu_tex544_put(const uint32_t words[SGXEMU_PDS_DOUTT_WORDS], const float
 			out[k] = (uint32_t)f16_bits(c[2 * k] * scale) |
 				 (uint32_t)f16_bits(c[2 * k + 1] * scale) << F16_HALF_BITS;
 		return;
-	case SGXEMU_TEX_RET_F32_REGS:
+	case SGXEMU_TEX_RET_F32_REGS: {
+		const bool q = f32_ret_quantized(words);
+
 		for (unsigned int k = 0; k < SGXEMU_TEX_RET_F32_REGS; k++) {
 			float f = c[k] * scale;
 
+			if (q)
+				f = floorf(c[k] * U8_MAX_VAL + TEX_F32_RET_HALF) * (scale / U8_MAX_VAL);
 			memcpy(&out[k], &f, sizeof(f));
 		}
 		return;
+	}
 	default:
+		/*
+		 * One register from a one-channel 32-bit word (0x12): the word as it is, not packed
+		 * into bytes. The driver loads a target drawn a plane a channel (R32/RG32/RGBA32,
+		 * the 16-bit integers) back into its tile with such a read (sgx544_load_program's
+		 * smp.2d, sgx_resource.c target_load544); on the A31, S4 and Fire the scissored
+		 * clears and later passes keep the plane's other pixels (fbo.color.clear.rg16i and
+		 * rgba32i, read_pixels rgba_int pass there), which a byte pack of the word would
+		 * have zeroed (hardware, census 2026-12-29; the PC failed them until this)
+		 */
+		if (FIELD_GET(T1_FORMAT_MASK, words[TEX_WORD_T1]) == T1_FORMAT_VAL_F32) {
+			memcpy(&out[0], &c[0], sizeof(out[0]));
+			return;
+		}
 		out[0] = sgxemu_tex544_pack_u8(c);
 		return;
 	}

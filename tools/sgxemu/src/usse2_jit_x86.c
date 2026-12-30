@@ -73,6 +73,7 @@
 #define X86_OP_GRP1_IMM8B	0x80u	/* /7 cmp r/m8, imm8 */
 #define X86_GRP1_ADD		0u
 #define X86_GRP1_OR		1u
+#define X86_GRP1_AND		4u
 #define X86_GRP1_CMP		7u
 #define X86_OP_GRP2_IMM8	0xc1u	/* /0 rol, /4 shl, /5 shr, /7 sar */
 #define X86_GRP2_ROL		0u
@@ -149,6 +150,12 @@
 #define X86_INSN_BYTES		8u
 /* pred3 numbers up to this one test a flag set, the later ones a flag clear */
 #define X86_PRED_LAST_PLAIN	4u
+#define X86_MOE_VAL_BITS	16u	/* each of the task's moe_off */
+
+_Static_assert(JIT_X86_MOE_OPERANDS == SGXEMU_MOE_OPERANDS, "the MOE's operands");
+_Static_assert(sizeof(((struct sgxemu_task *)0)->moe_off) == sizeof(uint64_t),
+	       "the MOE's offsets in one 64-bit store");
+_Static_assert(sizeof(bool) == 1, "a task's flag in one byte");
 
 struct jit_x86 {
 	uint8_t *buf;
@@ -828,6 +835,37 @@ jit_x86_stretch jit_x86_compile(struct jit_x86 *x, uint32_t pc, const struct jit
 			       offsetof(struct sgxemu_task, ran_fa44));
 			b1(&o, 1);
 			break;
+		case JIT_X86_RELEASE:
+			/* usse2.c lock_release(): the bit, the quad and the tasks cleared */
+			mem_op(&o, 0, X86_OP_GRP1_IMM32, X86_GRP1_AND, X86_EBX,
+			       offsetof(struct sgxemu, locks_held));
+			b4(&o, ~(uint32_t)BIT(op->s2.num));
+			mem_op(&o, X86_REX_W_FLAG, X86_OP_MOV_IMM_RM, 0, X86_EBX,
+			       offsetof(struct sgxemu, lock_quad) + sizeof(uint64_t) * op->s2.num);
+			b4(&o, 0);
+			mem_op(&o, 0, X86_OP_MOV_IMM_RM, 0, X86_EBX,
+			       offsetof(struct sgxemu, lock_tasks) + sizeof(uint32_t) * op->s2.num);
+			b4(&o, 0);
+			break;
+		case JIT_X86_MOE_SET: {
+			/* usse2.c moe_offsets_set(): the four offsets, and whether any is set */
+			uint64_t v = 0;
+			bool on = false;
+
+			for (unsigned int i = 0; i < JIT_X86_MOE_OPERANDS; i++) {
+				v |= (uint64_t)(uint16_t)op->moe_val[i] << (X86_MOE_VAL_BITS * i);
+				on |= op->moe_val[i] != 0;
+			}
+			b1(&o, X86_REX | X86_REX_W_FLAG);
+			b1(&o, X86_OP_MOV_IMM64 + X86_EAX);
+			b8(&o, v);
+			mem_op(&o, X86_REX_W_FLAG, X86_OP_MOV_STORE, X86_EAX, X86_R12,
+			       offsetof(struct sgxemu_task, moe_off));
+			mem_op(&o, 0, X86_OP_MOV_IMM8_RM, 0, X86_R12,
+			       offsetof(struct sgxemu_task, moe_off_on));
+			b1(&o, on);
+			break;
+		}
 		case JIT_X86_LIMM:
 			skip = pred_skip(&o, op->pred);
 			store_imm(&o, &op->d, 0, op->s2.num);

@@ -36,6 +36,10 @@
  * full speed to a window of 48, then words at TIME_OCC_SLOW_WORD_MUL and each sample its
  * exposed latency, a window that is a multiple of 32 registers slower again, and a long
  * program slower only past 48. Without it the estimate is as before.
+ *
+ * SGXEMU_TIME_SA=1 (with SGXEMU_TIME) adds what each fma and two-lane falu word's sa operands
+ * cost past the word, as measured (C 2026-12-28, usse2_float.c sa_cost()):
+ * 0.06 to 0.29 of a word by the operands' places. Without it they cost nothing, as before.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +51,13 @@
 
 /* a pixel word on one core, in ns: 0.40 ms a word over 1024 x 768 on both cores (the regsweep) */
 #define TIME_PIXEL_WORD_NS		1.0173
+/*
+ * The pipes a core of the fitted part has (the SGX544's four): a profile with more
+ * (struct sgxemu_profile.pipes) runs as many more instances side by side,
+ * so its pixel word costs the fitted one x TIME_FIT_PIPES / pipes. A GUESS: no part with
+ * another count has been timed.
+ */
+#define TIME_FIT_PIPES			4u
 /* fitted: words of a pixel's task that cost nothing (they overlap its start or its emit) */
 #define TIME_FREE_PIXEL_WORDS		2.40
 /* the window steps (usse_sim.py COST_*) */
@@ -97,6 +108,9 @@
  * notes' 128, not measured between 79 and 135 words.
  */
 #define TIME_OCC_ENV			"SGXEMU_TIME_OCC"
+/* SGXEMU_TIME_SA=1: the sa operand reads (struct sgxemu_task_time sa_cost, hundredths of a word) */
+#define TIME_SA_ENV			"SGXEMU_TIME_SA"
+#define TIME_SA_COST_PER_WORD		100.0
 #define TIME_OCC_FAST_WINDOW_REGS	48u
 #define TIME_OCC_SLOW_WORD_MUL		1.89
 #define TIME_OCC_SLOW_SAMPLE_WORDS	10.2
@@ -122,6 +136,7 @@ struct time_shade {
 	unsigned int doutis, iter_samples;
 	int prog;			/* its entry in the render's programs, or -1 */
 	bool occ;			/* SGXEMU_TIME_OCC: the measured window model */
+	bool sa;			/* SGXEMU_TIME_SA: the sa operand reads */
 };
 
 /* a pixel program's part of a render (SGXEMU_TIME=2) */
@@ -155,6 +170,7 @@ struct time_sums {
 struct sgxemu_time {
 	int level;
 	bool occ;			/* SGXEMU_TIME_OCC */
+	bool sa;			/* SGXEMU_TIME_SA */
 	struct time_shade sh;
 	/* the tile running: its opaque pixels not yet shaded, its pixels' and store's parts */
 	struct time_px pend[SGXEMU_TILE_PIXELS];
@@ -187,7 +203,10 @@ void sgxemu_time_create(struct sgxemu *e)
 		const char *o = getenv(TIME_OCC_ENV);
 
 		e->time->level = level;
+		const char *sa = getenv(TIME_SA_ENV);
+
 		e->time->occ = o && atoi(o) > 0;
+		e->time->sa = sa && atoi(sa) > 0;
 	}
 }
 
@@ -252,6 +271,7 @@ void sgxemu_time_shade(struct sgxemu *e, unsigned int pass, bool background, uin
 	};
 	tm->sh.prog = tm->level >= TIME_LEVEL_PROGRAMS ? prog_of(tm, pc) : -1;
 	tm->sh.occ = tm->occ;
+	tm->sh.sa = tm->sa;
 }
 
 /* SGXEMU_TIME_OCC: the window's part as the 2026-12-26 sweeps measured it */
@@ -274,6 +294,9 @@ static double pixel_units(const struct time_shade *sh, const struct sgxemu_task_
 	double units = c->words + TIME_FOUR_LANE_EXTRA_WORDS * c->four_lane +
 		       TIME_SAMPLE_EXTRA_WORDS * c->samples + TIME_SCALAR_EXTRA_WORDS * c->scalar +
 		       TIME_ITER_SAMPLE_WORDS * sh->iter_samples;
+
+	if (sh->sa)
+		units += c->sa_cost / TIME_SA_COST_PER_WORD;
 
 	if (sh->doutis > TIME_FREE_DOUTIS)
 		units += TIME_DOUTI_WORDS * (sh->doutis - TIME_FREE_DOUTIS);
@@ -306,6 +329,15 @@ static void commit(struct sgxemu_time *tm, struct time_px *p)
 	p->ns = 0.0;
 }
 
+/* a pixel word's time on one of the profile's cores */
+static double pixel_word_ns(const struct sgxemu *e)
+{
+	unsigned int pipes = e->p->pipes ? e->p->pipes : TIME_FIT_PIPES;
+
+	return pipes == TIME_FIT_PIPES ? TIME_PIXEL_WORD_NS
+				       : TIME_PIXEL_WORD_NS * TIME_FIT_PIPES / pipes;
+}
+
 /* model: an opaque object's pixels wait for the hidden-surface removal; any other pass's
  * are shaded at once, and first whatever opaque pixel waited under them */
 #define TIME_PASS_OPAQUE		0u
@@ -318,7 +350,7 @@ void sgxemu_time_pixel(struct sgxemu *e, unsigned int i, const struct sgxemu_tas
 	if (!tm || !tm->sh.on || i >= SGXEMU_TILE_PIXELS)
 		return;
 	px.units = pixel_units(&tm->sh, &t->time);
-	px.ns = px.units * TIME_PIXEL_WORD_NS;
+	px.ns = px.units * pixel_word_ns(e);
 	px.samples = t->time.samples + tm->sh.iter_samples;
 	px.background = tm->sh.background;
 	tm->words += t->time.words;
@@ -357,7 +389,7 @@ void sgxemu_time_helper(struct sgxemu *e, const struct sgxemu_task *t)
 	/* model: a quad's uncovered pixels run in its instances beside the covered ones */
 	units = pixel_units(&tm->sh, &t->time);
 	tm->helper_units += units;
-	tm->tile_pixel_ns += units * TIME_PIXEL_WORD_NS;
+	tm->tile_pixel_ns += units * pixel_word_ns(e);
 }
 
 void sgxemu_time_object(struct sgxemu *e)

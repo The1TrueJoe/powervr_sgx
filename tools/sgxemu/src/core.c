@@ -232,6 +232,10 @@ void sgxemu_power_on(struct sgxemu *e)
 	for (unsigned int c = 0; c < SGX_MAX_CORES; c++)
 		e->event_timer_next_ns[c] = UINT64_MAX;
 	edm_reset(e);
+	/* only the power-up frees a held lock, not the soft reset (edm_reset()) */
+	e->locks_held = 0;
+	memset(e->lock_quad, 0, sizeof(e->lock_quad));
+	memset(e->lock_tasks, 0, sizeof(e->lock_tasks));
 	for (unsigned int c = 0; c < SGX_MAX_CORES; c++)
 		for (unsigned int i = 0; i < SGXEMU_IDX_REGS; i++)
 			e->idx[c][i] = SGXEMU_IDX_POWER_ON_RAW;

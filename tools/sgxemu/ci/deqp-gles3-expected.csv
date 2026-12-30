@@ -1,0 +1,27 @@
+# each case's status on the tablet (2026-12-23, the driver at 07557fbe)
+dEQP-GLES3.functional.shaders.linkage.varying.basic_types.float,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.basic_types.vec4,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.basic_types.int,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.basic_types.ivec2,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.basic_types.ivec3,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.basic_types.ivec4,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.basic_types.uint,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.basic_types.uvec2,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.basic_types.uvec3,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.basic_types.uvec4,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.struct.int,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.struct.ivec2,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.struct.ivec3,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.struct.ivec4,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.struct.uint,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.struct.uvec2,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.struct.uvec3,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.struct.uvec4,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.struct.float_uvec2_vec3,Pass
+dEQP-GLES3.functional.shaders.linkage.varying.interpolation.flat,Pass
+dEQP-GLES3.functional.rasterization.flatshading.triangles,Pass
+dEQP-GLES3.functional.rasterization.flatshading.triangle_strip,Pass
+dEQP-GLES3.functional.rasterization.flatshading.triangle_fan,Pass
+dEQP-GLES3.functional.rasterization.flatshading.lines,Pass
+dEQP-GLES3.functional.rasterization.flatshading.line_strip,Pass
+dEQP-GLES3.functional.rasterization.flatshading.line_loop,Pass

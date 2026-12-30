@@ -28,7 +28,8 @@
  *  - a vertex program's DOUTU (condition 3) always runs;
  *  - the terminate frame's update entries (indices 2-7) run their PDS only;
  *  - near and far clipping follow GL (-w <= z <= w), since dEQP passes on the
- *    hardware; the clip against x and y is the 3D's (it draws within the tile);
+ *    hardware; the clip against x and y is the 3D's (it draws within the tile),
+ *    but for the window range's end at 3072 (bin());
  *  - ISPA's object type bits are left as the block has them (triangles only).
  */
 #include <stdlib.h>
@@ -121,7 +122,15 @@
 #define LINE_ENDS			2
 #define QUAD_CORNERS			4
 #define LINE_HALF_WIDTH			0.5f	/* GL's 1-px line */
+/* ISP A b28-31: a line's width in whole pixels less one (hardware, A31 and Fire, 2026-12-28: 3
+ * draws a line 4 pixels across, horizontal and vertical; a wide line is the same x- or y-major
+ * parallelogram as a 1-px one, its width across the minor axis) */
+#define ISPA_LINE_SIZE_MASK		GENMASK(31, 28)
+#define ISPA_LINE_SIZE_BIAS		1u
 #define POINT_HALF			0.5f
+#define POINT_VIS_SET_NUDGE		0.0625f	/* any part of a pixel: past the tie */
+#define ISPA_VIS_SET_SHIFT		18
+#define ISPA_VIS_SET_FLAG		BIT(ISPA_VIS_SET_SHIFT)
 /* the TSP sizes word: 3 bits a set from set 0 */
 #define TSP_SET_BITS			3
 #define TSP_SET_MASK			GENMASK(2, 0)
@@ -195,10 +204,17 @@ struct sgxemu_ta_task {
 	struct ta_vertex *v;			/* a vertex task: its outputs */
 };
 
+#define TA_GROUP_VERTICES	4u
+
 struct sgxemu_ta {
 	struct ta_state st;
 	struct sgxemu_ta_scene scene;
 	unsigned int out_dwords;		/* the output select's dwords */
+	/* the vertices that run together, as they come in a draw (model: a vertex met again after
+	 * its group is over runs alone; the hardware keeps it) */
+	uint32_t group[TA_GROUP_VERTICES];
+	unsigned int n_group;
+	struct sgxemu_lead lead;
 };
 
 static float f32(uint32_t u)
@@ -280,7 +296,13 @@ static void block(struct sgxemu_ta *ta, const uint32_t *o, unsigned int n)
 		s->ispb[0] = TAKE();
 	if (hdr & BLK_HDR_ISPC_FLAG)
 		s->ispc[0] = TAKE();
-	s->two_faced = hdr & BLK_HDR_ISPA2_FLAG;
+	/* the second face's groups stay with the first's: a block without ISP words (the driver's
+	 * PDS-only block for a draw whose ISP state is the last one's) keeps them both (hardware, A31,
+	 * 2026-12-28: a two-sided stencil draw after an off-screen one with the same ISP words,
+	 * pipeline.monolithic.extended_dynamic_state.*.stencil_state_extra_pipeline_face_front_*,
+	 * applies its front face's stencil op) */
+	if (hdr & BLK_HDR_ISPA_FLAG)
+		s->two_faced = hdr & BLK_HDR_ISPA2_FLAG;
 	if (hdr & BLK_HDR_ISPA2_FLAG)
 		s->ispa[1] = TAKE();
 	if (hdr & BLK_HDR_ISPB2_FLAG)
@@ -342,7 +364,8 @@ bool sgxemu_ta_emit(struct sgxemu *e, struct sgxemu_task *t)
 
 /* A PDS program of the TA, then its task (unless @pds_only); false on a failure. */
 static bool program(struct sgxemu *e, uint32_t addr, unsigned int data_words, uint32_t in0,
-		    struct sgxemu_ta_task *tt, bool pds_only, struct sgxemu_pds_out *out)
+		    struct sgxemu_ta_task *tt, bool pds_only, struct sgxemu_pds_out *out,
+		    struct sgxemu_lead *lead, bool leads)
 {
 	const uint32_t in[2] = { in0, 0 };
 	struct sgxemu_task t;
@@ -355,8 +378,10 @@ static bool program(struct sgxemu *e, uint32_t addr, unsigned int data_words, ui
 	memset(&t, 0, sizeof(t));
 	t.core = 0;
 	t.ta = tt;
+	t.lead = lead;
+	t.leads = leads;
 	t.pc = sgxemu_pds544_doutu_pc(e, 0, out->doutu[0], true);
-	t.code_base = sgxemu_code_base(e, 0, 0);
+	t.code_base = sgxemu_pds544_doutu_base(e, 0, out->doutu[0]);
 	memcpy(t.pa, out->pa, sizeof(t.pa));
 	e->stats.vertex_tasks++;
 	if (!sgxemu_usse_run(e, &t, TASK_BUDGET) || t.failed)
@@ -367,6 +392,22 @@ static bool program(struct sgxemu *e, uint32_t addr, unsigned int data_words, ui
 		return false;
 	}
 	return true;
+}
+
+/* @index's place in the group it runs in, or TA_GROUP_VERTICES: alone */
+static unsigned int group_place(struct sgxemu_ta *ta, uint32_t index, uint32_t newest, bool any)
+{
+	for (unsigned int k = 0; k < ta->n_group; k++)
+		if (ta->group[k] == index)
+			return k;
+	if (any && index <= newest)
+		return TA_GROUP_VERTICES;
+	if (ta->n_group == TA_GROUP_VERTICES)
+		ta->n_group = 0;
+	if (!ta->n_group)
+		ta->lead.n = 0;
+	ta->group[ta->n_group] = index;
+	return ta->n_group++;
 }
 
 /* ---- triangles ----------------------------------------------------------- */
@@ -442,11 +483,24 @@ static bool scene_room(struct sgxemu *e, struct sgxemu_ta_scene *s, size_t float
 	return true;
 }
 
+/*
+ * The TA's window range ends at 3072 pixels on each axis (its vertices are 16ths of a pixel biased by
+ * 1024 pixels, in 16 bits): it clips there, and no pixel past it is drawn (O, the A31 2026-12-28:
+ * targets 3104 and 4096 wide or high lose every pixel from 3072; sgx544-a31.md, "Render targets past
+ * 2048"). Modeled as the tiles binned: the clip's edge falls on a tile's.
+ */
+#define TA_WINDOW_END_PX		3072
+#define TA_WINDOW_END_TILES		(TA_WINDOW_END_PX / SGXEMU_TILE_PX)
+
 /* the screen tiles @p touches, or false if it is off the screen */
 static bool bin(struct sgxemu_ta_prim *p, unsigned int tiles_x, unsigned int tiles_y)
 {
 	float x0 = p->v[0].x, x1 = x0, y0 = p->v[0].y, y1 = y0;
 
+	if (tiles_x > TA_WINDOW_END_TILES)
+		tiles_x = TA_WINDOW_END_TILES;
+	if (tiles_y > TA_WINDOW_END_TILES)
+		tiles_y = TA_WINDOW_END_TILES;
 	for (unsigned int k = 1; k < SGXEMU_TA_VERTICES; k++) {
 		x0 = p->v[k].x < x0 ? p->v[k].x : x0;
 		x1 = p->v[k].x > x1 ? p->v[k].x : x1;
@@ -499,10 +553,11 @@ static struct sgxemu_ta_vtx project(const struct ta_state *s, const struct ta_ve
 	return w;
 }
 
-/* The polygon @a (window positions @w, @n vertices) as a fan of triangles in the scene. */
+/* The polygon @a (window positions @w, @n vertices) as a fan of triangles in the scene; @point:
+ * the four corners of a point (sgxemu_ta_prim.point). */
 static bool fan(struct sgxemu *e, struct sgxemu_ta *ta, const struct ta_vertex *a,
-		const struct sgxemu_ta_vtx *w, unsigned int n, bool back, unsigned int tiles_x,
-		unsigned int tiles_y)
+		const struct sgxemu_ta_vtx *w, unsigned int n, bool back, bool point,
+		unsigned int tiles_x, unsigned int tiles_y)
 {
 	struct ta_state *s = &ta->st;
 	uint8_t comps[SGXEMU_TA_SETS_MAX];
@@ -520,6 +575,7 @@ static bool fan(struct sgxemu *e, struct sgxemu_ta *ta, const struct ta_vertex *
 		p = &sc->prim[sc->n];
 		memset(p, 0, sizeof(*p));
 		p->back = back;
+		p->point = point;
 		/* the second face's words for the triangles wound counter-clockwise in memory,
 		 * as the tablet's results through our driver settle it for the SGX544
 		 * (docs/porting/sgx544-emulator.md, "The facing sense"); STATE.md's SGX545
@@ -587,7 +643,7 @@ static bool triangle(struct sgxemu *e, struct sgxemu_ta *ta, const struct ta_ver
 	if (!window && ((cull == MTE_CULL_VAL_CW && area > 0.0f) ||
 			(cull == MTE_CULL_VAL_CCW && area < 0.0f)))
 		return true;
-	return fan(e, ta, a, w, n, area > 0.0f, tiles_x, tiles_y);
+	return fan(e, ta, a, w, n, area > 0.0f, false, tiles_x, tiles_y);
 }
 
 /*
@@ -621,7 +677,9 @@ static bool line(struct sgxemu *e, struct sgxemu_ta *ta, const struct ta_vertex 
 	p1 = project(s, &a[1]);
 	{
 		bool xmajor = fabsf(p1.x - p0.x) >= fabsf(p1.y - p0.y);
-		float hx = xmajor ? 0.0f : LINE_HALF_WIDTH, hy = xmajor ? LINE_HALF_WIDTH : 0.0f;
+		float half = LINE_HALF_WIDTH *
+			     (float)(FIELD_GET(ISPA_LINE_SIZE_MASK, s->ispa[0]) + ISPA_LINE_SIZE_BIAS);
+		float hx = xmajor ? 0.0f : half, hy = xmajor ? half : 0.0f;
 
 		w[0] = p0, w[1] = p1, w[2] = p1, w[3] = p0;
 		w[0].x -= hx, w[0].y -= hy;
@@ -630,13 +688,14 @@ static bool line(struct sgxemu *e, struct sgxemu_ta *ta, const struct ta_vertex 
 		w[3].x += hx, w[3].y += hy;
 		q[0] = a[0], q[1] = a[1], q[2] = a[1], q[3] = a[0];
 	}
-	return fan(e, ta, q, w, QUAD_CORNERS, false, tiles_x, tiles_y);
+	return fan(e, ta, q, w, QUAD_CORNERS, false, false, tiles_x, tiles_y);
 }
 
 /*
  * A point (the same section): the square [c - S/2, c + S/2), S the vertex program's last
  * output dword (output select b8). model: a point outside the w, near or far planes is
- * dropped whole; its sets are flat over the square.
+ * dropped whole; its sets are flat over the square, each the vertex's value exactly, an infinity
+ * too (sgx544_3d.c interp).
  */
 static bool point(struct sgxemu *e, struct sgxemu_ta *ta, const struct ta_vertex *in,
 		  float size, unsigned int tiles_x, unsigned int tiles_y)
@@ -652,6 +711,15 @@ static bool point(struct sgxemu *e, struct sgxemu_ta *ta, const struct ta_vertex
 	if (!(size > 0.0f))
 		return true;
 	c = project(s, in);
+	/*
+	 * tablet: ISP A b18 (an occlusion query's draw has it) moves a 1-px point whose position is
+	 * exactly a pixel's corner from the pixel left of and above it to the one right of and below
+	 * it. Other sizes and a tie on one axis alone are not measured, and stay as they are.
+	 */
+	if ((s->ispa[0] & ISPA_VIS_SET_FLAG) && size == 1.0f && c.x == floorf(c.x) && c.y == floorf(c.y)) {
+		c.x += POINT_VIS_SET_NUDGE;
+		c.y += POINT_VIS_SET_NUDGE;
+	}
 	h = size * POINT_HALF;
 	for (unsigned int k = 0; k < QUAD_CORNERS; k++) {
 		w[k] = c;
@@ -659,7 +727,7 @@ static bool point(struct sgxemu *e, struct sgxemu_ta *ta, const struct ta_vertex
 		w[k].y += (k >= 2) ? h : -h;
 		q[k] = *in;
 	}
-	return fan(e, ta, q, w, QUAD_CORNERS, false, tiles_x, tiles_y);
+	return fan(e, ta, q, w, QUAD_CORNERS, false, true, tiles_x, tiles_y);
 }
 
 /* ---- the VDM stream ------------------------------------------------------ */
@@ -693,6 +761,10 @@ static bool draw(struct sgxemu *e, struct sgxemu_ta *ta, const uint32_t w[VDM_DR
 		sgxemu_fail(e, "TA: a point size outside the %u output dwords", ta->out_dwords);
 		return true;
 	}
+	uint32_t newest = 0;
+	bool any = false;
+
+	ta->n_group = 0;
 	for (unsigned int i = 0; i + per <= count; i += per) {
 		const struct ta_vertex *pv[SGXEMU_TA_VERTICES] = { &v[0], &v[1], &v[2] };
 
@@ -711,7 +783,12 @@ static bool draw(struct sgxemu *e, struct sgxemu_ta *ta, const uint32_t w[VDM_DR
 			index = idx32 ? (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 |
 						(uint32_t)b[3] << 24 :
 					(uint32_t)b[0] | (uint32_t)b[1] << 8;
-			if (!program(e, pds, data, index, &tt, false, &out))
+			unsigned int place = group_place(ta, index, newest, any);
+
+			newest = any && newest > index ? newest : index;
+			any = true;
+			if (!program(e, pds, data, index, &tt, false, &out,
+				     place < TA_GROUP_VERTICES ? &ta->lead : NULL, !place))
 				return false;
 		}
 		if (prim == VDM_DRAW_PRIM_VAL_POINTS) {
@@ -845,7 +922,7 @@ static void kick(struct sgxemu *e, struct sgxemu_ta *ta)
 			index = FIELD_GET(VDM_STATE_INDEX_MASK, w[1]);
 			if (!program(e, FIELD_GET(VDM_PDS_ADDR_MASK, w[0]) * VDM_PDS_ADDR_UNIT_BYTES,
 				     FIELD_GET(VDM_STATE_ROWS_MASK, w[1]) * VDM_STATE_ROW_DWORDS, 0, &tt,
-				     term || index != VDM_STATE_INDEX_VAL_BLOCK, &out))
+				     term || index != VDM_STATE_INDEX_VAL_BLOCK, &out, NULL, false))
 				return;
 			if (term)
 				terminate(e, ta, tiles_x, tiles_y);
