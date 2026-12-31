@@ -52,8 +52,9 @@ install -D -m 644 "$HERE/env/egl-vendor.sh" "$P/usr/lib/mesa-sgx/egl-vendor.sh"
 install -D -m 644 "$HERE/env/profile.sh" "$P/etc/profile.d/mesa-sgx.sh"
 install -D -m 644 "$HERE/env/profile.sh" "$P/etc/X11/Xsession.d/60mesa-sgx"
 install -D -m 755 "$HERE/env/generator.sh" "$P/usr/lib/systemd/user-environment-generators/60-mesa-sgx"
-# the display drivers of SGX545 machines: Cedarview's, and a CE5300 board's
-KMS="gma500 ce5300 simpledrm"
+# the display drivers of SGX machines: Cedarview's, a CE5300 board's, and vkms (a
+# headless board's virtual display)
+KMS="gma500 ce5300 simpledrm vkms"
 mkdir -p "$P/usr/lib/$T/dri" "$P/usr/lib/$T/gbm"
 ln -s "$O/libGLX_sgx.so.0" "$P/usr/lib/$T/libGLX_sgx.so.0"
 for k in $KMS; do
