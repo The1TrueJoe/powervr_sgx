@@ -841,7 +841,7 @@ ht_draw(struct sgx_context *ctx)
     * ends keep their vertices' attributes half a pixel off */
    draw_wide_line_threshold(ctx->ht_draw, 1e6f);
    /* GLES2 points and lines (point_line_tri_clip) aren't clipped in x and y:
-    * a wide one centred outside the viewport keeps its pixels inside it, and
+    * a wide one centered outside the viewport keeps its pixels inside it, and
     * the draw cuts them to the viewport (sgx_draw530_vbo) */
    draw_set_driver_clipping(ctx->ht_draw, false, false, false, true);
    if (!(sgx_drv_debug & SGX_DEBUG_NO_VBUF) && (st->vb = CALLOC_STRUCT(ht_render))) {
