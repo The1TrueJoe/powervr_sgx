@@ -471,6 +471,31 @@ What it needs:
   triangles one number, a polygon 0). Not yet: point draws, which don't go
   through `flat_draw`, read 0.
 
+### Known failures at GL 3.2
+
+The piglit `spec@glsl-1.50@` and `spec@arb_geometry_shader4@` groups on a
+CE5300 board, with the geometry shader on, leave these (tracked in #801):
+
+- **No register spilling:** a program that runs out of temporaries doesn't
+  compile. `spec@glsl-1.50@execution@geometry@max-input-components` (the
+  vertex shader) and
+  `spec@glsl-1.50@execution@geometry@gs-fs-max-in-out-components` (the
+  geometry pass).
+- **No indexed inputs in memory:** a fragment shader that indexes an input
+  array past the ten iterated sets doesn't compile.
+  `spec@glsl-1.50@execution@variable-indexing@gs-output-array-vec2-index-wr`,
+  `-vec3-index-wr` and `-vec4-index-wr`.
+- **Branches in the pass:** the inlined pass takes too many.
+  `spec@glsl-1.50@uniform_buffer@gs-struct-copy-complicated`.
+
+Also failing, not from the geometry pass:
+
+- `spec@glsl-1.50@execution@varying-struct-basic-vs-fs`, `-vs-gs` and
+  `-gs-fs`, `spec@glsl-1.50@execution@geometry@clip-distance-bulk-copy` and
+  `clip-distance-itemized-copy`: the probe reads the shader's failure color.
+- `spec@glsl-1.50@execution@compatibility@clipping@gs-clip-vertex-primitives-lines`:
+  `gl_ClipVertex` from a geometry shader, a compatibility-profile feature.
+
 ## Tests that settle the open hardware questions
 
 Each is a black-box test with the open stack on a CE5300 board (`tools/isa/hwt_*`

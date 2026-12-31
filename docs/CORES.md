@@ -118,7 +118,8 @@ experimental, and never hold one up. [RELEASING.md](RELEASING.md) has the steps.
 |---|---|
 | v0.3.0 | OpenGL 3.1 and OpenGL ES 3.0 on the SGX545 |
 | v0.3.x | Fixes |
-| v0.4.0 | The new `.usse` firmware format, and cleanup, including splitting the Mesa driver per core |
+| v0.4.0 | OpenGL 3.2 on the SGX545, the new `.usse` firmware format, and cleanup, including splitting the Mesa driver per core |
+| v0.4.x | Fixes and speedups, and a release for each core that reaches supported |
 | v1.0.0 | Once that settles |
 
 ## Adding a core
