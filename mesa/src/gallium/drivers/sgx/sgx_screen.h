@@ -108,6 +108,7 @@
 #define SGX_DEBUG2_NO_BEGIN_SAME     (1ull << 23)
 #define SGX_DEBUG2_NO_ES3            (1ull << 24)
 #define SGX_DEBUG2_NO_SEC_REUSE      (1ull << 25)
+#define SGX_DEBUG2_NO_PLANE_LANES    (1ull << 26)
 
 extern uint64_t sgx_drv_debug;
 extern uint64_t sgx_drv_debug2;

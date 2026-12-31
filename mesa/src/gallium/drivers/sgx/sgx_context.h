@@ -1009,6 +1009,12 @@ struct sgx_context {
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
+   /* Planes 1 and on record in plane lanes (sgxws_lane_begin, lanes_for): a
+    * frame each, begun with plane 0's, so a pass a plane is no render of its
+    * own and each runs the draw's whole depth and stencil test.  rt_in_lane:
+    * this pass records in lane rt_plane.  The lanes load the frame's depth
+    * and stencil buffer, and store none. */
+   bool rt_in_lane;
    /* USSE2: 1 + the color buffer a shader being made (sgx_usse2_mrt_variant) is for, 0 at
     * other times (st's shaders are buffer 0's) */
    uint8_t mrt_target_next544;
@@ -1232,6 +1238,9 @@ struct sgx_context {
    /* the instance this draw is (an instanced draw is one draw per instance,
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
+   /* one draw: info's index bounds (index_bounds_valid) are its own, not
+    * the span of a multi-draw's */
+   bool one_draw;
    /* the SGX544 draw's list primitive (SGXWS_TRIANGLES, LINES or POINTS, sgx_draw544_vbo); a
     * point draw's vertex program hands the TA its size (sgx_usse2_specialize) */
    uint32_t prim544;

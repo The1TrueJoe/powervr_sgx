@@ -199,6 +199,8 @@ static const struct debug_named_value sgx_drv_debug2_options[] = {
     "new template of two probe compiles and a compile), not one class for all of them"},
    {"nobeginsame", SGX_DEBUG2_NO_BEGIN_SAME,
     "a draw into the frame being recorded works out its target again, as one that begins a frame does, rather than taking the last draw's"},
+   {"noplanelanes", SGX_DEBUG2_NO_PLANE_LANES,
+    "SGX545: each pass of a draw into a planar color buffer (RG16F, RGBA16F, the 32-bit-a-channel formats) is a render of its own, as before, its later passes testing depth EQUAL and writing neither, rather than each later plane recording into a frame of its own beside plane 0's"},
    {"nosecreuse", SGX_DEBUG2_NO_SEC_REUSE,
     "every draw builds its vertex secondary block and its constants' DMA programs anew, as before, rather than taking the last draw's when their inputs are the same"},
    {"noringcap", SGX_DEBUG2_NO_RING_CAP,

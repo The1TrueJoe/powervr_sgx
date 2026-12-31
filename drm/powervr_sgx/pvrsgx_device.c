@@ -493,6 +493,16 @@ static void mp_clocks_on(struct pvrsgx_device *sdev)
 		sgx_wr(sdev, mp->clocks_on[i].reg, mp->clocks_on[i].val);
 }
 
+/*
+ * After a power-up, before any other register access: an MP part's core
+ * clocks, as identify() switches them on at load. Nothing on a single core.
+ */
+void pvrsgx_mp_power_up(struct pvrsgx_device *sdev)
+{
+	if (sdev->family->mp)
+		mp_clocks_on(sdev);
+}
+
 /* A few core clocks for a master reset write to take effect. */
 static void mp_reset_sleep(struct pvrsgx_device *sdev)
 {
@@ -584,6 +594,17 @@ u32 pvrsgx_reset_bif_value(struct pvrsgx_device *sdev, u32 i)
 	return 0;
 }
 
+/* A single-core SGX544: the units' clocks automatic; with them at 0 nothing runs. */
+static void unit_clocks_auto(struct pvrsgx_device *sdev)
+{
+	const struct pvrsgx_core_regs *cr = sdev->cr;
+
+	if (sdev->family->core != PVRSGX_CORE_SGX544)
+		return;
+	sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO));
+	sgx_wr(sdev, cr->clkgatectl2, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_AUTO));
+}
+
 /*
  * The reset sequence for a single-core SGX5xx: reset everything, clear the directory
  * lists, take the cores out of reset with list 0 on a scratch directory that
@@ -596,6 +617,9 @@ void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery)
 		mp_reset(sdev);
 		return;
 	}
+	unit_clocks_auto(sdev);
+	if (sdev->family->core == PVRSGX_CORE_SGX544)
+		sgx_wr(sdev, SGX_OCP_DEBUG_CONFIG, SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG);
 	if (sdev->family->quirks & PVRSGX_QUIRK_BRN_23944)
 		bif_pause(sdev);
 	soft_reset(sdev, true);
@@ -647,6 +671,16 @@ void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery)
 
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
 	reset_sleep(sdev);
+	if (sdev->family->core == PVRSGX_CORE_SGX544) {
+		/*
+		 * The MP part's reset leaves the units' MMU bypass bits set in
+		 * BIF_CTRL; assume the same here, and clear them once the BIF
+		 * is out of reset.
+		 */
+		unit_clocks_auto(sdev);
+		sgx_wr(sdev, SGX_CR_BIF_CTRL, 0);
+		inval_dc(sdev);
+	}
 }
 
 /*
@@ -710,12 +744,62 @@ static bool irq_timer(struct pvrsgx_device *sdev)
 	return true;
 }
 
+/*
+ * Enable TA_FINISHED to the host (@on) for a TA finish wait that sleeps, or
+ * take it away again. Through bank 0, as the host interrupt is enabled, read
+ * and cleared there (docs/porting/cores/sgx544-a31.md, "The event timer and
+ * the interrupt"). Process context.
+ */
+void pvrsgx_ta_irq_arm(struct pvrsgx_device *sdev, bool on)
+{
+	unsigned long flags;
+	u32 en;
+
+	spin_lock_irqsave(&sdev->ta_irq.lock, flags);
+	if (on)
+		WRITE_ONCE(sdev->ta_irq.hit, false);
+	WRITE_ONCE(sdev->ta_irq.armed, on);
+	en = sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE);
+	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, on ? en | SGX_CR_EVENT_STATUS_TA_FINISHED :
+					   en & ~SGX_CR_EVENT_STATUS_TA_FINISHED);
+	spin_unlock_irqrestore(&sdev->ta_irq.lock, flags);
+}
+
+/*
+ * An armed TA finish: take the bit from the host again (one interrupt per
+ * wait), clear it, and wake the waiter, which counts the bit as read.
+ */
+static bool irq_ta_finished(struct pvrsgx_device *sdev)
+{
+	const u32 flag = SGX_CR_EVENT_STATUS_TA_FINISHED;
+	bool hit = false;
+
+	if (!READ_ONCE(sdev->ta_irq.armed))
+		return false;
+	spin_lock(&sdev->ta_irq.lock);
+	if (sdev->ta_irq.armed && (sgx_rd(sdev, SGX_CR_EVENT_STATUS) & flag)) {
+		WRITE_ONCE(sdev->ta_irq.armed, false);
+		sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE,
+		       sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE) & ~flag);
+		sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR,
+		       flag | SGX_CR_EVENT_HOST_CLEAR_MASTER_INTERRUPT);
+		WRITE_ONCE(sdev->ta_irq.hit, true);
+		hit = true;
+	}
+	spin_unlock(&sdev->ta_irq.lock);
+	if (hit) {
+		atomic_inc(&sdev->ta_irq.count);
+		wake_up(&sdev->ta_irq.wq);
+	}
+	return hit;
+}
+
 /* The microkernel raises SW_EVENT when it wants the host. */
 static irqreturn_t pvrsgx_irq(int irq, void *arg)
 {
 	struct pvrsgx_device *sdev = arg;
 	unsigned int events = 0;
-	bool timer;
+	bool timer, ta;
 	u32 status;
 
 	if (!READ_ONCE(sdev->powered)) {
@@ -723,6 +807,7 @@ static irqreturn_t pvrsgx_irq(int irq, void *arg)
 		return IRQ_NONE;
 	}
 	timer = irq_timer(sdev);
+	ta = irq_ta_finished(sdev);
 	for (;;) {
 		status = sgx_rd(sdev, SGX_CR_EVENT_STATUS) &
 			 sgx_rd(sdev, SGX_CR_EVENT_HOST_ENABLE);
@@ -748,7 +833,7 @@ static irqreturn_t pvrsgx_irq(int irq, void *arg)
 			break;
 	}
 	if (!events)
-		return timer ? IRQ_HANDLED : IRQ_NONE;
+		return timer || ta ? IRQ_HANDLED : IRQ_NONE;
 	if (!READ_ONCE(sdev->fw_running))
 		return IRQ_HANDLED;
 	/*
@@ -956,6 +1041,8 @@ static int irq_setup(struct pvrsgx_device *sdev)
 {
 	int err;
 
+	spin_lock_init(&sdev->ta_irq.lock);
+	init_waitqueue_head(&sdev->ta_irq.wq);
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_GMA500)
 	if (sdev->gma_sgx) {
 		INIT_WORK(&sdev->irq_work, pvrsgx_gma_irq_work);

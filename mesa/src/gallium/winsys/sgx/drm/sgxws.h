@@ -160,6 +160,9 @@ struct sgxws_target {
    /* no ZLS load (zls_load false) and no store: depth and stencil live only
     * within the render (sgxws_zls_nostore) */
    bool zls_nostore;
+   /* zls_va is loaded (zls_load) and never stored: a plane lane's, kicked
+    * before the frame that stores it (sgxws_lane_begin sets it) */
+   bool zls_load_only;
    /* the zls_va buffer's, kept by the winsys across its renders, or NULL: always stored */
    struct sgxws_zls_flat *zls_flat;
    /* 4: the render target is 4x multisampled (its rt made with 4 samples):
@@ -836,6 +839,26 @@ int sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
  * its state's clip is the pre-pass target's. -ENOTSUP with no frame begun or
  * on a host-tiled core. */
 int sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
+/*
+ * Plane lanes: lane n (1 to SGXWS_LANES) is a frame of its own, into
+ * another plane of the frame's color buffer, recorded beside the frame's
+ * and kicked right before it by every flush: a lane loads the frame's depth
+ * and stencil buffer and stores none (the frame's render, after it, stores
+ * it; sgxws_lanes_seq: the frame's kick).  sgxws_lane_begin begins lane n's
+ * frame (rt, into t) while the frame records; -EBUSY when it records into
+ * another.  sgxws_lane picks where begins, clears and draws go: lane n, begun,
+ * or the frame (0).  A flush from a lane flushes the frame and every lane, and
+ * leaves the frame recording (lane 0).  SGX545 only: -ENOTSUP elsewhere.
+ */
+#define SGXWS_LANES 3
+int sgxws_lane_begin(struct sgxws_ctx *c, unsigned n, struct sgxws_rt *rt,
+                     const struct sgxws_target *t);
+int sgxws_lane(struct sgxws_ctx *c, unsigned n);
+/* lane n's frame records into t_va (0: it records nothing) */
+uint32_t sgxws_lane_target(const struct sgxws_ctx *c, unsigned n);
+/* the frame's kick, after its lanes': sgxws_next_seq and one more a lane
+ * that records */
+uint32_t sgxws_lanes_seq(const struct sgxws_ctx *c);
 /* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
  * driver shaded and clipped, in window coordinates (x and y in pixels from
  * the target's top left, z 0 to 1, then 1/w), with a color per vertex
@@ -942,6 +965,9 @@ void sgxws_ht_const_mem(struct sgxws_ctx *c, const struct sgxws_const_mem *m,
  * when done), else return once it is submitted.  A no-op when nothing is
  * recorded. */
 int sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms);
+/* drop the frame being recorded without submitting it (a replay that failed part way): its
+ * draws go, so the programs freed since the last kick are free once that kick is done */
+void sgxws_drop_frame(struct sgxws_ctx *c);
 /* wait for every submitted render.  On a core that isn't host-tiled the
  * waits go on past timeout_ms while jobs finish (frame_wait) */
 int sgxws_wait_idle(struct sgxws_ctx *c, unsigned timeout_ms);

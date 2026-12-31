@@ -23,6 +23,7 @@
 
 #include <xf86drm.h>
 
+#include "c11/threads.h"
 #include "util/log.h"
 #include "util/macros.h"
 #include "util/u_debug.h"
@@ -250,6 +251,8 @@ sgxws_bo_wait(const struct sgxws_bo *bo, unsigned timeout_ms)
    (offsetof(struct sgxws_ctx, room_flushes) - offsetof(struct sgxws_ctx, rt))
 #define PRE_OFF(f)                                                             \
    (offsetof(struct sgxws_ctx, f) - offsetof(struct sgxws_ctx, rt))
+
+static int flush_go_on(struct sgxws_ctx *c);
 
 static int
 ring_init(struct sgxws_dev *d, struct sgxws_ring *r, enum sgx_heap heap,
@@ -607,6 +610,41 @@ code_chunk_size(const struct sgxws_dev *d, uint32_t need)
 /* a wait for a kick whose code's place is needed */
 #define CODE_WAIT_MS 2000
 
+/* the last kick that may run a chunk's programs: one freed while no frame is open, or the SGX544's
+ * open frame has no draw yet, ran only in the kicks made */
+static uint32_t
+code_last_seq(const struct sgxws_ctx *c, const struct sgxws_code_chunk *k)
+{
+   if (k->free_seq == sgxws_next_seq(c) &&
+       (!c->rt || (c->s544 && !sgxws_544_has_draws(c))))
+      return c->kicks;
+   return k->free_seq;
+}
+
+/* give the heap back every chunk no program lives in and no kick still
+ * runs from: a chunk sized for a big program, emptied, holds the heap's
+ * space that a new chunk of another size needs.  The number given back. */
+static unsigned
+code_release_idle(struct sgxws_ctx *c, struct sgxws_code *code)
+{
+   unsigned kept = 0, released = 0;
+
+   for (unsigned i = 0; i < code->n; i++) {
+      struct sgxws_code_chunk *k = code->chunk[i];
+
+      if (!k->live && !sgxws_seq_after(code_last_seq(c, k), c->done_seq)) {
+         sgxws_bo_free(c->dev, &k->r.bo);
+         free(k);
+         released++;
+         continue;
+      }
+      code->chunk[kept++] = k;
+   }
+   code->n = kept;
+   code->cur = kept ? kept - 1 : 0;
+   return released;
+}
+
 /* room for size bytes of code: the current chunk, an emptied one, a new one,
  * or one waited for; NULL when the heap is full of live programs */
 static struct sgxws_code_chunk *
@@ -626,11 +664,8 @@ code_room(struct sgxws_ctx *c, struct sgxws_code *code, uint32_t size)
          k = code->chunk[i];
          if (k->live || k->r.size - 0x100 < need)
             continue;
-         uint32_t seq = k->free_seq;
+         uint32_t seq = code_last_seq(c, k);
 
-         /* freed with no draw in the frame yet: the kick before is the last that runs it */
-         if (seq == sgxws_next_seq(c) && c->s544 && !sgxws_544_has_draws(c))
-            seq = c->kicks;
          if (sgxws_seq_after(seq, c->done_seq)) {
             /* the second pass waits, the heap being full, for a kick that
              * was made (not the frame being recorded) */
@@ -649,7 +684,10 @@ code_room(struct sgxws_ctx *c, struct sgxws_code *code, uint32_t size)
 
       if (k && grown) {
          code->chunk = grown;
-         if (chunk && code_chunk_init(c->dev, k, code->heap, chunk)) {
+         /* no place for a new chunk: the idle ones go back to the heap first */
+         if (chunk && (code_chunk_init(c->dev, k, code->heap, chunk) ||
+                       (code_release_idle(c, code) &&
+                        code_chunk_init(c->dev, k, code->heap, chunk)))) {
             code->chunk[code->n] = k;
             code->cur = code->n++;
             return k;
@@ -749,6 +787,76 @@ usse_load(struct sgxws_ctx *c, const struct sgx_fixed_prog *pr, bool vertex)
    return sgxws_usse_upload(c, vertex, pr->w, pr->n, pr->reloc, pr->nreloc);
 }
 
+/*
+ * The encoders (src/sgx/pds) walk their field tables, and a draw asks for the
+ * same few words again and again: each thread keeps the last words of each,
+ * by a key holding every input (as pds_movs keeps its own).  Keys have bit
+ * 63 set, so 0 is an empty entry.  The tables live on the heap, one block a
+ * thread, a pointer to it in TLS: the tables themselves in static TLS leave
+ * too little of it for a dlopen().
+ */
+#define ENC_MEMO 64
+
+enum enc_kind {
+   ENC_DOUTU0,
+   ENC_DOUTU1,
+   ENC_DOUTI0,
+   ENC_ALU,
+   ENC_SHIFT,
+   ENC_DOUTD,
+   ENC_FLOW, /* TST and BRA */
+   ENC_KINDS,
+};
+
+struct enc_memo {
+   uint64_t key[ENC_MEMO];
+   uint32_t word[ENC_MEMO];
+};
+
+/* this thread's tables, which enc_tss frees when the thread ends */
+static _Thread_local struct enc_memo *enc_tables;
+static tss_t enc_tss;
+static bool enc_tss_ok;
+static once_flag enc_once = ONCE_FLAG_INIT;
+
+static void
+enc_tss_init(void)
+{
+   enc_tss_ok = tss_create(&enc_tss, free) == thrd_success;
+}
+
+static struct enc_memo *
+enc_tables_new(void)
+{
+   struct enc_memo *m;
+
+   call_once(&enc_once, enc_tss_init);
+   if (!enc_tss_ok || !(m = calloc(ENC_KINDS, sizeof(*m))))
+      return NULL;
+   if (tss_set(enc_tss, m) != thrd_success) {
+      free(m);
+      return NULL;
+   }
+   return enc_tables = m;
+}
+
+/* key's word in this thread's table of kind, its entry claimed for it: *hit
+ * when the word is already there; NULL without a table */
+static uint32_t *
+enc_word(enum enc_kind kind, uint64_t key, bool *hit)
+{
+   struct enc_memo *m = enc_tables;
+   unsigned h;
+
+   if (unlikely(!m) && !(m = enc_tables_new()))
+      return NULL;
+   m += kind;
+   h = (unsigned)(key ^ key >> 17 ^ key >> 31 ^ key >> 47) & (ENC_MEMO - 1);
+   *hit = m->key[h] == key;
+   m->key[h] = key;
+   return &m->word[h];
+}
+
 /* DOUTU word 0 (PDS.md): the code base register (pixel 0-9 at the pixel heap +
  * n*512K, vertex 10+: from the device's heap layout), the offset in its window,
  * temporaries in fours */
@@ -756,21 +864,58 @@ static uint32_t
 doutu_w0(struct sgxws_ctx *c, uint32_t va, bool vertex, uint32_t temps)
 {
    uint32_t off = usse_heap_off(c, va, vertex);
-
-   return sgx_pds_doutu_w0(&(struct sgx_pds_doutu){
+   struct sgx_pds_doutu u = {
       .base = (off >> USSE_WINDOW_SHIFT) + c->dev->usse_base_index[vertex],
       .offset = off & USSE_WINDOW_MASK,
       .temps4 = (temps + 3) >> 2,
-   });
+   };
+   uint64_t key = 1ull << 63 | (uint64_t)u.base << 40 |
+                  (uint64_t)u.temps4 << 32 | u.offset;
+   bool hit;
+   uint32_t *w = enc_word(ENC_DOUTU0, key, &hit);
+
+   if (!w)
+      return sgx_pds_doutu_w0(&u);
+   if (!hit)
+      *w = sgx_pds_doutu_w0(&u);
+   return *w;
+}
+
+/* DOUTI word 0, through the memo */
+static uint32_t
+douti_w0(const struct sgx_pds_douti *i)
+{
+   uint64_t key = 1ull << 63 | (uint64_t)i->sample_set << 40 |
+                  (uint64_t)i->src << 32 | (uint64_t)i->comps << 24 |
+                  (uint64_t)i->b25_26 << 16 | (uint64_t)i->w1 << 8 |
+                  i->dim2 << 7 | i->proj << 6 | i->last_sample << 5 |
+                  i->color_prec << 4 | i->iterate << 3 | i->prec2 << 2 |
+                  i->prec1 << 1 | i->last_iter;
+   bool hit;
+   uint32_t *w = enc_word(ENC_DOUTI0, key, &hit);
+
+   if (!w)
+      return sgx_pds_douti_w0(i);
+   if (!hit)
+      *w = sgx_pds_douti_w0(i);
+   return *w;
 }
 
 /* DOUTU word 1 of a pixel task (PDS.md) */
 static uint32_t
 doutu_w1_pixel(bool iterations, bool samples)
 {
-   return sgx_pds_doutu_w1(&(struct sgx_pds_doutu){.pixel = true,
-                                                   .iterations = iterations,
-                                                   .samples = samples});
+   const struct sgx_pds_doutu u = {
+      .pixel = true, .iterations = iterations, .samples = samples};
+   bool hit;
+   uint32_t *w =
+      enc_word(ENC_DOUTU1, 1ull << 63 | iterations | samples << 1, &hit);
+
+   if (!w)
+      return sgx_pds_doutu_w1(&u);
+   if (!hit)
+      *w = sgx_pds_doutu_w1(&u);
+   return *w;
 }
 
 /* LIMM rN, #v (ISA.md) */
@@ -862,27 +1007,62 @@ pds_movs(unsigned form, unsigned r1, unsigned r2, unsigned a, unsigned b,
    return cache[h].word;
 }
 
+/* a register's 17 bits of a key */
+static inline uint64_t
+reg_key(struct sgx_pds_reg r)
+{
+   return (uint64_t)r.file << 9 | (uint64_t)r.hi << 8 | r.num;
+}
+
 /* dst = src1 op src2: add, mul16, and, or, xor, op0xd.s1 */
 static uint32_t
 pds_alu(enum sgx_pds_opc op, struct sgx_pds_reg src1, struct sgx_pds_reg src2,
         struct sgx_pds_reg dst)
 {
-   return sgx_pds_encode(&(struct sgx_pds_instr){.opc = op,
-                                                 .cc = SGX_PDS_CC_ALWAYS,
-                                                 .dst = dst,
-                                                 .src1 = src1,
-                                                 .src2 = src2});
+   const struct sgx_pds_instr in = {.opc = op,
+                                    .cc = SGX_PDS_CC_ALWAYS,
+                                    .dst = dst,
+                                    .src1 = src1,
+                                    .src2 = src2};
+   bool hit;
+   uint32_t *w;
+
+   if ((unsigned)op > 0xff)
+      return sgx_pds_encode(&in);
+   w = enc_word(ENC_ALU,
+                1ull << 63 | (uint64_t)op << 51 | reg_key(src1) << 34 |
+                   reg_key(src2) << 17 | reg_key(dst),
+                &hit);
+   if (!w)
+      return sgx_pds_encode(&in);
+   if (!hit)
+      *w = sgx_pds_encode(&in);
+   return *w;
 }
 
 static uint32_t
 pds_shift(enum sgx_pds_opc op, struct sgx_pds_reg src, unsigned n,
           struct sgx_pds_reg dst)
 {
-   return sgx_pds_encode(&(struct sgx_pds_instr){.opc = op,
-                                                 .cc = SGX_PDS_CC_ALWAYS,
-                                                 .dst = dst,
-                                                 .src1 = src,
-                                                 .amount = n});
+   const struct sgx_pds_instr in = {.opc = op,
+                                    .cc = SGX_PDS_CC_ALWAYS,
+                                    .dst = dst,
+                                    .src1 = src,
+                                    .amount = n};
+   bool hit;
+   uint32_t *w;
+
+   if ((unsigned)op > 0xff)
+      return sgx_pds_encode(&in);
+   w = enc_word(ENC_SHIFT,
+                1ull << 63 | (uint64_t)op << 51 | reg_key(src) << 34 |
+                   reg_key(dst) << 17 | in.amount,
+                &hit);
+   if (!w)
+      return sgx_pds_encode(&in);
+   if (!hit)
+      *w = sgx_pds_encode(&in);
+   return *w;
 }
 
 static uint32_t
@@ -891,26 +1071,41 @@ pds_shl(struct sgx_pds_reg src, unsigned n, struct sgx_pds_reg dst)
    return pds_shift(SGX_PDS_OPC_SHL, src, n, dst);
 }
 
-/* p0 = src == 0 */
+/* p0 = src == 0, through the memo (a state block's program has two a draw) */
 static uint32_t
 pds_tst(struct sgx_pds_reg src)
 {
    bool ds1 = src.file == SGX_PDS_FILE_DS1;
-
-   return sgx_pds_encode(&(struct sgx_pds_instr){
+   const struct sgx_pds_instr in = {
       .opc = ds1 ? SGX_PDS_OPC_TST_S2 : SGX_PDS_OPC_TST,
       .cc = SGX_PDS_CC_ALWAYS,
       .src1 = ds1 ? (struct sgx_pds_reg){0} : src,
       .src2 = ds1 ? src : (struct sgx_pds_reg){0},
-   });
+   };
+   bool hit;
+   uint32_t *w = enc_word(ENC_FLOW, 1ull << 63 | reg_key(src), &hit);
+
+   if (!w)
+      return sgx_pds_encode(&in);
+   if (!hit)
+      *w = sgx_pds_encode(&in);
+   return *w;
 }
 
 static uint32_t
 pds_bra_p0(unsigned target)
 {
-   return sgx_pds_encode(&(struct sgx_pds_instr){.opc = SGX_PDS_OPC_BRA,
-                                                 .cc = SGX_PDS_CC_P0,
-                                                 .target = target});
+   const struct sgx_pds_instr in = {.opc = SGX_PDS_OPC_BRA,
+                                    .cc = SGX_PDS_CC_P0,
+                                    .target = target};
+   bool hit;
+   uint32_t *w = enc_word(ENC_FLOW, 1ull << 63 | 1ull << 62 | target, &hit);
+
+   if (!w)
+      return sgx_pds_encode(&in);
+   if (!hit)
+      *w = sgx_pds_encode(&in);
+   return *w;
 }
 
 /* every program ends in it: encoded once a thread (as pds_movs keeps its words) */
@@ -925,9 +1120,20 @@ pds_halt(void)
    return w;
 }
 
+/* A program starts empty: only the counts set, as the words past them are
+ * never read (pds_d0 and pds_d1 zero the ones they skip, pds_emit pads the
+ * last row).  Not a zeroed struct: its 780 bytes a program, several a draw */
+static void
+pds_init(struct pds *p)
+{
+   p->n0 = p->n1 = p->nc = 0;
+}
+
 static void
 pds_d0(struct pds *p, unsigned i, uint32_t v)
 {
+   while (p->n0 < i)
+      p->ds0[p->n0++] = 0;
    p->ds0[i] = v;
    if (i + 1 > p->n0)
       p->n0 = i + 1;
@@ -936,6 +1142,8 @@ pds_d0(struct pds *p, unsigned i, uint32_t v)
 static void
 pds_d1(struct pds *p, unsigned i, uint32_t v)
 {
+   while (p->n1 < i)
+      p->ds1[p->n1++] = 0;
    p->ds1[i] = v;
    if (i + 1 > p->n1)
       p->n1 = i + 1;
@@ -968,10 +1176,10 @@ pds_emit(struct sgxws_ring *r, const struct pds *p, uint32_t *rows_out)
    m = ring_alloc(r, rows * 16 + p->nc * 4, PDS_ALIGN);
 
    for (uint32_t i = 0; i < rows; i++) {
-      m.p[4 * i + 0] = p->ds0[2 * i];
-      m.p[4 * i + 1] = p->ds0[2 * i + 1];
-      m.p[4 * i + 2] = p->ds1[2 * i];
-      m.p[4 * i + 3] = p->ds1[2 * i + 1];
+      m.p[4 * i + 0] = 2 * i < p->n0 ? p->ds0[2 * i] : 0;
+      m.p[4 * i + 1] = 2 * i + 1 < p->n0 ? p->ds0[2 * i + 1] : 0;
+      m.p[4 * i + 2] = 2 * i < p->n1 ? p->ds1[2 * i] : 0;
+      m.p[4 * i + 3] = 2 * i + 1 < p->n1 ? p->ds1[2 * i + 1] : 0;
    }
    memcpy(m.p + 4 * rows, p->code, p->nc * 4);
    if (rows_out)
@@ -1047,13 +1255,14 @@ pds_pixel(struct sgxws_ctx *c, uint32_t task_w0, uint32_t task_w1,
           const uint32_t *t3_clr, const uint32_t *t3_set, unsigned n_douti,
           const uint32_t (*tex)[4], uint32_t *rows)
 {
-   struct pds p = {0};
+   struct pds p;
    unsigned d0 = 1, d1 = 1;
 
+   pds_init(&p);
    pds_d0(&p, 0, task_w0);
    pds_d0(&p, 1, task_w1);
    pds_d1(&p, 0, 0);
-   pds_d1(&p, 1, n_douti ? sgx_pds_douti_w0(&douti[0]) : 0);
+   pds_d1(&p, 1, n_douti ? douti_w0(&douti[0]) : 0);
    CODE(&p, pds_movs(MV, 0, 0, 0, 1, 2, 3, DOUTU));
    for (unsigned i = 0; i < n_douti; i++) {
       unsigned r1 = d0++, r2 = 0;
@@ -1061,7 +1270,7 @@ pds_pixel(struct sgxws_ctx *c, uint32_t task_w0, uint32_t task_w1,
       if (i) {
          r2 = d1++;
          pds_d1(&p, 2 * r2, 0);
-         pds_d1(&p, 2 * r2 + 1, sgx_pds_douti_w0(&douti[i]));
+         pds_d1(&p, 2 * r2 + 1, douti_w0(&douti[i]));
       }
       pds_d0(&p, 2 * r1, sgx_pds_douti_w1(&douti[i]));
       pds_d0(&p, 2 * r1 + 1, 0);
@@ -1087,8 +1296,9 @@ static uint32_t
 pds_secondary(struct sgxws_ring *r, uint32_t src, uint32_t dma_ctrl,
               uint32_t task_w0, uint32_t task_w1, uint32_t *rows)
 {
-   struct pds p = {0};
+   struct pds p;
 
+   pds_init(&p);
    if (src) {
       pds_d0(&p, 0, src);
       pds_d0(&p, 1, dma_ctrl);
@@ -1111,10 +1321,24 @@ pds_secondary(struct sgxws_ring *r, uint32_t src, uint32_t dma_ctrl,
 static uint32_t
 dma_ctrl(uint32_t dwords, uint32_t reg, uint32_t kind, int secondary)
 {
-   return sgx_pds_doutd_ctrl(&(struct sgx_pds_doutd){.dwords = dwords,
-                                                     .reg = reg,
-                                                     .kind = kind,
-                                                     .secondary = secondary});
+   const struct sgx_pds_doutd d = {.dwords = dwords,
+                                   .reg = reg,
+                                   .kind = kind,
+                                   .secondary = secondary};
+   bool hit;
+   uint32_t *w;
+
+   if (dwords > 0xfff || reg > 0xffff)
+      return sgx_pds_doutd_ctrl(&d);
+   w = enc_word(ENC_DOUTD,
+                1ull << 63 | (uint64_t)dwords << 32 | reg << 16 |
+                   (uint32_t)d.kind << 1 | d.secondary,
+                &hit);
+   if (!w)
+      return sgx_pds_doutd_ctrl(&d);
+   if (!hit)
+      *w = sgx_pds_doutd_ctrl(&d);
+   return *w;
 }
 
 /*
@@ -1130,9 +1354,10 @@ pds_dma_task(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t src,
              uint32_t *rows)
 {
    const uint32_t chunk = c->dev->core->dma_chunk_dwords;
-   struct pds p = {0};
+   struct pds p;
    unsigned row = 0;
 
+   pds_init(&p);
    for (uint32_t off = 0; off < dwords; off += chunk, row++) {
       uint32_t n = dwords - off < chunk ? dwords - off : chunk;
 
@@ -1248,7 +1473,8 @@ ctx_free(struct sgxws_ctx *c)
 {
    struct sgxws_ring *rings[] = {&c->pds_pix, &c->pds_vtx,     &c->gen,
                                  &c->vdm,     &c->eot_pool[0], &c->eot_pool[1],
-                                 &c->pre_vdm};
+                                 &c->pre_vdm, &c->lanes[0].vdm, &c->lanes[1].vdm,
+                                 &c->lanes[2].vdm};
 
    for (unsigned i = 0; i < sizeof(rings) / sizeof(rings[0]); i++) {
       struct sgxws_ring *r = rings[i];
@@ -1282,6 +1508,17 @@ ctx_free(struct sgxws_ctx *c)
       free(u);
       free(c->pre_frame);
    }
+   for (unsigned n = 0; n < SGXWS_LANES; n++) {
+      uint32_t *u, *v;
+
+      if (!c->lanes[n].frame)
+         continue;
+      memcpy(&u, (char *)c->lanes[n].frame + PRE_OFF(last_u), sizeof(u));
+      memcpy(&v, (char *)c->lanes[n].frame + PRE_OFF(last_v), sizeof(v));
+      free(u);
+      free(v);
+      free(c->lanes[n].frame);
+   }
    c->dev->kif->ctx_fini(c);
    free(c);
 }
@@ -1298,9 +1535,10 @@ ctx_free(struct sgxws_ctx *c)
 static uint32_t
 terminate_prog(struct sgxws_ctx *c, uint32_t pa1)
 {
-   struct pds t = {0};
+   struct pds t;
    uint32_t rows;
 
+   pds_init(&t);
    pds_d0(&t, 0, 0x2000);
    pds_d0(&t, 1, sgx_pds_douta_ctrl(&(struct sgx_pds_douta){.reg = 0}));
    pds_d0(&t, 2, pa1);
@@ -1499,6 +1737,8 @@ sgxws_rendered(struct sgxws_dev *d)
 int
 sgxws_vis_slot(struct sgxws_ctx *c)
 {
+   if (c->lane) /* (a query counts the frame's samples) */
+      return -1;
    if (c->vis_slot >= 0)
       return c->vis_slot;
    if (!sgxws_vis_ok(c->dev) ||
@@ -1637,7 +1877,13 @@ sgxws_reset_status(struct sgxws_ctx *c, bool ask)
 void
 sgxws_rt_destroy(struct sgxws_ctx *c, struct sgxws_rt *s)
 {
-   if (c->rt == s)
+   bool rec = c->rt == s;
+
+   /* (a lane's, or the frame's while a lane records) */
+   for (unsigned n = 0; n < SGXWS_LANES; n++)
+      rec |= c->lanes[n].frame &&
+             !memcmp((char *)c->lanes[n].frame + PRE_OFF(rt), &s, sizeof(s));
+   if (rec)
       sgxws_flush(c, 0);
    sgxws_wait_idle(c, 2000);
    c->dev->kif->rt_fini(c, s);
@@ -1779,8 +2025,9 @@ static uint32_t
 pixel_event(struct sgxws_ctx *c, uint32_t eot, uint32_t *rows)
 {
    const struct sgx_pds_reg t1 = DS1(0x30), t0 = DS0(0x30);
-   struct pds p = {0};
+   struct pds p;
 
+   pds_init(&p);
    /* DS0: the two task DOUTUs as pairs, the end-of-tile w1's masks */
    pds_d0(&p, 0, doutu_w0(c, c->pe_ptoff, false, 0));
    pds_d0(&p, 1, 0);
@@ -1837,9 +2084,10 @@ static void
 background(struct sgxws_ctx *c)
 {
    const struct sgxws_rt *s = c->rt;
-   struct pds p = {0};
+   struct pds p;
    uint32_t rows, va, tex[4];
 
+   pds_init(&p);
    pds_d0(&p, 0, doutu_w0(c, c->copy_fs, false, 0));
    pds_d0(&p, 1, doutu_w1_pixel(false, true));
    pds_d1(&p, 0, 0);
@@ -2005,9 +2253,10 @@ state_block(struct sgxws_ctx *c, const uint32_t *blk, uint32_t n,
             uint32_t dma_dwords, uint32_t kind)
 {
    struct sgxws_ptr b = ring_alloc(&c->pds_vtx, dma_dwords * 4, DMA_ALIGN);
-   struct pds p = {0};
+   struct pds p;
    uint32_t rows, va;
 
+   pds_init(&p);
    /* (the frame rings' headroom covers an object and its clip objects) */
    memset(b.p, 0, dma_dwords * 4);
    memcpy(b.p, blk, n * 4);
@@ -2058,10 +2307,11 @@ vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
           const struct sgxws_fetch *f, unsigned nf, uint32_t vs,
           uint32_t in_dwords, uint32_t out_dwords, uint32_t temps, uint32_t vpt)
 {
-   struct pds p = {0};
+   struct pds p;
    uint32_t rows, va, batch = 16, row = 0, nstride = 0, last = ~0u;
    uint32_t last_op = ~0u;
 
+   pds_init(&p);
    for (unsigned i = 0; i < nf; i++, row++) {
       uint32_t op = f[i].idx_op | (uint32_t)f[i].idx_arg << 8;
 
@@ -2184,8 +2434,6 @@ frame_grow(struct sgxws_ctx *c, uint32_t vertex_bytes)
 static int
 make_room(struct sgxws_ctx *c, uint32_t vertex_bytes)
 {
-   struct sgxws_rt *rt = c->rt;
-   struct sgxws_target t = c->target;
    int e;
 
    if (frame_has_room(c, vertex_bytes) || frame_grow(c, vertex_bytes))
@@ -2193,10 +2441,7 @@ make_room(struct sgxws_ctx *c, uint32_t vertex_bytes)
    if (c->in_pre) /* (the pre-pass can't submit the frame it precedes) */
       return -E2BIG;
    c->room_flushes++;
-   if ((e = sgxws_flush(c, 0)))
-      return e;
-   t.zls_load = t.zls_va != 0; /* and its depth and stencil */
-   if ((e = sgxws_begin(c, rt, &t)))
+   if ((e = flush_go_on(c))) /* (its lanes too) */
       return e;
    return frame_has_room(c, vertex_bytes) || frame_grow(c, vertex_bytes)
              ? 0
@@ -2209,13 +2454,15 @@ static int
 depth_bias(struct sgxws_ctx *c, const struct sgxws_state *st)
 {
    struct sgxws_rt *rt = c->rt;
-   struct sgxws_target t = c->target;
    int e;
 
    if (!st->depth_bias || c->in_pre)
       return 0;
    if (c->bias_set &&
        (c->bias_units != st->bias_units || c->bias_factor != st->bias_factor)) {
+      /* (copied here: every draw comes through, and it is 600 bytes) */
+      struct sgxws_target t = c->target;
+
       if ((e = sgxws_flush(c, 0)))
          return e;
       t.zls_load = t.zls_va != 0;
@@ -3052,6 +3299,13 @@ sgxws_seq_known_done(struct sgxws_ctx *c, uint32_t seq)
    return c->dev->nosubmit || !sgxws_seq_after(seq, c->done_seq);
 }
 
+/* slot i's kicks started by seq: it holds seq's kick, or one before it */
+static bool
+slot_by(const struct sgxws_ctx *c, unsigned i, uint32_t seq)
+{
+   return !sgxws_seq_after(c->slot_kick[i].first, seq);
+}
+
 bool
 sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
 {
@@ -3062,7 +3316,7 @@ sgxws_seq_done(struct sgxws_ctx *c, uint32_t seq)
    for (unsigned n = 1; n <= c->slots; n++) {
       unsigned i = (c->slot + n) % c->slots;
 
-      if (!sgxws_seq_after(c->slot_kick[i].seq, seq) && slot_wait(c, i, 0))
+      if (slot_by(c, i, seq) && slot_wait(c, i, 0))
          return false;
    }
    return !sgxws_seq_after(seq, c->done_seq);
@@ -3075,6 +3329,10 @@ sgxws_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t
       return -ENOTSUP;
    if (!seq || sgxws_seq_after(seq, c->kicks) || sgxws_seq_done(c, seq))
       return -ENOENT;
+   /* (its flush's last kick: the lanes after the frame) */
+   for (unsigned i = 0; i < c->slots; i++)
+      if (slot_by(c, i, seq) && !sgxws_seq_after(seq, c->slot_kick[i].seq))
+         seq = c->slot_kick[i].seq;
    return c->dev->kif->seq_syncobj(c, seq, syncobj, point);
 }
 
@@ -3101,8 +3359,7 @@ sgxws_wait_seq_(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms)
    for (unsigned n = 1; n <= c->slots; n++) {
       unsigned i = (c->slot + n) % c->slots;
 
-      if (!sgxws_seq_after(c->slot_kick[i].seq, seq) &&
-          slot_wait(c, i, timeout_ms))
+      if (slot_by(c, i, seq) && slot_wait(c, i, timeout_ms))
          return -ETIMEDOUT;
    }
    return 0;
@@ -3236,7 +3493,8 @@ target_wait(struct sgxws_ctx *c)
    if (!c->dev->kif->rt_one_in_flight || c->ta_kicks || c->dev->nosubmit)
       return;
    if (sgxws_seq_after(s->seq, c->done_seq) &&
-       c->slot_kick[s->seq_slot].seq == s->seq &&
+       slot_by(c, s->seq_slot, s->seq) &&
+       !sgxws_seq_after(s->seq, c->slot_kick[s->seq_slot].seq) &&
        slot_wait(c, s->seq_slot, 2000))
       mesa_loge("sgx: the target's last render did not finish");
    c->ns_target_wait += sgxws_now_ns() - t0;
@@ -3274,6 +3532,14 @@ sgxws_flush(struct sgxws_ctx *c, unsigned timeout_ms)
 
    c->ns_flush += sgxws_now_ns() - t0;
    return e;
+}
+
+void
+sgxws_drop_frame(struct sgxws_ctx *c)
+{
+   /* (the SGX544's recorded draws; the next begin starts the frame over on the others) */
+   if (c->s544 && sgxws_544_has_draws(c))
+      sgxws_544_begin(c);
 }
 
 /* the pre-pass lane's frame state and VDM ring for the frame's, or back */
@@ -3318,8 +3584,8 @@ pre_kick(struct sgxws_ctx *c, uint32_t *seq)
    return e;
 }
 
-int
-sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+static int
+pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
 {
    enum { W = 32, H = 32 };
    int e = 0;
@@ -3372,14 +3638,206 @@ sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
    return e;
 }
 
+
+/* ------------------------------------------------------------------ plane
+ * lanes */
+
+/* lane n's frame state and VDM ring for the one recording, or back */
+static void
+lane_swap(struct sgxws_ctx *c, unsigned n)
+{
+   char t[PRE_BYTES];
+   void *f = c->lanes[n - 1].frame;
+   struct sgxws_ring r = c->vdm;
+
+   memcpy(t, (char *)c + offsetof(struct sgxws_ctx, rt), PRE_BYTES);
+   memcpy((char *)c + offsetof(struct sgxws_ctx, rt), f, PRE_BYTES);
+   memcpy(f, t, PRE_BYTES);
+   c->vdm = c->lanes[n - 1].vdm;
+   c->lanes[n - 1].vdm = r;
+}
+
+/* lane n's frame state (n not the lane recording) */
+static const char *
+lane_frame(const struct sgxws_ctx *c, unsigned n)
+{
+   return c->lanes[n - 1].frame;
+}
+
+static struct sgxws_rt *
+lane_rt(const struct sgxws_ctx *c, unsigned n)
+{
+   struct sgxws_rt *rt = NULL;
+
+   if (c->lane == n)
+      return c->rt;
+   if (lane_frame(c, n))
+      memcpy(&rt, lane_frame(c, n) + PRE_OFF(rt), sizeof(rt));
+   return rt;
+}
+
+int
+sgxws_lane(struct sgxws_ctx *c, unsigned n)
+{
+   if (n == c->lane)
+      return 0;
+   if (n > SGXWS_LANES || (n && !c->lanes[n - 1].frame))
+      return -EINVAL;
+   if (c->lane)
+      lane_swap(c, c->lane);
+   c->lane = n;
+   if (n)
+      lane_swap(c, n);
+   return 0;
+}
+
+int
+sgxws_lane_begin(struct sgxws_ctx *c, unsigned n, struct sgxws_rt *rt,
+                 const struct sgxws_target *t)
+{
+   struct sgxws_target lt = *t;
+   struct sgxws_ring *r;
+   int e;
+
+   lt.zls_load_only = true; /* (the frame, after it, stores) */
+   if (c->dev->core->host_tiled || c->dev->core->usse == SGX_USSE2)
+      return -ENOTSUP;
+   if (!n || n > SGXWS_LANES || c->lane || !c->rt || c->in_pre)
+      return -EINVAL;
+   if (!c->lanes[n - 1].frame &&
+       !(c->lanes[n - 1].frame = calloc(1, PRE_BYTES)))
+      return -ENOMEM;
+   /* (made on first use: a context without lanes keeps its heap layout) */
+   r = &c->lanes[n - 1].vdm;
+   if (!r->size) {
+      if ((e = ring_init(c->dev, r, H_GENERAL, c->slots * 0x80000 + 0x1000))) {
+         r->size = 0;
+         return e;
+      }
+      r->parts = c->slots;
+      ring_mark(r);
+      ring_use_slot(r, c->slot);
+   }
+   sgxws_lane(c, n);
+   e = c->rt && (c->rt != rt || c->target.va != t->va)
+          ? -EBUSY
+          : sgxws_begin(c, rt, &lt);
+   sgxws_lane(c, 0);
+   return e;
+}
+
+uint32_t
+sgxws_lane_target(const struct sgxws_ctx *c, unsigned n)
+{
+   struct sgxws_target t;
+
+   if (!n || n > SGXWS_LANES || !lane_rt(c, n))
+      return 0;
+   if (c->lane == n)
+      return c->target.va;
+   memcpy(&t, lane_frame(c, n) + PRE_OFF(target), sizeof(t));
+   return t.va;
+}
+
+uint32_t
+sgxws_lanes_seq(const struct sgxws_ctx *c)
+{
+   uint32_t seq = c->kicks + 1;
+
+   for (unsigned n = 1; n <= SGXWS_LANES; n++)
+      seq += lane_rt(c, n) != NULL;
+   return seq;
+}
+
+/* the lanes' frames (from the frame, lane 0): kicked as the next kicks,
+ * before the frame's, whose render stores the depth and stencil each loads;
+ * or dropped (an error, or a core the lanes aren't for) */
+static int
+lanes_end(struct sgxws_ctx *c, uint32_t *seq, bool kick)
+{
+   int e = 0, vis = c->vis_slot;
+
+   c->vis_slot = -1; /* (a query counts the frame's samples) */
+   for (unsigned n = 1; n <= SGXWS_LANES; n++) {
+      struct sgxws_rt *rt = lane_rt(c, n);
+      int k = 0;
+
+      if (!rt)
+         continue;
+      lane_swap(c, n);
+      if (kick) {
+         target_wait(c);
+         sgxws_vdm_end(c);
+         k = c->dev->nosubmit ? 0 : c->dev->kif->kick(c, *seq);
+         rt->seq = *seq;
+         rt->seq_slot = c->slot;
+         rt->frames++;
+         c->kicks = (*seq)++;
+         c->lane_kicks++;
+      }
+      c->rt = NULL;
+      lane_swap(c, n);
+      if (k)
+         mesa_loge("sgx: plane lane %u kick: %d", n, k);
+      e = e ? e : k;
+   }
+   c->vis_slot = vis;
+   return e;
+}
+
+/* submit the frame and its lanes so far and go on with each (the next
+ * renders start from their pixels, as every render does, and their depth
+ * and stencil) */
+static int
+flush_go_on(struct sgxws_ctx *c)
+{
+   struct sgxws_rt *rt[SGXWS_LANES + 1];
+   struct sgxws_target t[SGXWS_LANES + 1];
+   unsigned lane = c->lane;
+   int e;
+
+   sgxws_lane(c, 0);
+   rt[0] = c->rt;
+   t[0] = c->target;
+   for (unsigned n = 1; n <= SGXWS_LANES; n++) {
+      rt[n] = lane_rt(c, n);
+      if (rt[n])
+         memcpy(&t[n], lane_frame(c, n) + PRE_OFF(target), sizeof(t[n]));
+   }
+   if ((e = sgxws_flush(c, 0)))
+      return e;
+   for (unsigned n = 0; n <= SGXWS_LANES && !e; n++) {
+      if (!rt[n])
+         continue;
+      t[n].zls_load = t[n].zls_va != 0;
+      e = n ? sgxws_lane_begin(c, n, rt[n], &t[n]) : sgxws_begin(c, rt[n], &t[n]);
+   }
+   return e ? e : sgxws_lane(c, lane);
+}
+
+int
+sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+{
+   unsigned lane = c->lane;
+   int e;
+
+   /* (a lane's draw: the frame's pre-pass, kicked before the lanes too) */
+   sgxws_lane(c, 0);
+   e = pre_draw(c, d);
+   sgxws_lane(c, lane);
+   return e;
+}
+
 static int
 sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
 {
    const struct sgxws_kif *kif = c->dev->kif;
-   struct sgxws_rt *s = c->rt;
-   uint32_t seq = c->kicks + 1;
+   struct sgxws_rt *s;
+   uint32_t first = c->kicks + 1, seq = first;
    int e, built = 0;
 
+   sgxws_lane(c, 0); /* (from a lane: the frame and every lane) */
+   s = c->rt;
    if (!s)
       return 0;
 
@@ -3401,16 +3859,20 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    else if (built)
       e = built == -ENOTSUP ? 0 : built; /* nothing this core renders yet */
    else if (c->dev->nosubmit)
-      e = 0; /* built (and fingerprinted) only: never kicked */
+      e = lanes_end(c, &seq, true); /* built (and fingerprinted) only */
    else {
       int pe = pre_kick(c, &seq);
+      int le = lanes_end(c, &seq, true);
+
       e = kif->kick(c, seq);
-      e = e ? e : pe;
+      e = e ? e : pe ? pe : le;
    }
+   lanes_end(c, &seq, false); /* (the ones not kicked) */
    ht = sgxws_host_lap(c, SGXWS_HOST_PHASE_KICK, ht);
    c->kicks = seq;
    if (c->dev->nosubmit)
       c->done_seq = seq;
+   c->slot_kick[c->slot].first = first;
    c->slot_kick[c->slot].seq = seq;
    c->slot_kick[c->slot].kicked_ns = sgxws_now_ns();
    c->slot_kick[c->slot].scanout = c->target.scanout;
@@ -3468,6 +3930,9 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    ring_use_slot(&c->vdm, c->slot);
    if (c->pre_vdm.size)
       ring_use_slot(&c->pre_vdm, c->slot);
+   for (unsigned n = 0; n < SGXWS_LANES; n++)
+      if (c->lanes[n].vdm.size)
+         ring_use_slot(&c->lanes[n].vdm, c->slot);
    if (c->gen.slot) {
       int g;
 
