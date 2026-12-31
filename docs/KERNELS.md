@@ -73,6 +73,7 @@ releases of older lines may have it too (section 4).
 | `DRM_WEDGE_RECOVERY_REBIND` | 6.15 | no wedged event to send | header |
 | `drm_driver.date` gone | 6.14 | `DRM_IOCTL_VERSION` warns once if it is NULL | patch, applied before 6.14 |
 | `pcim_iomap_region()` | 6.12 | `pcim_iomap_regions()` and `pcim_iomap_table()` | header |
+| `device_is_bound()` exported to modules | 6.12 | test `driver` under the device lock; probed in `Module.symvers`, as the header is the same | header |
 | `drm_sched_start(sched, errno)` | 6.13 | `drm_sched_start(sched, full_recovery)` | header |
 | `MODULE_IMPORT_NS("DMA_BUF")`, a string | 6.13 | a bare token | header |
 | `platform_driver.remove` returning void | 6.11 | `.remove_new` | patch, applied before 6.11 |

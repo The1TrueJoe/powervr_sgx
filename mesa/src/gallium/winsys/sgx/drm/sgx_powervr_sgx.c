@@ -81,6 +81,7 @@ struct zombie {
  * another device or process has seen; handed out again only once the
  * timeline is past every job submitted before it was freed. */
 #define PSGX_CACHE_BYTES (32u << 20)
+#define PSGX_CACHE_MAX_BO (PSGX_CACHE_BYTES / 4)
 #define PSGX_CACHE_NS 1000000000ull /* idle for longer: released */
 
 struct cached_bo {
@@ -132,7 +133,7 @@ struct psgx_dev {
    struct ht_saved {
       uint64_t point; /* 0: none */
       struct sgxws_ctx *c;
-      unsigned slot; /* its kick number % c->slots */
+      unsigned slot; /* its kick_point() */
       uint32_t gen;  /* the context it went to (psgx_ctx.gen) */
       struct drm_powervr_sgx_cmd_transfer xfer;
       struct drm_powervr_sgx_ext_sgx530_transfer ext;
@@ -163,10 +164,21 @@ struct psgx_bo {
    uint64_t write_point; /* the last job that writes it */
 };
 
+/* kicks in flight: c->slots frames of a pre-pass, the frame and its lanes
+ * each (a power of two, so the kick number's wrap keeps the order) */
+#define PSGX_POINTS 64
+static_assert(SGXWS_MAX_SLOTS * (2 + SGXWS_LANES) <= PSGX_POINTS, "kicks");
+
+static inline unsigned
+kick_point(uint32_t seq)
+{
+   return seq % PSGX_POINTS;
+}
+
 struct psgx_ctx {
    uint32_t handle;
-   uint32_t gen;                    /* kernel contexts made after resets */
-   uint64_t point[SGXWS_MAX_SLOTS]; /* by kick number % c->slots */
+   uint32_t gen;                /* kernel contexts made after resets */
+   uint64_t point[PSGX_POINTS]; /* by kick_point() */
 };
 
 static const struct sgxws_kif psgx_kif;
@@ -510,7 +522,7 @@ static bool
 cache_put(struct psgx_dev *dd, struct psgx_bo *impl)
 {
    if (impl->seen || impl->shared || impl->dmabuf_fd >= 0 || impl->code || impl->contig ||
-       impl->base.size > PSGX_CACHE_BYTES / 4)
+       impl->base.size > PSGX_CACHE_MAX_BO)
       return false;
    if (dd->n_cache == dd->max_cache) {
       unsigned max = dd->max_cache ? 2 * dd->max_cache : 64;
@@ -618,7 +630,9 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    if (heap >= 16 || !dd->has_heap[heap])
       return -EINVAL;
    d->bo_allocs++;
-   if (!code && !contig) {
+   /* Only reusable allocations need a size class. Larger buffers
+    * never enter cache_put and padding them costs contiguous GPU VA. */
+   if (!code && !contig && bytes <= PSGX_CACHE_MAX_BO) {
       bytes = bucket_size(bytes);
       simple_mtx_lock(&dd->lock);
       impl = cache_take(dd, heap, bytes, align > 0x1000 ? align : 0x1000);
@@ -689,7 +703,11 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
       goto fail_bo;
 
    simple_mtx_lock(&dd->lock);
+   /* Keep aligned per-slot scratch out of the middle of the resource
+    * range. The heap lock covers placement as well as the allocation. */
+   dd->vma[heap].alloc_high = attribs & SGXWS_ALLOC_HIGH;
    va = va_alloc(dd, heap, bytes, align > 0x1000 ? align : 0x1000);
+   dd->vma[heap].alloc_high = false;
    simple_mtx_unlock(&dd->lock);
    if (!va) {
       /* (a full texture heap is the caller's to fall back from, and a full code heap to empty) */
@@ -1493,7 +1511,7 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
 
       shared_signal(dd, sh, n_sh);
       *sv = (struct ht_saved){
-         .point = point, .c = c, .slot = seq % c->slots, .gen = k->gen, .xfer = xfer,
+         .point = point, .c = c, .slot = kick_point(seq), .gen = k->gen, .xfer = xfer,
          .ext = ext, .n_parts = j->n_parts, .part_stride = j->part_stride,
          .n_ranges = MIN2(n_ranges, ARRAY_SIZE(sv->ranges)),
          .n_sh = MIN2(n_sh, ARRAY_SIZE(sv->sh)),
@@ -1505,7 +1523,7 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
    }
    simple_mtx_unlock(&dd->lock);
 
-   k->point[seq % c->slots] = point;
+   k->point[kick_point(seq)] = point;
    if (c->target.bo && c->target.bo->impl)
       dbo(c->target.bo)->write_point = point;
    return e == -ECANCELED || e == -EIO ? 0 : e;
@@ -1684,7 +1702,7 @@ psgx_kick_sgx544(struct sgxws_ctx *c, uint32_t seq)
       shared_signal(dd, sh, n_sh);
    simple_mtx_unlock(&dd->lock);
 
-   k->point[seq % c->slots] = point;
+   k->point[kick_point(seq)] = point;
    if (c->target.bo && c->target.bo->impl)
       dbo(c->target.bo)->write_point = point;
    for (unsigned i = 0; i < c->n_use; i++)
@@ -1850,11 +1868,13 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
       }
    }
    if (c->target.zls_va && !c->target.zls_nostore &&
+       (c->target.zls_load || !c->target.zls_load_only) &&
        (dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX545_RENDER))) {
       /* the kernel adds the tile count and the ZLS base */
       render.depth_addr = c->target.zls_va;
       render.stencil_addr = c->target.zls_va + pad * 4;
-      zls.zls_control = SGXWS_ZLS_BASE | SGXWS_ZLS_STORE |
+      zls.zls_control = SGXWS_ZLS_BASE |
+                        (c->target.zls_load_only ? 0 : SGXWS_ZLS_STORE) |
                         (c->target.zls_load ? SGXWS_ZLS_LOAD : 0);
       /* the 3D flags of a render with a depth buffer (kick b19-20) [D] */
       zls.flags_3d = 0x180;
@@ -1940,7 +1960,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
       shared_signal(dd, sh, n_sh);
    simple_mtx_unlock(&dd->lock);
 
-   k->point[seq % c->slots] = point;
+   k->point[kick_point(seq)] = point;
    if (c->target.bo && c->target.bo->impl)
       dbo(c->target.bo)->write_point = point;
    for (unsigned i = 0; i < c->n_use; i++)
@@ -1958,14 +1978,14 @@ psgx_wait_seq(struct sgxws_ctx *c, uint32_t seq, unsigned timeout_ms)
 
    if (c->dev->nosubmit)
       return 0;
-   return frame_wait(ddev(c->dev), &k->point[seq % c->slots], timeout_ms);
+   return frame_wait(ddev(c->dev), &k->point[kick_point(seq)], timeout_ms);
 }
 
 static int
 psgx_seq_syncobj(struct sgxws_ctx *c, uint32_t seq, uint32_t *syncobj, uint64_t *point)
 {
    struct psgx_ctx *k = c->k;
-   const uint64_t p = k->point[seq % c->slots];
+   const uint64_t p = k->point[kick_point(seq)];
 
    if (!p)
       return -ENOENT;

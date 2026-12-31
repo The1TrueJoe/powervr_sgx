@@ -97,19 +97,20 @@ def event(u, man, regs, status=0, steps=200000):
     u.task(man["entries"]["event"] // 8, max_steps=steps)
 
 
-def test_static(man):
-    """no instruction of the image addresses a register the SGX530 lacks"""
+def test_static(man, core="sgx530", ta_reset=0x8):          # b3 (K)
+    """no instruction of the image addresses a register the core lacks"""
     import re
-    assert PROGRAM.core == "sgx530"
+    assert PROGRAM.core == core
     bad = []
     for text in PROGRAM.text():
         m = text and re.match(r"(?:\(!?p\d\)\s*)?(str|ldr)\s.*#(\d+)", text)
         if m and int(m.group(2)) * 4 in ABSENT:
             bad.append(f"{text} ({ABSENT[int(m.group(2)) * 4]})")
-    assert not bad, "the SGX530 image names SGX545-only registers: " + "; ".join(bad)
-    assert man["core"] == "sgx530" and man["features"] == 0x28  # SINGLE_CONTEXT | SGX530_ZLS
+    assert not bad, f"the {core} image names absent registers: " + "; ".join(bad)
+    assert man["core"] == core and man["features"] == 0x28  # SINGLE_CONTEXT | SGX530_ZLS
     assert set(man["patches"]) == {"ctlblk", "pdtable"}, man["patches"]
-    print(f"  static: no SGX545-only register in {man['instructions']} instructions, "
+    assert C.SOFT_RESET_TA == ta_reset
+    print(f"  static: no absent register in {man['instructions']} instructions, "
           f"{len(man['waits'])} bounded waits  OK")
 
 
@@ -146,20 +147,22 @@ def test_stage1_named(code, man):
           "EVENT_HOST_ENABLE/ENABLE2  OK")
 
 
-def test_getmiscinfo(code, man):
+def test_getmiscinfo(code, man, core=530, core_id=0x01120000, rev=0x00010205,
+                     others=(0x1c, 0x20)):
     u, mem, regs = machine(code)
-    regs.v[C.CR_CORE_ID] = 0x01120000   # read on the board
-    regs.v[C.CR_CORE_REVISION] = 0x00010205
+    regs.v[C.CR_CORE_ID] = core_id      # read on the board
+    regs.v[C.CR_CORE_REVISION] = rev
     queue(mem, C.CMD_GETMISCINFO, data1=MISC)
     event(u, man, regs)
-    assert mem.rd(MISC + 4) == 0x00010205, "misc[1] must be CORE_REVISION (0x14)"
-    assert mem.rd(MISC + 8) == 0x01120000, "misc[2] must be CORE_ID (0x10)"
-    assert mem.rd(MISC + 20) == 530, "misc[5] must name the core"
+    assert mem.rd(MISC + 4) == rev, "misc[1] must be CORE_REVISION"
+    assert mem.rd(MISC + 8) == core_id, "misc[2] must be CORE_ID"
+    assert mem.rd(MISC + 20) == core, "misc[5] must name the core"
     assert mem.rd(MISC) & C.MISC_READY
-    assert not touched(regs, {0x1c, 0x20}), "read the SGX545's CORE_ID/REVISION offsets"
+    assert not touched(regs, others), "read another core's identity registers"
     assert mem.rd(KCCBCTL + 4) == 1, "the command must be consumed"
     check_absent(regs, "getmiscinfo")
-    print("  getmiscinfo: CORE_ID/REVISION from 0x10/0x14, core 530, consumed  OK")
+    print(f"  getmiscinfo: CORE_ID/REVISION from {C.CR_CORE_ID:#x}/{C.CR_CORE_REVISION:#x}, "
+          f"core {core}, consumed  OK")
 
 
 def test_restore_pd(code, man):
@@ -267,17 +270,17 @@ def test_first_ta(code, man):
     u.task(man["entries"]["event"] // 8, max_steps=3000000)
     seq = [(a, v) for (op, a, v, pc) in regs.log if op == "str" and
            a in (C.CR_SOFT_RESET, C.CR_BIF_DIR_LIST_BASE0, C.CR_BIF_CTRL, C.CR_TA_KICK)]
-    assert seq == [(C.CR_SOFT_RESET, 0x8), (C.CR_SOFT_RESET, 0),
+    assert seq == [(C.CR_SOFT_RESET, C.SOFT_RESET_TA), (C.CR_SOFT_RESET, 0),
                    (C.CR_BIF_DIR_LIST_BASE0, CPD),
                    (C.CR_BIF_CTRL, C.BIF_CTRL_INVALDC), (C.CR_BIF_CTRL, 0),
                    (C.CR_TA_KICK, 1)], seq
     # BRN_28889: the BIF drains (BIF_MEM_REQ_STAT read) before the MADD invalidate
     order = [a for (op, a, v, pc) in regs.log if a in (C.CR_BIF_MEM_REQ_STAT, 0x804)]
-    assert order and order[0] == C.CR_BIF_MEM_REQ_STAT, order
+    assert order and (not C.FIX_HW_BRN_28889 or order[0] == C.CR_BIF_MEM_REQ_STAT), order
     assert mem.rd(CTLBLK + 4 * C.WAIT_TIMEOUT_CT) == 0
     check_absent(regs, "the first TA kick")
-    print("  first TA kick: TA reset b3, PD table slot -> DIR_LIST_BASE0 + INVALDC, "
-          "BIF drained before MADD, TA kicked  OK")
+    print(f"  first TA kick: TA reset {C.SOFT_RESET_TA:#x}, PD table slot -> DIR_LIST_BASE0 + INVALDC, "
+          f"{'BIF drained before MADD, ' if C.FIX_HW_BRN_28889 else ''}TA kicked  OK")
 
 
 def test_render_complete(code, man):

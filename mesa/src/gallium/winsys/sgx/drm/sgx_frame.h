@@ -77,10 +77,14 @@ struct sgxws_dev {
    uint8_t usse_window_log2;      /* each code base's window (the pixel heap's) */
    bool doutu_offset_bytes;       /* a DOUTU's code offset is in bytes */
    int verbose;
+   struct sgxws_ctx *ht_ctx; /* the host-tiled context, whose idle parameter buffers
+                              * sgxws_bo_alloc_heap may release */
    bool flush_rt; /* sgxws_dev_options */
    unsigned frame_gap_us;
    bool state_always; /* every draw its own programs and TA state */
    bool grow_rings;
+   bool no_ring_cap; /* SGX_DEBUG=noringcap (RING_SLOTS_CAP_BYTES) */
+   bool no_sec_reuse; /* SGX_DEBUG=nosecreuse */
    unsigned slots;
    int dry_run;
    bool fprint;   /* SGX_DEBUG=fprint: log a fingerprint per job */
@@ -257,6 +261,10 @@ struct sgxws_ctx {
    uint32_t last_blk[32];
    unsigned last_blk_n;
    uint32_t *last_u, last_u_cap, last_u_dwords, last_u_va;
+   /* that block's DMA program (for the task word it was built with), and
+    * the frame's last vertex secondary block with its program */
+   uint32_t last_u_task, last_u_sec, last_u_rows;
+   uint32_t *last_v, last_v_cap, last_v_dwords, last_v_va, last_v_task, last_v_sec, last_v_rows;
    /* the uniform blocks the frame has copied, by key (sgxws_ubo) */
    struct {
       uint64_t key;
@@ -293,11 +301,23 @@ struct sgxws_ctx {
    struct sgxws_rt *pre_rt;
    struct sgxws_bo pre_color;
    unsigned pre_kicks; /* stats */
-   /* frames in flight: the ring slot recording now, and the kick that last
-    * used each slot */
+   /* The plane lanes (sgxws_lane_begin): a planar color buffer's planes 1 to
+    * SGXWS_LANES, each a frame of its own recorded beside the frame's (plane
+    * 0) and kicked after it in the same flush, so each of a draw's plane
+    * passes needs no render of its own.  lane: the one recording now (0: the
+    * frame); a lane's frame state and VDM ring wait in lanes[n - 1] while
+    * another records, as the pre-pass lane's do. */
+   unsigned lane;
+   struct {
+      void *frame;
+      struct sgxws_ring vdm;
+   } lanes[SGXWS_LANES];
+   unsigned lane_kicks; /* stats */
+   /* frames in flight: the ring slot recording now, and the kicks that last
+    * used each slot (first to seq: a pre-pass, the frame, its lanes) */
    unsigned slot, slots;
    struct {
-      uint32_t seq;
+      uint32_t first, seq;
       uint64_t kicked_ns;
       bool scanout;
    } slot_kick[SGXWS_MAX_SLOTS];
@@ -411,6 +431,9 @@ int sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
 /* with the attributes: the buffer's memory is one contiguous range, as a display without
  * an IOMMU scans out (SGXWS_MEM_SCANOUT); the winsys's own bit, not the hardware's */
 #define SGXWS_ATTRIBS_CONTIGUOUS_FLAG (1u << 30)
+/* Allocate from the top of the VA range. The host tiler's aligned
+ * parameter buffers grow from the opposite end to ordinary resources. */
+#define SGXWS_ALLOC_HIGH (1u << 29)
 /* a full heap the caller recovers from: not logged */
 #define SGXWS_ALLOC_RECOVERS (1u << 31)
 
@@ -430,10 +453,12 @@ bool sgxws_code_ready(struct sgxws_ctx *c, bool vertex, uint32_t bytes);
 /* bytes of the PDS pixel ring for this frame: the device address, the CPU's in *cpu */
 uint32_t sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu);
 
+
 /* host-tiled frames (sgx_frame530.c) */
 int sgxws_ht_init(struct sgxws_ctx *c);
 void sgxws_ht_fini(struct sgxws_ctx *c);
 void sgxws_ht_begin(struct sgxws_ctx *c);
+bool sgxws_ht_trim(struct sgxws_ctx *c);
 void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
                     bool write_depth, int stencil);
 int sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j);

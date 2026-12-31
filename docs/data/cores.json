@@ -134,16 +134,32 @@
     {
       "id": "sgx531",
       "name": "SGX531",
-      "tier": "wanted",
+      "tier": "bring-up",
       "isa": "USSE1",
-      "firmware": [],
-      "kconfig": [],
-      "options": [],
-      "matrix": false,
+      "firmware": ["powervr_sgx/sgx531.usse"],
+      "kconfig": ["DRM_POWERVR_SGX", "DRM_POWERVR_SGX_OF"],
+      "options": [
+        {
+          "name": "sgx531",
+          "value": "1",
+          "meaning": "Enable the SGX531 driver on tested hardware."
+        },
+        {
+          "name": "allow_unisolated",
+          "value": "1",
+          "meaning": "The SGX531 runs with one GPU memory context, so programs using the GPU aren't isolated from the firmware or from each other: one program can disturb another's rendering, or the GPU. Use it for testing, on a machine where you trust every program that draws."
+        }
+      ],
+      "platforms": "An MT8377 tablet (rev 1.1.0); MT6513, MT6573, MT6575 and MT6577 untried",
+      "kernel": "Powers, identifies and runs the core; one memory context, so clients aren't isolated",
+      "microkernel": "Boots and runs 3D transfers from the open image",
+      "mesa": "Host-tiled OpenGL ES 2.0 on an MT8377, including 1,473 dEQP-GLES2 fragment operator cases",
+      "gating": "`DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1` and `powervr_sgx.sgx531=1`",
+      "tests": "`ukernel/golden/sgx531.sha256`; `ukernel/test_sgx531.py`; `mesa/tests/sgx_hwt530.c`; dEQP-GLES2 on rev 1.1.0",
       "readme": [
         {
-          "hardware": "MediaTek MT6513, MT6573, MT6575, MT6577",
-          "note": "one device is tracked in [#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)"
+          "hardware": "MediaTek MT8377, MT6513, MT6573, MT6575, MT6577",
+          "note": "off by default; host-tiled OpenGL ES 2.0 in part on an MT8377 tablet ([notes](docs/porting/cores/sgx531.md))"
         }
       ]
     },
@@ -398,8 +414,15 @@
       "tested": false
     },
     {
+      "name": "MediaTek MT8377",
+      "devices": "A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel, 3D transfers and host-tiled rendering",
+      "core": "sgx531",
+      "family": null,
+      "tested": true
+    },
+    {
       "name": "MediaTek MT6513 / MT6573 / MT6575 / MT6577",
-      "devices": "Phones and tablets ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) tracks one)",
+      "devices": "Phones and tablets",
       "core": "sgx531",
       "family": null,
       "tested": false

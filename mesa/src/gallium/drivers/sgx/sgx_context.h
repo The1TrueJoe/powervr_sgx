@@ -16,6 +16,7 @@
 #include "sgx_spec_patch.h"
 #include "sgx_umem.h"
 #include "sgxws.h"
+#include "sgx_tskip.h"
 
 /* The SGX544's color buffers: its end-of-tile task stores one target, so a draw into several
  * is a pass a buffer, as the SGX545's (sgx_draw544_vbo, sgx_usse2_mrt_variant): ES 3.0's 4.
@@ -224,6 +225,8 @@ static_assert(SGX_K_NPOT + SGX_K_NPOT_N * SGX_K_NPOT_UNITS <= SGX_K_BORDER &&
 #define SGX_HT_SLOT_PNTC 0xfe
 /* and a set the draw fills with gl_FragCoord, iterated affine (ht_emit) */
 #define SGX_HT_SLOT_FRAGCOORD 0xfd
+/* or, with this bit, a built-in varying's own location (gl_Color) */
+#define SGX_HT_SLOT_BUILTIN 0x80
 
 struct draw_context;
 struct draw_vertex_shader;
@@ -471,8 +474,8 @@ struct sgx_pipe_shader {
    /* geometry: its passes for the vertex shaders it was drawn with */
    struct sgx_gs_variant *gs_variants;
    unsigned n_gs_variants;
-   /* a host-tiled core's vertex shader (sgx_draw530.c): st's NIR, kept for
-    * the draw module, and the draw module's shader from it */
+   /* A host-tiled core keeps the vertex NIR for the draw module and the
+    * fragment NIR for texture variants (sgx_fs_for_ht). */
    struct nir_shader *ht_nir;
    struct draw_vertex_shader *ht_dvs;
    /* and a compiled fragment program's: the winsys's record, and the VAR
@@ -481,7 +484,8 @@ struct sgx_pipe_shader {
    bool ht_compiled;   /* ht_prog runs it (a fixed kind's too) */
    const char *ht_why; /* else why not (ht_finish_fs) */
    int8_t ht_plane; /* with ht_prog.doutu1: a discard's depth plane's pa */
-   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC, _FRAGCOORD */
+   uint8_t ht_slot[SGXWS_HT_MAX_SETS / 2]; /* 0xff none, SGX_HT_SLOT_PNTC, _FRAGCOORD, _BUILTIN | loc */
+   uint8_t ht_flat; /* its flat sets: the draw gives them the provoking vertex's values */
    uint8_t ht_tex_unit[SGXWS_HT_MAX_SAMPLES]; /* ht_prog.tex[k]'s sampler unit */
    unsigned ht_n_sa; /* its SA words from SGXWS_HT_SA_BASE */
    enum sgx_shader_kind kind;
@@ -577,6 +581,8 @@ struct sgx_pipe_shader {
    uint8_t dep_plane[SGX_MAX_DEP_STATES];
    /* a texelFetch (sgx_sample_info.fetch): sampled NEAREST, clamped */
    bool dep_fetch[SGX_MAX_DEP_STATES];
+   /* a host-tiled core's: sampled at an explicit LOD (sgx_core.ht_explicit_lod_cut) */
+   bool dep_explicit_lod[SGX_MAX_DEP_STATES];
    /* blended (key), or not, and for a 4x target (ms4: a discard's plane
     * after the sample positions, sgxws_fs_feedback) */
    struct {
@@ -982,6 +988,15 @@ struct sgx_context {
     * NULL while the frame's is unbound (begin_frame keeps the frame) */
    struct sgxws_rt *recording_rt;
    struct sgx_resource *bound_zs;
+   /* What the last begin_frame into a color buffer of its own was given
+    * and worked out (begin_same): the buffer, its memory, the image, the
+    * framebuffer's size and samples, the render's size and the target's
+    * address.  res NULL: none to go on from. */
+   struct sgx_begin_key {
+      struct sgx_resource *res;
+      uint32_t bo_va, va, rw, rh;
+      unsigned level, layer, plane, fb_w, fb_h, cbuf_samples, samples;
+   } bf;
    /* The volume whose layer the framebuffer renders into, and that layer:
     * the PBE can't write a volume's interleaved slices, so the renders go to
     * the volume's 2D stand-in (sgx_resource.vol_rt), which holds the layer
@@ -996,6 +1011,12 @@ struct sgx_context {
     * depth and stencil (a later one tests depth EQUAL, writes neither) */
    unsigned rt_plane, recording_plane;
    bool rt_later_pass;
+   /* Planes 1 and on record in plane lanes (sgxws_lane_begin, lanes_for): a
+    * frame each, begun with plane 0's, so a pass a plane is no render of its
+    * own and each runs the draw's whole depth and stencil test.  rt_in_lane:
+    * this pass records in lane rt_plane.  The lanes load the frame's depth
+    * and stencil buffer, and store none. */
+   bool rt_in_lane;
    /* USSE2: 1 + the color buffer a shader being made (sgx_usse2_mrt_variant) is for, 0 at
     * other times (st's shaders are buffer 0's) */
    uint8_t mrt_target_next544;
@@ -1219,6 +1240,9 @@ struct sgx_context {
    /* the instance this draw is (an instanced draw is one draw per instance,
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
+   /* one draw: info's index bounds (index_bounds_valid) are its own, not
+    * the span of a multi-draw's */
+   bool one_draw;
    /* the SGX544 draw's list primitive (SGXWS_TRIANGLES, LINES or POINTS, sgx_draw544_vbo); a
     * point draw's vertex program hands the TA its size (sgx_usse2_specialize) */
    uint32_t prim544;
@@ -1231,6 +1255,11 @@ struct sgx_context {
    uint32_t n_stipples;
    /* an instanced draw's instances drawn as one (batch_draw), 0 otherwise */
    unsigned batch_instances;
+   /* SGX_TSKIP (sgx_tskip.h, sgx_draw544.c): the draw's signature as built, the words of
+    * its part common to the call's draws and to its pieces, and the ns not yet handed on */
+   uint32_t tskip_sig[SGXWS_TSKIP_SIG_WORDS_MAX];
+   unsigned tskip_words, tskip_base_words, tskip_dr_words;
+   uint64_t tskip_ns;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth, warned_fill;
 
@@ -1402,7 +1431,7 @@ void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      unsigned num_draws);
 void sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so);
 void sgx_draw530_fini(struct sgx_context *ctx);
-/* the SGX530's vertex texture fetch, on the CPU: with LLVM's draw module */
+/* a host-tiled core's vertex texture fetch, on the CPU in the draw module */
 bool sgx_draw530_vtf(void);
 void sgx_program_init(struct sgx_context *ctx);
 void sgx_dep_knobs_read(struct sgx_draw_knobs *k);

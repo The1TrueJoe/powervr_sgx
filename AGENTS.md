@@ -42,7 +42,7 @@ Other cores: the **SGX530** (TI OMAP3) is experimental, off by default
 microkernel boots and runs jobs, and Mesa draws OpenGL ES 2.0 in part through a host-tiled
 path, because the TA doesn't finish yet (`docs/porting/cores/sgx530-host-tiling.md`). Clover Trail
 (Atom Z2760) runs for a contributor (`docs/porting/cores/clovertrail.md`).
-The SGX544 and SGX535 are being ported too. `docs/CORES.md` has every core's tier, gating,
+The SGX544, SGX535 and SGX531 are being ported too. `docs/CORES.md` has every core's tier, gating,
 and the rule for changes to shared code.
 
 ### Hardware facts that drive the design

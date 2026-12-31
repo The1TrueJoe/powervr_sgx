@@ -15,6 +15,7 @@
 #define PVRSGX_COMPAT_H
 
 #include <linux/bitfield.h>
+#include <linux/device.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/pm_runtime.h>
@@ -69,6 +70,24 @@ static inline void __iomem *pvrsgx_compat_iomap_region(struct pci_dev *pdev, int
 }
 
 #define pcim_iomap_region pvrsgx_compat_iomap_region
+#endif
+
+/*
+ * 6.12: exported to modules. A probe holds the device's lock, and one that
+ * fails clears the driver, so under the lock a driver is a bound one.
+ */
+#ifndef PVRSGX_HAVE_DEVICE_IS_BOUND
+static inline bool pvrsgx_compat_device_is_bound(struct device *dev)
+{
+	bool bound;
+
+	device_lock(dev);
+	bound = dev->driver;
+	device_unlock(dev);
+	return bound;
+}
+
+#define device_is_bound pvrsgx_compat_device_is_bound
 #endif
 
 /* 7.0: FIELD_GET() and FIELD_PREP() for masks known only at run time */

@@ -255,16 +255,19 @@ struct core_expect {
 /* The SGX545's and SGX544's address space (pvrsgx_core.c, sgx545_heaps) */
 #define AS_32 32, 0x3e000000, 0x37000000, \
 	{ { 0x30000000, 0x30400000 }, { 0x32000000, 0x37000000 } }
+/* The SGX530's and SGX531's (sgx530_heaps): the kernel's code and data are one range */
+#define AS_28 28, 0x01800000, 0x0f400000, { { 0x0ec00000, 0x0f400000 }, { 0, 0 } }
 
 static const struct core_expect core_expects[] = {
 	{ "SGX545", 0x0115, { 0x1000e, 0x1000d },	/* 1.0.14 (CE5300), 1.0.13 (Cedarview) */
 	  19, EXT_BIT(SGX545_RENDER) | EXT_BIT(VIS_RESULTS), EXT_BIT(SGX545_TA_KICK), 0, AS_32 },
 	{ "SGX530", 0x0112, { 0x10205 },		/* 1.2.5 (OMAP3630) */
 	  15, EXT_BIT(SGX545_RENDER), EXT_BIT(SGX545_TA_KICK),
-	  EXT_BIT(SGX530_TRANSFER) | EXT_BIT(SGX530_ZLS),
-	  /* 28 bits (sgx530_heaps): the kernel's code and data are one range */
-	  28, 0x01800000, 0x0f400000, { { 0x0ec00000, 0x0f400000 }, { 0, 0 } } },
-	{ "SGX544", 0x0119, { 0x10105 },		/* 1.1.5 (A31 MP2) */
+	  EXT_BIT(SGX530_TRANSFER) | EXT_BIT(SGX530_ZLS), AS_28 },
+	{ "SGX531", 0x0116, { 0x10100 },		/* 1.1.0 (MT8377), the SGX530's layout */
+	  15, EXT_BIT(SGX545_RENDER), EXT_BIT(SGX545_TA_KICK),
+	  EXT_BIT(SGX530_TRANSFER) | EXT_BIT(SGX530_ZLS), AS_28 },
+	{ "SGX544", 0x0119, { 0x10105, 0x10102 },	/* 1.1.5 (A31 MP2), 1.1.2 (OMAP4470) */
 	  23, EXT_BIT(VIS_RESULTS) | EXT_BIT(SGX544_RENDER) | EXT_BIT(SGX544_ZLS), 0,
 	  EXT_BIT(SGX544_TRANSFER_REGIONS) | EXT_BIT(SGX544_TA), AS_32 },
 };
