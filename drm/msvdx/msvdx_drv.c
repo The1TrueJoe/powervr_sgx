@@ -1399,7 +1399,9 @@ static int msvdx_probe(struct platform_device *pdev)
 err_thread:
 	kthread_stop(m->poller);
 err_fw:
+	mutex_lock(&m->hw_lock);
 	fw_stop(m);
+	mutex_unlock(&m->hw_lock);
 	irq_teardown(m);
 err_mem:
 	mmu_sink_fini(m);
