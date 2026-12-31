@@ -319,6 +319,7 @@ static void core_test_sgx531(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, cr->event_pds_enable_all, 0x2204f00f);
 	KUNIT_EXPECT_EQ(test, f->event_pds_data[0], 1);
 	KUNIT_EXPECT_EQ(test, f->event_pds_data[1], 0x00013c01);
+	KUNIT_EXPECT_EQ(test, f->vdm_ctl, 0x000000a2);
 	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01160000, 0x00010100)->fw_name,
 			   "powervr_sgx/sgx531.usse");
 	KUNIT_EXPECT_FALSE(test, pvrsgx_core_enabled(PVRSGX_CORE_SGX531, &param));
