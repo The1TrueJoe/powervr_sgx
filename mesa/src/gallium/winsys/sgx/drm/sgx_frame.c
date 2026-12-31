@@ -804,6 +804,7 @@ enum enc_kind {
    ENC_ALU,
    ENC_SHIFT,
    ENC_DOUTD,
+   ENC_FLOW, /* TST and BRA */
    ENC_KINDS,
 };
 
@@ -1070,26 +1071,41 @@ pds_shl(struct sgx_pds_reg src, unsigned n, struct sgx_pds_reg dst)
    return pds_shift(SGX_PDS_OPC_SHL, src, n, dst);
 }
 
-/* p0 = src == 0 */
+/* p0 = src == 0, through the memo (a state block's program has two a draw) */
 static uint32_t
 pds_tst(struct sgx_pds_reg src)
 {
    bool ds1 = src.file == SGX_PDS_FILE_DS1;
-
-   return sgx_pds_encode(&(struct sgx_pds_instr){
+   const struct sgx_pds_instr in = {
       .opc = ds1 ? SGX_PDS_OPC_TST_S2 : SGX_PDS_OPC_TST,
       .cc = SGX_PDS_CC_ALWAYS,
       .src1 = ds1 ? (struct sgx_pds_reg){0} : src,
       .src2 = ds1 ? src : (struct sgx_pds_reg){0},
-   });
+   };
+   bool hit;
+   uint32_t *w = enc_word(ENC_FLOW, 1ull << 63 | reg_key(src), &hit);
+
+   if (!w)
+      return sgx_pds_encode(&in);
+   if (!hit)
+      *w = sgx_pds_encode(&in);
+   return *w;
 }
 
 static uint32_t
 pds_bra_p0(unsigned target)
 {
-   return sgx_pds_encode(&(struct sgx_pds_instr){.opc = SGX_PDS_OPC_BRA,
-                                                 .cc = SGX_PDS_CC_P0,
-                                                 .target = target});
+   const struct sgx_pds_instr in = {.opc = SGX_PDS_OPC_BRA,
+                                    .cc = SGX_PDS_CC_P0,
+                                    .target = target};
+   bool hit;
+   uint32_t *w = enc_word(ENC_FLOW, 1ull << 63 | 1ull << 62 | target, &hit);
+
+   if (!w)
+      return sgx_pds_encode(&in);
+   if (!hit)
+      *w = sgx_pds_encode(&in);
+   return *w;
 }
 
 /* every program ends in it: encoded once a thread (as pds_movs keeps its words) */
