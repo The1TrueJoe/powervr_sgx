@@ -625,7 +625,10 @@ int sgx_dev_open_fd(struct sgx_dev *d, int fd)
 	    (e = xioctl(d->fd, DRM_IOCTL_POWERVR_SGX_DEV_QUERY, &ql)) ||
 	    (e = xioctl(d->fd, DRM_IOCTL_POWERVR_SGX_CREATE_VM_CONTEXT, &vm)))
 		return e;
-	d->sgx531 = (gpu.core_id >> 16) == 0x0116;
+	/* SGXGEN_NATIVE: the SGX535 on the SGX531's native frame (bring-up, with
+	 * powervr_sgx.sgx535_native=1) */
+	d->sgx531 = (gpu.core_id >> 16) == 0x0116 ||
+		    ((gpu.core_id >> 16) == 0x0113 && getenv("SGXGEN_NATIVE"));
 	usse_window_log2 = h[DRM_POWERVR_SGX_HEAP_USSE_PIXEL].usse_window_log2;
 	doutu_offset_bytes = !!(lim.caps & DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES);
 	if (usse_window_log2 != 19 || doutu_offset_bytes)
