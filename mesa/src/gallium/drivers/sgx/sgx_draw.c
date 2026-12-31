@@ -171,8 +171,7 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
          sgxws_bo_free(screen->dev, &ctx->ms_zls);
       }
       if (!sgxws_bo_valid(&ctx->ms_zls)) {
-         if (sgxws_bo_alloc(screen->dev, &ctx->ms_zls, SGXWS_MEM_ZLS, bytes,
-                            0x1000))
+         if (sgxws_bo_alloc(screen->dev, &ctx->ms_zls, SGXWS_MEM_ZLS, bytes, 0x1000))
             return false;
          ctx->ms_zls_bytes = bytes;
       }
@@ -666,50 +665,19 @@ zs_writes(const struct sgx_context *ctx)
 }
 
 /* A frame of plane 0 that starts now (its target t, ZLS chosen): can its
- * lanes start beside it?  Their depth and stencil buffers, made here (before
- * the frame begins: a bigger one flushes); a frame that loads its depth needs
- * each lane's copy of it. */
+ * lanes start beside it?  Each loads the frame's depth and stencil buffer
+ * and stores none: they render before the frame, which stores it. */
 static bool
-lane_zls_ready(struct sgx_context *ctx, struct sgx_resource *zs,
-               const struct sgxws_target *t, uint32_t rw, uint32_t rh,
-               uint32_t zls_prev)
+lane_zls_ok(const struct sgx_resource *zs, const struct sgxws_target *t)
 {
-   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
-   uint32_t bytes = align(sgxws_zls_pixels(rw, rh, false) * 5, 4096);
-   unsigned planes = planar_planes(ctx);
-
-   if (!t->zls_va)
-      return true;
-   if (!zs || t->zls_va != zs->zls.va)
-      return false;
-   for (unsigned p = 1; p < planes; p++) {
-      struct sgxws_bo *bo = &ctx->lane[p - 1].zls;
-
-      if (t->zls_load &&
-          (ctx->lane[p - 1].zs != zs || ctx->lane[p - 1].zs_seq != zls_prev ||
-           ctx->lane[p - 1].zls_bytes < bytes))
-         return false;
-      if (sgxws_bo_valid(bo) && ctx->lane[p - 1].zls_bytes < bytes) {
-         sgxws_flush(ctx->hw, 0);
-         ctx->recording = NULL;
-         sgxws_wait_idle(ctx->hw, 2000);
-         sgxws_bo_free(screen->dev, bo);
-      }
-      if (!sgxws_bo_valid(bo)) {
-         if (sgxws_bo_alloc(screen->dev, bo, SGXWS_MEM_ZLS, bytes, 0x1000))
-            return false;
-         ctx->lane[p - 1].zls_bytes = bytes;
-         ctx->lane[p - 1].zs = NULL;
-      }
-   }
-   return true;
+   return !t->zls_va || (zs && t->zls_va == zs->zls.va);
 }
 
 /* plane 0's frame began (target t): its lanes begin; a plane whose lane
  * doesn't is a pass of its own, and so are the ones after it */
 static void
-begin_lanes(struct sgx_context *ctx, struct sgx_resource *zs,
-            const struct sgxws_target *t, uint32_t rw, uint32_t rh)
+begin_lanes(struct sgx_context *ctx, const struct sgxws_target *t, uint32_t rw,
+            uint32_t rh)
 {
    struct sgx_resource *res = sgx_resource(sgx_cbuf(ctx)->texture);
    uint32_t stride = sgx_tex_plane_stride(&res->base);
@@ -722,14 +690,9 @@ begin_lanes(struct sgx_context *ctx, struct sgx_resource *zs,
       lt.va = t->va + p * stride;
       lt.scanout = lt.partial = false;
       lt.zls_flat = NULL;
-      lt.zls_nostore = false;
-      if (t->zls_va)
-         lt.zls_va = ctx->lane[p - 1].zls.va;
       rt = get_rt(ctx, rw, rh, lt.va, 1);
       if (!rt || sgxws_lane_begin(ctx->hw, p, rt, &lt))
          return;
-      ctx->lane[p - 1].zs = t->zls_va ? zs : NULL;
-      ctx->lane[p - 1].zs_seq = t->zls_va ? zs->zls_seq : 0;
    }
 }
 
@@ -931,14 +894,12 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       ctx->stats.fl_switch_clear += clears_only;
    }
    bool lanes = false;
-   uint32_t zls_prev = zs ? zs->zls_seq : 0;
 
    if (!sgx_recording(ctx)) {
       if (!zls_target(ctx, zs, rw, rh, zs_cleared, t.samples, &t))
          return false;
       ctx->frame_clears = 0;
-      lanes = !ctx->rt_plane && lanes_for(ctx) &&
-              lane_zls_ready(ctx, zs, &t, rw, rh, zls_prev);
+      lanes = !ctx->rt_plane && lanes_for(ctx) && lane_zls_ok(zs, &t);
    }
    if (sgxws_begin(ctx->hw, rt, &t))
       return false;
@@ -969,7 +930,7 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       zs->zls_newest = true;
    }
    if (lanes)
-      begin_lanes(ctx, zs, &t, rw, rh);
+      begin_lanes(ctx, &t, rw, rh);
    /* a write to the texture waits for this render, as for one that samples it
     * (and its lanes) */
    if (target_res->texture)
@@ -1819,11 +1780,12 @@ expanded_vertex(enum mesa_prim mode, unsigned i, unsigned out_count)
 
 /* An indexed draw's n indices as 16-bit offsets from the lowest, and the
  * lowest and highest with the bias (false when they span 64K or more): one
- * pass for the range and one to rebase, each for the one index size */
+ * pass for the range (none when the state tracker found it, bounds) and one
+ * to rebase, each for the one index size */
 #define REBASE(T)                                                              \
    do {                                                                        \
       const T *s = (const T *)indices + draw->start;                           \
-      for (unsigned i = 0; i < n; i++) {                                       \
+      for (unsigned i = 0; i < n && !bounds; i++) {                            \
          rmin = MIN2(rmin, s[i]);                                              \
          rmax = MAX2(rmax, s[i]);                                              \
       }                                                                        \
@@ -1836,9 +1798,14 @@ expanded_vertex(enum mesa_prim mode, unsigned i, unsigned out_count)
 static bool
 rebase_indices(const struct pipe_draw_info *info, const void *indices,
                const struct pipe_draw_start_count_bias *draw, unsigned n,
-               uint16_t *ix, unsigned *lo, unsigned *hi)
+               bool bounds, uint16_t *ix, unsigned *lo, unsigned *hi)
 {
-   uint32_t rmin = ~0u, rmax = 0;
+   uint32_t rmin, rmax;
+
+   /* (a range of 64K or more given for indices that may span less) */
+   bounds = bounds && info->max_index - info->min_index < 65536;
+   rmin = bounds ? info->min_index : ~0u;
+   rmax = bounds ? info->max_index : 0;
 
    switch (info->index_size) {
    case 1:
@@ -3366,7 +3333,10 @@ zc_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    /* the vertices the draw uses: in order, or through 16-bit indices from lo */
    if (info->index_size && !list) {
       if (!(ix = index_staging(ctx, out_count)) ||
-          !rebase_indices(info, indices, draw, out_count, ix, &lo, &hi))
+          !rebase_indices(info, indices, draw, out_count,
+                          ctx->one_draw && info->index_bounds_valid &&
+                             info->min_index <= info->max_index,
+                          ix, &lo, &hi))
          return false;
    } else if (list) {
       uint32_t *ix32 = staging(ctx, out_count);
@@ -5121,12 +5091,14 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    struct sgx_screen *screen = sgx_screen(pctx->screen);
    struct sgxws_state st;
    struct sgxws_draw d = {0};
-   struct sgxws_prog fsp;
+   struct sgxws_prog fspc; /* fs->prog, when this draw changes it */
    struct sgxws_blend epi = {0};
    const struct sgxws_blend *blend = NULL;
    uint32_t query_va = 0;
-   uint32_t fsc[SGXWS_FS_UNIFORM_DWORDS] = {0}, vsc[SGX_MAX_CONSTS] = {0};
-   uint32_t fsk[9 + SGX_MAX_CONSTS] = {0}, tex[PIPE_MAX_SAMPLERS][4];
+   /* (vsc and fsk zeroed only as far as the winsys reads them: 2 KB a draw
+    * otherwise) */
+   uint32_t fsc[SGXWS_FS_UNIFORM_DWORDS] = {0}, vsc[SGX_MAX_CONSTS];
+   uint32_t fsk[9 + SGX_MAX_CONSTS], tex[PIPE_MAX_SAMPLERS][4];
    const void *indices = NULL;
    struct fetch f[PIPE_MAX_ATTRIBS];
    unsigned n_fetch = 1, vertex_dwords = 0;
@@ -5373,6 +5345,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             ctx->xfb_base[b] = ctx->xfb_scratch.va;
          xfb_idle = true;
       }
+      memset(vsc, 0, MIN2(vs->prog.const_dwords, ARRAY_SIZE(vsc)) * 4);
       if (vs->mem_dwords)
          mem_consts(ctx, MESA_SHADER_VERTEX, vs, vsc, 0, &d.vs_mem);
       else
@@ -5436,14 +5409,20 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        * positions word, one more register (sgxws_fs_feedback) */
       bool ms4 = fs->discard_pa >= 0 && sgx_frame_samples(ctx) > 1;
 
-      fsp = fs->prog;
+      const struct sgxws_prog *fsp = &fs->prog;
+
+      /* a query and a blend constant come with a blend */
+      if (blend || ms4 || (fs->uses_front_face && fsp->sec_dwords < 9)) {
+         fspc = fs->prog;
+         fsp = &fspc;
+      }
       if (blend || ms4) {
-         fsp.code = sgx_fs_program(ctx, fs, blend, ms4, NULL);
-         if (!fsp.code)
+         fspc.code = sgx_fs_program(ctx, fs, blend, ms4, NULL);
+         if (!fspc.code)
             SKIP("no blend or 4x variant of the fragment program");
       }
       if (ms4)
-         fsp.pa_dwords = MAX2(fsp.pa_dwords, (unsigned)fs->discard_pa + 4);
+         fspc.pa_dwords = MAX2(fspc.pa_dwords, (unsigned)fs->discard_pa + 4);
       /* pass type: a blend 1; discard 4, or 2 with a blend; a depthf
        * (gl_FragDepth) 5 (ISA.md, H10).  A program that reads the tile
        * (an sRGB blend) is a blend: o0 holds the tile's color only in a
@@ -5457,13 +5436,15 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       /* counted in submission order, as a translucent object is shaded */
       if (query_va && !st.pass_type)
          st.pass_type = 1;
-      d.fs = &fsp;
+      d.fs = fsp;
       if (!d.ubos) {
          ctx->n_draw_ubos = 0;
          d.ubos = ctx->draw_ubos;
          ctx->n_draw_tbos = 0;
          ctx->tbo_failed = false;
       }
+      /* (the words the winsys reads: sec_dwords, 9 at least below) */
+      memset(fsk, 0, MIN2(MAX2(fsp->sec_dwords, 9), ARRAY_SIZE(fsk)) * 4);
       if (fs->mem_dwords)
          mem_consts(ctx, MESA_SHADER_FRAGMENT, fs, fsk, 9, &d.fs_mem);
       else
@@ -5478,17 +5459,18 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          fsk[SGXWS_BLEND_CONST_SA] =
             float_to_ubyte(c[3]) << 24 | float_to_ubyte(c[0]) << 16 |
             float_to_ubyte(c[1]) << 8 | float_to_ubyte(c[2]);
-         fsp.sec_dwords = MAX2(fsp.sec_dwords, 9);
-         fsp.temps = MAX2(fsp.temps, 2);
+         fspc.sec_dwords = MAX2(fspc.sec_dwords, 9);
+         fspc.temps = MAX2(fspc.temps, 2);
       }
       if (query_va) {
          fsk[SGXWS_VISIBLE_SA] = query_va;
-         fsp.sec_dwords = MAX2(fsp.sec_dwords, 9);
+         fspc.sec_dwords = MAX2(fspc.sec_dwords, 9);
       }
       if (fs->uses_front_face) {
          fsk[SGX_SA_FRONT] =
             !(ctx->rasterizer && ctx->rasterizer->base.front_ccw);
-         fsp.sec_dwords = MAX2(fsp.sec_dwords, 9);
+         if (fsp->sec_dwords < 9)
+            fspc.sec_dwords = 9;
       }
       /* a discard's visibility test (atst8 and pcoeff read sa3, sa4; ISA.md
        * "Phases, visibility feedback and discard"): sa3 = 0xe000 | ISPA's depth
@@ -5504,9 +5486,9 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          return;
       d.fs_consts = fsk;
       if (sgx_drv_debug & SGX_DEBUG_DRAW) {
-         fprintf(stderr, "  fs SA block: %u dwords, %u temps:", fsp.sec_dwords,
-                 fsp.temps);
-         for (unsigned i = 0; i < fsp.sec_dwords; i++)
+         fprintf(stderr, "  fs SA block: %u dwords, %u temps:", fsp->sec_dwords,
+                 fsp->temps);
+         for (unsigned i = 0; i < fsp->sec_dwords; i++)
             fprintf(stderr, " %08x", fsk[i]);
          fprintf(stderr, "\n");
       }
@@ -6201,6 +6183,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    if (ctx->stats.on)
       t = os_time_get_nano();
    ctx->base_instance = info->start_instance;
+   ctx->one_draw = num_draws == 1;
    /* PRIMITIVES_GENERATED counts the draws without a capture too
     * (sgx_xfb; xfb_draw counts its own) */
    if (sgx_xfb() && !ctx->gs &&

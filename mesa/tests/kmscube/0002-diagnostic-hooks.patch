@@ -1,0 +1,212 @@
+kmscube: diagnostic hooks for the SGX544 bring-up (environment only; nothing
+changes without them):
+  KMSCUBE_FREEZE=K     draw frame K's pose every frame (a still cube)
+  KMSCUBE_SLEEP_MS=N   sleep N ms before each frame (a mostly idle GPU)
+  KMSCUBE_DIAG=N       for the first N frames: the write fences on the buffer
+                       as it is flipped (legacy), and with KMSCUBE_DIAG_MAP=1
+                       (or always off-screen) the buffer's hash and bounding box
+  KMSCUBE_RACE=1       with the map: a pixel grid sampled again 30 ms later,
+                       changes per horizontal band (the GPU still writing)
+It also prints each framebuffer's AddFB2 parameters.
+
+diff --git a/common.c b/common.c
+index 6467851..dfa5d72 100644
+--- a/common.c
++++ b/common.c
+@@ -678,3 +678,120 @@ int buf_to_fd(const struct gbm *gbm,
+ 
+ 	return fd;
+ }
++
++/*
++ * Diagnostics (KMSCUBE_DIAG=N): for the first N frames, map the buffer the
++ * frame was rendered to and print its address in the GBM sense (the bo
++ * pointer), a hash of its pixels, and the box of pixels that are not black,
++ * so a frame's image can be compared across buffers without dumping it.
++ */
++void diag_bo(struct gbm_bo *bo, unsigned frame)
++{
++	static int n = -1;
++	uint32_t w = gbm_bo_get_width(bo), h = gbm_bo_get_height(bo), stride = 0;
++	void *map_data = NULL;
++	const uint8_t *p;
++	unsigned x0 = ~0u, y0 = ~0u, x1 = 0, y1 = 0, n_fg = 0;
++	uint32_t bg;
++	uint64_t hash = 0xcbf29ce484222325ull;
++
++	if (n < 0)
++		n = getenv("KMSCUBE_DIAG") ? atoi(getenv("KMSCUBE_DIAG")) : 0;
++	if ((int)frame >= n)
++		return;
++	p = gbm_bo_map(bo, 0, 0, w, h, GBM_BO_TRANSFER_READ, &stride, &map_data);
++	if (!p) {
++		printf("diag %u: bo %p: map failed\n", frame, (void *)bo);
++		return;
++	}
++	if (getenv("KMSCUBE_RACE")) {
++		/* sampled right after the map's wait, then 30 ms later: changes = the GPU still writing */
++		enum { STEP = 8, BANDS = 8 };
++		static uint32_t first[(2048 / STEP) * (1536 / STEP)];
++		unsigned changed[BANDS] = {0}, k = 0;
++
++		for (uint32_t y = 0; y < h && y < 1536; y += STEP)
++			for (uint32_t x = 0; x < w && x < 2048; x += STEP)
++				first[k++] = ((const uint32_t *)(p + (size_t)y * stride))[x];
++		usleep(30000);
++		k = 0;
++		for (uint32_t y = 0; y < h && y < 1536; y += STEP)
++			for (uint32_t x = 0; x < w && x < 2048; x += STEP)
++				if (first[k++] != ((const uint32_t *)(p + (size_t)y * stride))[x])
++					changed[y * BANDS / h]++;
++		printf("race %u:", frame);
++		for (unsigned b = 0; b < BANDS; b++)
++			printf(" %u", changed[b]);
++		printf("\n");
++	}
++	bg = *(const uint32_t *)p & 0xffffff;
++	for (uint32_t y = 0; y < h; y++) {
++		const uint32_t *row = (const uint32_t *)(p + (size_t)y * stride);
++		for (uint32_t x = 0; x < w; x++) {
++			uint32_t v = row[x] & 0xffffff;
++			hash = (hash ^ v) * 0x100000001b3ull;
++			if (v != bg) {
++				n_fg++;
++				if (x < x0) x0 = x;
++				if (x > x1) x1 = x;
++				if (y < y0) y0 = y;
++				if (y > y1) y1 = y;
++			}
++		}
++	}
++	printf("diag %u: bo %p stride %u: bg %06x, hash %016llx, %u not bg, box (%u,%u)-(%u,%u)\n", frame,
++	       (void *)bo, stride, bg, (unsigned long long)hash, n_fg, x0, y0, x1, y1);
++	gbm_bo_unmap(bo, map_data);
++}
++
++/* KMSCUBE_FREEZE=K: every frame draws frame K's cube */
++unsigned diag_frame(unsigned i)
++{
++	static int f = -2;
++
++	if (f == -2)
++		f = getenv("KMSCUBE_FREEZE") ? atoi(getenv("KMSCUBE_FREEZE")) : -1;
++	if (getenv("KMSCUBE_SLEEP_MS"))
++		usleep(atoi(getenv("KMSCUBE_SLEEP_MS")) * 1000);
++	return f >= 0 ? (unsigned)f : i;
++}
++
++#include <linux/dma-buf.h>
++#include <linux/sync_file.h>
++#include <sys/ioctl.h>
++#include <poll.h>
++
++/* KMSCUBE_DIAG: the write fences on the buffer's dma-buf as it is flipped */
++void diag_fence(struct gbm_bo *bo, unsigned frame)
++{
++	static int n = -1;
++	struct dma_buf_export_sync_file x = {.flags = DMA_BUF_SYNC_READ, .fd = -1};
++	struct sync_fence_info fi[4];
++	struct sync_file_info info = {0};
++	int fd;
++
++	if (n < 0)
++		n = getenv("KMSCUBE_DIAG") ? atoi(getenv("KMSCUBE_DIAG")) : 0;
++	if ((int)frame >= n)
++		return;
++	fd = gbm_bo_get_fd(bo);
++	if (fd < 0 || ioctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &x)) {
++		printf("fence %u: no export (%d)\n", frame, fd);
++		if (fd >= 0)
++			close(fd);
++		return;
++	}
++	info.num_fences = 4;
++	info.sync_fence_info = (uintptr_t)fi;
++	if (ioctl(x.fd, SYNC_IOC_FILE_INFO, &info))
++		printf("fence %u: no info\n", frame);
++	else {
++		printf("fence %u: bo %p: %u fences, status %d:", frame, (void *)bo, info.num_fences,
++		       info.status);
++		for (unsigned k = 0; k < info.num_fences && k < 4; k++)
++			printf(" [%s %s %d]", fi[k].driver_name, fi[k].obj_name, fi[k].status);
++		printf("\n");
++	}
++	close(x.fd);
++	close(fd);
++}
+diff --git a/common.h b/common.h
+index 8f5c5ae..57236c4 100644
+--- a/common.h
++++ b/common.h
+@@ -240,3 +240,7 @@ int buf_to_fd(const struct gbm *gbm,
+               uint32_t *pstride, uint64_t *modifier);
+ 
+ #endif /* _COMMON_H */
++
++void diag_bo(struct gbm_bo *bo, unsigned frame);
++unsigned diag_frame(unsigned i);
++void diag_fence(struct gbm_bo *bo, unsigned frame);
+diff --git a/drm-common.c b/drm-common.c
+index a5e57e9..ccce4b9 100644
+--- a/drm-common.c
++++ b/drm-common.c
+@@ -130,6 +130,7 @@ struct drm_fb * drm_fb_get_from_bo(struct gbm_bo *bo)
+ 		return NULL;
+ 	}
+ 
++	printf("fb %u: bo %p %ux%u format %08x handle %u stride %u offset %u modifier %llx flags %u\n", fb->fb_id, (void *)bo, width, height, format, handles[0], strides[0], offsets[0], (unsigned long long)gbm_bo_get_modifier(bo), flags);
+ 	gbm_bo_set_user_data(bo, fb, drm_fb_destroy_callback);
+ 
+ 	return fb;
+diff --git a/drm-legacy.c b/drm-legacy.c
+index 8b51592..8ba9426 100644
+--- a/drm-legacy.c
++++ b/drm-legacy.c
+@@ -21,6 +21,7 @@
+  * DEALINGS IN THE SOFTWARE.
+  */
+ 
++#include <stdlib.h>
+ #include <errno.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -84,7 +85,7 @@ static int legacy_run(const struct gbm *gbm, const struct egl *egl, const struct
+ 			glBindFramebuffer(GL_FRAMEBUFFER, egl->fbs[frame % NUM_BUFFERS].fb);
+ 		}
+ 
+-		cube->draw(i++);
++		cube->draw(diag_frame(i)); i++;
+ 
+ 		if (gbm->surface) {
+ 			eglSwapBuffers(egl->display, egl->surface);
+@@ -93,6 +94,9 @@ static int legacy_run(const struct gbm *gbm, const struct egl *egl, const struct
+ 			glFinish();
+ 			next_bo = gbm->bos[frame % NUM_BUFFERS];
+ 		}
++		diag_fence(next_bo, frame);
++		if (getenv("KMSCUBE_DIAG_MAP"))
++			diag_bo(next_bo, frame);
+ 		fb = drm_fb_get_from_bo(next_bo);
+ 		if (!fb) {
+ 			fprintf(stderr, "Failed to get a new framebuffer BO\n");
+diff --git a/drm-offscreen.c b/drm-offscreen.c
+index 7215b58..ae228c4 100644
+--- a/drm-offscreen.c
++++ b/drm-offscreen.c
+@@ -49,7 +49,7 @@ static int offscreen_run(const struct gbm *gbm, const struct egl *egl, const str
+ 			glBindFramebuffer(GL_FRAMEBUFFER, egl->fbs[frame % NUM_BUFFERS].fb);
+ 		}
+ 
+-		cube->draw(i++);
++		cube->draw(diag_frame(i)); i++;
+ 
+ 		if (gbm->surface) {
+ 			eglSwapBuffers(egl->display, egl->surface);
+@@ -63,6 +63,7 @@ static int offscreen_run(const struct gbm *gbm, const struct egl *egl, const str
+ 			return -1;
+ 		}
+ 
++		diag_bo(next_bo, frame);
+ 		end_fpscntrs();
+ 
+ 		if (drm.pixels) {

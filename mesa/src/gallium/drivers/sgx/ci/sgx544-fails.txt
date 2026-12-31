@@ -1,6 +1,6 @@
 # 2026-12-20: dEQP-GLES2, 17165 tests: 17061 pass at 4ee752a4; of its 22 fails 21 (half-float cubes) pass
 # since 3be4282d, in a run of their own
-# dEQP-GLES2 on the Allwinner A31 (SGX544MP2), pbuffer 256x256 rgba8888d24s8, deqp-runner on the board,
+# dEQP-GLES2 on the Allwinner A31 (SGX544MP2), pbuffer 256x256 rgba8888d24s8, mesa/tests/deqp/tablet-run-gles2.sh,
 # one job, 36 chunks, the TA/3D overlap off and no 4x
 
 # a cube's LINEAR filter at a face's edge: with REPEAT the SGX544 blends the neighboring faces in
