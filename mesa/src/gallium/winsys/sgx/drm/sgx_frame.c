@@ -1104,9 +1104,20 @@ pds_halt(void)
    return w;
 }
 
+/* A program starts empty: only the counts set, as the words past them are
+ * never read (pds_d0 and pds_d1 zero the ones they skip, pds_emit pads the
+ * last row).  Not a zeroed struct: its 780 bytes a program, several a draw */
+static void
+pds_init(struct pds *p)
+{
+   p->n0 = p->n1 = p->nc = 0;
+}
+
 static void
 pds_d0(struct pds *p, unsigned i, uint32_t v)
 {
+   while (p->n0 < i)
+      p->ds0[p->n0++] = 0;
    p->ds0[i] = v;
    if (i + 1 > p->n0)
       p->n0 = i + 1;
@@ -1115,6 +1126,8 @@ pds_d0(struct pds *p, unsigned i, uint32_t v)
 static void
 pds_d1(struct pds *p, unsigned i, uint32_t v)
 {
+   while (p->n1 < i)
+      p->ds1[p->n1++] = 0;
    p->ds1[i] = v;
    if (i + 1 > p->n1)
       p->n1 = i + 1;
@@ -1147,10 +1160,10 @@ pds_emit(struct sgxws_ring *r, const struct pds *p, uint32_t *rows_out)
    m = ring_alloc(r, rows * 16 + p->nc * 4, PDS_ALIGN);
 
    for (uint32_t i = 0; i < rows; i++) {
-      m.p[4 * i + 0] = p->ds0[2 * i];
-      m.p[4 * i + 1] = p->ds0[2 * i + 1];
-      m.p[4 * i + 2] = p->ds1[2 * i];
-      m.p[4 * i + 3] = p->ds1[2 * i + 1];
+      m.p[4 * i + 0] = 2 * i < p->n0 ? p->ds0[2 * i] : 0;
+      m.p[4 * i + 1] = 2 * i + 1 < p->n0 ? p->ds0[2 * i + 1] : 0;
+      m.p[4 * i + 2] = 2 * i < p->n1 ? p->ds1[2 * i] : 0;
+      m.p[4 * i + 3] = 2 * i + 1 < p->n1 ? p->ds1[2 * i + 1] : 0;
    }
    memcpy(m.p + 4 * rows, p->code, p->nc * 4);
    if (rows_out)
@@ -1226,9 +1239,10 @@ pds_pixel(struct sgxws_ctx *c, uint32_t task_w0, uint32_t task_w1,
           const uint32_t *t3_clr, const uint32_t *t3_set, unsigned n_douti,
           const uint32_t (*tex)[4], uint32_t *rows)
 {
-   struct pds p = {0};
+   struct pds p;
    unsigned d0 = 1, d1 = 1;
 
+   pds_init(&p);
    pds_d0(&p, 0, task_w0);
    pds_d0(&p, 1, task_w1);
    pds_d1(&p, 0, 0);
@@ -1266,8 +1280,9 @@ static uint32_t
 pds_secondary(struct sgxws_ring *r, uint32_t src, uint32_t dma_ctrl,
               uint32_t task_w0, uint32_t task_w1, uint32_t *rows)
 {
-   struct pds p = {0};
+   struct pds p;
 
+   pds_init(&p);
    if (src) {
       pds_d0(&p, 0, src);
       pds_d0(&p, 1, dma_ctrl);
@@ -1323,9 +1338,10 @@ pds_dma_task(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t src,
              uint32_t *rows)
 {
    const uint32_t chunk = c->dev->core->dma_chunk_dwords;
-   struct pds p = {0};
+   struct pds p;
    unsigned row = 0;
 
+   pds_init(&p);
    for (uint32_t off = 0; off < dwords; off += chunk, row++) {
       uint32_t n = dwords - off < chunk ? dwords - off : chunk;
 
@@ -1503,9 +1519,10 @@ ctx_free(struct sgxws_ctx *c)
 static uint32_t
 terminate_prog(struct sgxws_ctx *c, uint32_t pa1)
 {
-   struct pds t = {0};
+   struct pds t;
    uint32_t rows;
 
+   pds_init(&t);
    pds_d0(&t, 0, 0x2000);
    pds_d0(&t, 1, sgx_pds_douta_ctrl(&(struct sgx_pds_douta){.reg = 0}));
    pds_d0(&t, 2, pa1);
@@ -1992,8 +2009,9 @@ static uint32_t
 pixel_event(struct sgxws_ctx *c, uint32_t eot, uint32_t *rows)
 {
    const struct sgx_pds_reg t1 = DS1(0x30), t0 = DS0(0x30);
-   struct pds p = {0};
+   struct pds p;
 
+   pds_init(&p);
    /* DS0: the two task DOUTUs as pairs, the end-of-tile w1's masks */
    pds_d0(&p, 0, doutu_w0(c, c->pe_ptoff, false, 0));
    pds_d0(&p, 1, 0);
@@ -2050,9 +2068,10 @@ static void
 background(struct sgxws_ctx *c)
 {
    const struct sgxws_rt *s = c->rt;
-   struct pds p = {0};
+   struct pds p;
    uint32_t rows, va, tex[4];
 
+   pds_init(&p);
    pds_d0(&p, 0, doutu_w0(c, c->copy_fs, false, 0));
    pds_d0(&p, 1, doutu_w1_pixel(false, true));
    pds_d1(&p, 0, 0);
@@ -2218,9 +2237,10 @@ state_block(struct sgxws_ctx *c, const uint32_t *blk, uint32_t n,
             uint32_t dma_dwords, uint32_t kind)
 {
    struct sgxws_ptr b = ring_alloc(&c->pds_vtx, dma_dwords * 4, DMA_ALIGN);
-   struct pds p = {0};
+   struct pds p;
    uint32_t rows, va;
 
+   pds_init(&p);
    /* (the frame rings' headroom covers an object and its clip objects) */
    memset(b.p, 0, dma_dwords * 4);
    memcpy(b.p, blk, n * 4);
@@ -2271,10 +2291,11 @@ vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
           const struct sgxws_fetch *f, unsigned nf, uint32_t vs,
           uint32_t in_dwords, uint32_t out_dwords, uint32_t temps, uint32_t vpt)
 {
-   struct pds p = {0};
+   struct pds p;
    uint32_t rows, va, batch = 16, row = 0, nstride = 0, last = ~0u;
    uint32_t last_op = ~0u;
 
+   pds_init(&p);
    for (unsigned i = 0; i < nf; i++, row++) {
       uint32_t op = f[i].idx_op | (uint32_t)f[i].idx_arg << 8;
 
@@ -2417,13 +2438,15 @@ static int
 depth_bias(struct sgxws_ctx *c, const struct sgxws_state *st)
 {
    struct sgxws_rt *rt = c->rt;
-   struct sgxws_target t = c->target;
    int e;
 
    if (!st->depth_bias || c->in_pre)
       return 0;
    if (c->bias_set &&
        (c->bias_units != st->bias_units || c->bias_factor != st->bias_factor)) {
+      /* (copied here: every draw comes through, and it is 600 bytes) */
+      struct sgxws_target t = c->target;
+
       if ((e = sgxws_flush(c, 0)))
          return e;
       t.zls_load = t.zls_va != 0;
