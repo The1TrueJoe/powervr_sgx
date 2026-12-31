@@ -109,13 +109,14 @@
 ; in build.py's environment sets UK530_<A>, UK530_<B>: NORESET (no TA soft reset at a
 ; first kick), NOFL (no TA free-list load), NODPMLOAD (no DPM state/control load or
 ; OTPM clear), NOINV (no TA-side PDS_INV0 invalidates), OTPM1 (OTPM clear value 1,
-; not 9), KICK2 (write TA_KICK twice). UK530_KICKVAL is the TA_KICK value.
+; not 9), KICK2 (write TA_KICK twice), TABASE (write the TA request base before the free-list load, as the SGX531 does). UK530_KICKVAL is the TA_KICK value.
         .default UK530_NORESET, 0
         .default UK530_NOFL, 0
         .default UK530_NODPMLOAD, 0
         .default UK530_NOINV, 0
         .default UK530_OTPM1, 0
         .default UK530_KICK2, 0
+        .default UK530_TABASE, 0         ; TA_BASE (BIF_TA_REQ_BASE) before the free-list load
         .default UK530_KICKVAL, 1
 ; UK530_POKE: rows of (register byte offset, value) written after the TA soft
 ; reset. build.py makes it from UK530_POKE=reg:val,...
