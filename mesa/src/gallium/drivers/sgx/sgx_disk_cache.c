@@ -314,6 +314,11 @@ sgx_disk_cache_key(struct disk_cache *cache, const struct nir_shader *nir,
    /* the options: their bytes, the pointers in them as whether they are set, then what they
     * point to. The layout's answers come from the NIR (sgx_program.c layout_place) */
    memcpy(&o, opts, sizeof(o));
+   /* (the core by what it holds: its address moves with the library's load
+    * address, which the kernel picks at random for each process, so a key with
+    * it would hold in no other process and each run would write its programs to
+    * the disk again) */
+   o.core = NULL;
    o.layout = NULL;
    o.uniform_values = NULL;
    o.uniform_distinct = NULL;
@@ -324,9 +329,18 @@ sgx_disk_cache_key(struct disk_cache *cache, const struct nir_shader *nir,
    const uint8_t set[] = {opts->layout != NULL, opts->uniform_values != NULL,
                           opts->uniform_distinct != NULL, opts->dep_tex_words != NULL,
                           opts->level_reads != NULL,
-                          vary != NULL};
+                          vary != NULL,
+                          opts->core != NULL};
 
    _mesa_blake3_update(&h, set, sizeof(set));
+   if (opts->core) {
+      struct sgx_core c;
+
+      memcpy(&c, opts->core, sizeof(c));
+      c.name = c.verified_on = NULL;
+      _mesa_blake3_update(&h, &c, sizeof(c));
+      _mesa_blake3_update(&h, opts->core->name, strlen(opts->core->name) + 1);
+   }
    if (opts->uniform_values)
       _mesa_blake3_update(&h, opts->uniform_values,
                           opts->uniform_dwords * sizeof(*opts->uniform_values));

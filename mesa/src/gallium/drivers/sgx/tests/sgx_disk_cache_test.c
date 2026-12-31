@@ -23,6 +23,7 @@
 #include "nir.h"
 #include "nir_builder.h"
 #include "sgx_compiler.h"
+#include "sgx_core.h"
 #include "util/ralloc.h"
 
 #define N_UNIFORM_DWORDS 4u
@@ -80,6 +81,10 @@ make_fs(enum lowering lower)
 
 static struct disk_cache *cache;
 static struct sgx_compile_options opts;
+
+/* a core of the test's own (test_pointers) */
+#define TEST_CORE_NAME "SGX544"
+#define TEST_CORE_TEMPS 64
 static struct sgx_varyings vary;
 
 static void
@@ -110,8 +115,9 @@ test_options(const nir_shader *nir)
    key_of(nir, key);
    CHECK(same(base, key), "the same compile has two keys");
    for (size_t at = 0; at < sizeof(opts); at++) {
-      /* (a pointer is followed, uniform_dwords is how far; these two are no key's) */
-      if (IN_MEMBER(at, layout) || IN_MEMBER(at, uniform_values) ||
+      /* (a pointer is followed, uniform_dwords is how far; these two are no key's; the core
+       * is by what it holds: test_pointers) */
+      if (IN_MEMBER(at, layout) || IN_MEMBER(at, core) || IN_MEMBER(at, uniform_values) ||
           IN_MEMBER(at, uniform_distinct) || IN_MEMBER(at, dep_tex_words) ||
           IN_MEMBER(at, dep_tex_mask) || IN_MEMBER(at, uniform_dwords) ||
           IN_MEMBER(at, verbose) || IN_MEMBER(at, usse2))
@@ -170,6 +176,38 @@ test_pointers(const nir_shader *nir)
    opts.uniform_values = NULL;
    opts.uniform_distinct = NULL;
    opts.dep_tex_mask = opts.uniform_dwords = 0;
+
+   /* the core by what it holds, not where it lies (its address moves with each process's
+    * load address of the library): two copies give one key, a field changed another */
+   static const struct sgx_core core = {.name = TEST_CORE_NAME, .temps = TEST_CORE_TEMPS};
+   struct sgx_core *copy = malloc(sizeof(*copy));
+   char *name = strdup(TEST_CORE_NAME);
+
+   if (!copy || !name) {
+      CHECK(false, "no memory for a copy of the core");
+      free(copy);
+      free(name);
+      return;
+   }
+   memcpy(copy, &core, sizeof(*copy));
+   copy->name = name;
+   opts.core = &core;
+   key_of(nir, base);
+   opts.core = copy;
+   key_of(nir, key);
+   CHECK(same(base, key), "the core's address is in the key");
+   copy->temps++;
+   key_of(nir, key);
+   CHECK(!same(base, key), "the core's temps are not in the key");
+   copy->temps--;
+   name[0]++;
+   key_of(nir, key);
+   CHECK(!same(base, key), "the core's name is not in the key");
+   opts.core = NULL;
+   key_of(nir, key);
+   CHECK(!same(base, key), "whether a core is given is not in the key");
+   free(copy);
+   free(name);
 }
 
 static void
