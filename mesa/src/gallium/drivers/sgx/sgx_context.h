@@ -1243,6 +1243,9 @@ struct sgx_context {
    /* the instance this draw is (an instanced draw is one draw per instance,
     * sgx_draw_vbo): gl_InstanceID, and the draw's first instance */
    unsigned instance, base_instance;
+   /* one draw: info's index bounds (index_bounds_valid) are its own, not
+    * the span of a multi-draw's */
+   bool one_draw;
    /* the SGX544 draw's list primitive (SGXWS_TRIANGLES, LINES or POINTS, sgx_draw544_vbo); a
     * point draw's vertex program hands the TA its size (sgx_usse2_specialize) */
    uint32_t prim544;

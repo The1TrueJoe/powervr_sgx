@@ -1819,11 +1819,12 @@ expanded_vertex(enum mesa_prim mode, unsigned i, unsigned out_count)
 
 /* An indexed draw's n indices as 16-bit offsets from the lowest, and the
  * lowest and highest with the bias (false when they span 64K or more): one
- * pass for the range and one to rebase, each for the one index size */
+ * pass for the range (none when the state tracker found it, bounds) and one
+ * to rebase, each for the one index size */
 #define REBASE(T)                                                              \
    do {                                                                        \
       const T *s = (const T *)indices + draw->start;                           \
-      for (unsigned i = 0; i < n; i++) {                                       \
+      for (unsigned i = 0; i < n && !bounds; i++) {                            \
          rmin = MIN2(rmin, s[i]);                                              \
          rmax = MAX2(rmax, s[i]);                                              \
       }                                                                        \
@@ -1836,9 +1837,14 @@ expanded_vertex(enum mesa_prim mode, unsigned i, unsigned out_count)
 static bool
 rebase_indices(const struct pipe_draw_info *info, const void *indices,
                const struct pipe_draw_start_count_bias *draw, unsigned n,
-               uint16_t *ix, unsigned *lo, unsigned *hi)
+               bool bounds, uint16_t *ix, unsigned *lo, unsigned *hi)
 {
-   uint32_t rmin = ~0u, rmax = 0;
+   uint32_t rmin, rmax;
+
+   /* (a range of 64K or more given for indices that may span less) */
+   bounds = bounds && info->max_index - info->min_index < 65536;
+   rmin = bounds ? info->min_index : ~0u;
+   rmax = bounds ? info->max_index : 0;
 
    switch (info->index_size) {
    case 1:
@@ -3366,7 +3372,10 @@ zc_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    /* the vertices the draw uses: in order, or through 16-bit indices from lo */
    if (info->index_size && !list) {
       if (!(ix = index_staging(ctx, out_count)) ||
-          !rebase_indices(info, indices, draw, out_count, ix, &lo, &hi))
+          !rebase_indices(info, indices, draw, out_count,
+                          ctx->one_draw && info->index_bounds_valid &&
+                             info->min_index <= info->max_index,
+                          ix, &lo, &hi))
          return false;
    } else if (list) {
       uint32_t *ix32 = staging(ctx, out_count);
@@ -6201,6 +6210,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    if (ctx->stats.on)
       t = os_time_get_nano();
    ctx->base_instance = info->start_instance;
+   ctx->one_draw = num_draws == 1;
    /* PRIMITIVES_GENERATED counts the draws without a capture too
     * (sgx_xfb; xfb_draw counts its own) */
    if (sgx_xfb() && !ctx->gs &&
