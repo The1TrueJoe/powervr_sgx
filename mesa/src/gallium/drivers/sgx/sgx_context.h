@@ -474,8 +474,8 @@ struct sgx_pipe_shader {
    /* geometry: its passes for the vertex shaders it was drawn with */
    struct sgx_gs_variant *gs_variants;
    unsigned n_gs_variants;
-   /* a host-tiled core's vertex shader (sgx_draw530.c): st's NIR, kept for
-    * the draw module, and the draw module's shader from it */
+   /* A host-tiled core keeps the vertex NIR for the draw module and the
+    * fragment NIR for texture variants (sgx_fs_for_ht). */
    struct nir_shader *ht_nir;
    struct draw_vertex_shader *ht_dvs;
    /* and a compiled fragment program's: the winsys's record, and the VAR
@@ -581,6 +581,8 @@ struct sgx_pipe_shader {
    uint8_t dep_plane[SGX_MAX_DEP_STATES];
    /* a texelFetch (sgx_sample_info.fetch): sampled NEAREST, clamped */
    bool dep_fetch[SGX_MAX_DEP_STATES];
+   /* a host-tiled core's: sampled at an explicit LOD (sgx_core.ht_explicit_lod_cut) */
+   bool dep_explicit_lod[SGX_MAX_DEP_STATES];
    /* blended (key), or not, and for a 4x target (ms4: a discard's plane
     * after the sample positions, sgxws_fs_feedback) */
    struct {
@@ -1429,7 +1431,7 @@ void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      unsigned num_draws);
 void sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so);
 void sgx_draw530_fini(struct sgx_context *ctx);
-/* the SGX530's vertex texture fetch, on the CPU: with LLVM's draw module */
+/* a host-tiled core's vertex texture fetch, on the CPU in the draw module */
 bool sgx_draw530_vtf(void);
 void sgx_program_init(struct sgx_context *ctx);
 void sgx_dep_knobs_read(struct sgx_draw_knobs *k);

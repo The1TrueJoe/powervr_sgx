@@ -874,6 +874,7 @@ struct sgxws_ht_vert {
 };
 void sgxws_ht_vert(struct sgxws_ht_vert *v, const float *xyzw, const float *attr,
                    const float *rgba);
+void sgxws_ht_program_vert(struct sgxws_ht_vert *v, const float *xyzw, float *attr, int fc_set);
 /* sgxws_ht_tri over such vertices, each its color */
 int sgxws_ht_tri_v(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3]);
 int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
@@ -890,7 +891,7 @@ struct sgxws_ht_tex {
     * levels blended */
    bool mips, mip_linear;
    uint8_t wrap_s, wrap_t;
-   uint8_t lod_down; /* eighths of a level below the TPU's LOD (T0 b21-26) */
+   int8_t lod_bias; /* eighths of a level over the TPU's LOD (T0 b21-26) */
 };
 /* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */
 void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);

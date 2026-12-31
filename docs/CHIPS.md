@@ -51,7 +51,7 @@ Then find the ID in the table below.
 | TI OMAP5 / AM57xx | OMAP5 and AM57xx boards | `ti,omap5432-gpu`, `ti,am5728-gpu` | SGX544 | **Experimental**, untried | None yet |
 | Intel CE4100 | Logitech Revue | PCI `8086:2e5b` | SGX535 | **Experimental** | [Intel CE4100 (Logitech Revue)](devices/ce4100.md) |
 | Intel Poulsbo (GMA 500) | Atom Z5xx netbooks and tablets | PCI `8086:8108`, PCI `8086:8109` | SGX535 | **Experimental**, untried | None yet |
-| MediaTek MT8377 | A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel and 3D transfers | None in mainline | SGX531 | **Bring-up** | None yet |
+| MediaTek MT8377 | A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel, 3D transfers and host-tiled rendering | None in mainline | SGX531 | **Bring-up** | None yet |
 | MediaTek MT6513 / MT6573 / MT6575 / MT6577 | Phones and tablets | None in mainline | SGX531 | **Bring-up**, untried | None yet |
 | TI OMAP4430 / OMAP4460 | PandaBoard and other OMAP4 boards | `ti,omap4430-gpu` | SGX540 | **Wanted** | None yet |
 | Ingenic JZ4780 | MIPS Creator CI20 | `ingenic,jz4780-gpu` | SGX540 | **Wanted** | None yet |
