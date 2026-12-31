@@ -11,6 +11,7 @@
 #include <linux/types.h>
 
 #include "pvrsgx_gputime.h"
+#include "pvrsgx_kobj.h"
 #include "pvrsgx_render.h"
 #include "pvrsgx_transfer.h"
 
@@ -67,6 +68,8 @@ struct pvrsgx_context {
 	struct pvrsgx_render_ctx *render;
 	/** @transfer: The firmware half of a transfer context, else NULL. */
 	struct pvrsgx_transfer_ctx *transfer;
+	/** @kobjs: Its jobs' idle kernel objects, for its next jobs. */
+	struct pvrsgx_kobj_cache kobjs;
 };
 
 struct pvrsgx_signal {

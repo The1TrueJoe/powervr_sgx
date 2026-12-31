@@ -191,6 +191,9 @@ bool usse1_read(struct sgxemu *e, struct sgxemu_task *t, const struct usse1_opnd
 		unsigned int slot, unsigned int k, uint32_t *v);
 bool usse1_write(struct sgxemu *e, struct sgxemu_task *t, const struct usse1_opnd *o,
 		 unsigned int slot, unsigned int k, uint32_t v);
+/* the register number a register operand @n of slot @slot names at repeat @k, as
+ * usse1_read() and usse1_write() step it (before its bank's wrap) */
+uint32_t usse1_moe_step(const struct sgxemu_task *t, unsigned int slot, unsigned int k, uint32_t n);
 
 /* an F16 operand's 16 bits in the register usse1_read() gave, and a write of them */
 static inline uint16_t usse1_half_get(const struct usse1_opnd *o, uint32_t reg)
@@ -246,6 +249,9 @@ void sgxemu_usse1_task_init(struct sgxemu_task *t);
 bool sgxemu_usse1_step(struct sgxemu *e, uint64_t *budget);
 int sgxemu_usse1_task_step(struct sgxemu *e, struct sgxemu_task *t);
 bool sgxemu_usse1_run(struct sgxemu *e, struct sgxemu_task *t, uint64_t budget);
+/* usse1_float.c: an IEEE half as f32 bits */
+uint32_t sgxemu_usse1_f16_bits(uint16_t h);
+uint16_t sgxemu_usse1_f16_of_bits(uint32_t f);
 int sgxemu_usse1_format(uint64_t w, uint8_t fc, char *buf, size_t len);
 
 /*
@@ -262,5 +268,92 @@ int sgxemu_usse1_float_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
  */
 int sgxemu_usse1_smp_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w);
 int sgxemu_usse1_float_format(uint64_t w, uint8_t fc, char *buf, size_t len);
+
+/*
+ * usse1.c, for the code cache (usse1_jit.c): a word's form, decoded once (an opaque number);
+ * the interpreter's run of a word, with its form given or not; a fetch and run of the
+ * task's next word (SGXEMU_USSE_FETCH_*, @budget taken one when the fetch worked); the
+ * task stopped as the interpreter stops it; and a word's time flags.
+ */
+int sgxemu_usse1_form(uint64_t w);
+bool sgxemu_usse1_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w);
+bool sgxemu_usse1_exec_form(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, int form);
+int sgxemu_usse1_fetch_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t *budget);
+bool sgxemu_usse1_stall(struct sgxemu *e, struct sgxemu_task *t, const char *why);
+uint32_t sgxemu_usse1_time_flags(uint64_t w);
+/*
+ * The forms that reach outside their task, whatever their fields (as usse2_jit.c's
+ * reaches_out()): a sample, a derivative, ld and st, and every special word but the
+ * branches, the MOE and format-control words, limm, nop, idf, wdf and phas.i.
+ */
+bool sgxemu_usse1_reaches_out(uint64_t w);
+/* the forms that change the MOE state (smlsi, smoa, smr, smbo, imo): the code cache's host
+ * code resolves the operands of the words after one at run time, through their handlers */
+bool sgxemu_usse1_writes_moe(uint64_t w);
+
+/*
+ * The words the code cache runs with handlers of its own: their fields, as usse1.c reads
+ * them. A word is described only where its run can't stop the task but by its [end]: every
+ * operand is in a bank usse1_read() or usse1_write() always finds, and no field the
+ * interpreter stops on is set. Anything else is SGXEMU_USSE1_JIT_OTHER.
+ */
+#define SGXEMU_USSE1_JIT_OTHER		0
+#define SGXEMU_USSE1_JIT_MOV		1	/* mov: d = s1, per iteration */
+#define SGXEMU_USSE1_JIT_BITWISE	2	/* and, or, xor, shl, rol, shr, asr */
+#define SGXEMU_USSE1_JIT_LIMM		3
+#define SGXEMU_USSE1_JIT_BA		4
+#define SGXEMU_USSE1_JIT_BR		5
+#define SGXEMU_USSE1_JIT_LAPC		6
+#define SGXEMU_USSE1_JIT_NOTHING	7	/* nop, idf, wdf */
+#define SGXEMU_USSE1_JIT_PHASI		8	/* phas.i: phase 1's address, or the end */
+#define SGXEMU_USSE1_JIT_FMAD		9	/* fmad, fadm, fmsa: f32 sources and destination */
+
+/* SGXEMU_USSE1_JIT_FMAD's sub-ops (the word's own numbering) */
+#define SGXEMU_USSE1_JIT_FMAD_MAD	0	/* s0 * s1 + s2 */
+#define SGXEMU_USSE1_JIT_FMAD_ADM	1	/* (s0 + s1) * s2 */
+#define SGXEMU_USSE1_JIT_FMAD_MSA	2	/* s0 * s0 + s1 * s2 */
+/* how an fmad operand steps over the repeats: not, by the repeat's number, or by the MOE */
+#define SGXEMU_USSE1_JIT_STEP_NONE	0
+#define SGXEMU_USSE1_JIT_STEP_ONE	1
+#define SGXEMU_USSE1_JIT_STEP_MOE	2
+/* an fmad source's modifiers, in jf->mods: absolute value first, then negation */
+#define SGXEMU_USSE1_JIT_S0ABS_FLAG	BIT(0)
+#define SGXEMU_USSE1_JIT_S0NEG_FLAG	BIT(1)
+#define SGXEMU_USSE1_JIT_S1ABS_FLAG	BIT(2)
+#define SGXEMU_USSE1_JIT_S1NEG_FLAG	BIT(3)
+#define SGXEMU_USSE1_JIT_S2ABS_FLAG	BIT(4)
+#define SGXEMU_USSE1_JIT_S2NEG_FLAG	BIT(5)
+#define SGXEMU_USSE1_JIT_SRCS		3
+
+struct sgxemu_usse1_jit_form {
+	uint8_t kind;			/* SGXEMU_USSE1_JIT_* */
+	uint8_t pred;			/* pred3's numbering, 0 always .. 6 !p1 */
+	uint8_t op;			/* bitwise: SGXEMU_USSE_BW_* */
+	bool end;			/* [end]: the task ends after it (when its predicate holds) */
+	bool link;			/* ba, br: the link register takes the next word's address */
+	bool inv;			/* bitwise: src2 inverted */
+	bool s2_imm;			/* bitwise: src2 is imm */
+	bool fa44;			/* phas.i: the event task's opening word (the task's ran_fa44) */
+	int form;			/* sgxemu_usse1_form() */
+	uint32_t iters;			/* mov, bitwise: the iterations run, as a mask */
+	uint32_t imm;			/* limm's value; a bitwise's immediate src2, rotated */
+	int32_t target;			/* ba: an instruction index; br: relative, in instructions; phas.i:
+					 * phase 1's index */
+	uint32_t tflags;		/* sgxemu_usse1_time_flags() */
+	uint8_t sub;			/* fmad: SGXEMU_USSE1_JIT_FMAD_* */
+	uint8_t mods;			/* fmad: SGXEMU_USSE1_JIT_S*_FLAG */
+	uint8_t step[SGXEMU_USSE1_JIT_SRCS];	/* fmad: each source's SGXEMU_USSE1_JIT_STEP_* */
+	uint8_t dstep;			/* fmad: the destination's */
+	struct usse1_opnd d, s1, s2;
+	struct usse1_opnd s0;		/* fmad */
+};
+bool sgxemu_usse1_jit_describe(const struct sgxemu *e, uint64_t w, struct sgxemu_usse1_jit_form *f);
+/*
+ * usse1_float.c's part of it: an fmad, fadm or fmsa word's fields (iters, sub, mods,
+ * steps, operands, pred), false for any other float word or one whose sources aren't f32
+ */
+bool sgxemu_usse1_float_describe(const struct sgxemu *e, uint64_t w, struct sgxemu_usse1_jit_form *f);
+/* an fmad word's result bits from its sources' bits, as usse1_float.c computes them */
+uint32_t sgxemu_usse1_fmad(unsigned int sub, unsigned int mods, uint32_t a, uint32_t b, uint32_t c);
 
 #endif /* SGXEMU_USSE1_H */

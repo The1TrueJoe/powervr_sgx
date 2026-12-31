@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
       linux:
-        description: Kernel version (default 7.3.3)
+        description: Kernel version (default 7.3.3; a longterm release such as 6.18.71 builds too)
         default: ''
   push:
     branches: [dev]
@@ -33,6 +33,8 @@ on:
       - .github/workflows/cores-touched.yml
       - tools/ci/cores_touched.py
       - tools/sgxemu/**
+      # the emulator's guest boots the microkernel built from here
+      - ukernel/**
   # pull requests run it themselves (no test branches)
   pull_request:
     branches: [dev, main, release/v0.3]
@@ -48,6 +50,8 @@ on:
       - .github/workflows/cores-touched.yml
       - tools/ci/cores_touched.py
       - tools/sgxemu/**
+      # the emulator's guest boots the microkernel built from here
+      - ukernel/**
 
 concurrency:
   group: powervr-sgx-${{ github.ref }}-${{ inputs.board || 'ea1-v1' }}-${{ inputs.debug && 'debug' || 'plain' }}-${{ inputs.linux || 'default' }}
@@ -113,7 +117,7 @@ jobs:
         run: |
           set -eux
           [ -f linux-$LINUX_VERSION.tar.xz ] ||
-            curl -sfLO https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$LINUX_VERSION.tar.xz
+            curl -sfLO https://cdn.kernel.org/pub/linux/kernel/v${LINUX_VERSION%%.*}.x/linux-$LINUX_VERSION.tar.xz
           tar xf linux-$LINUX_VERSION.tar.xz
           ${{ inputs.debug && 'export EXTRA_FRAGMENTS=$PWD/drm/ci/debug.fragment' || 'true' }}
           sh drm/ci/ce5300-kernel.sh "$PWD/dist" "$PWD/linux-$LINUX_VERSION" "$PWD/drm"
@@ -133,14 +137,17 @@ jobs:
           set -eux
           # The checkout as this kernel needs it; the later steps build this copy too.
           sh drm/ci/compat.sh linux-$LINUX_VERSION drm/powervr_sgx
-          make -C linux-$LINUX_VERSION ARCH=x86_64 M=$PWD/drm/powervr_sgx W=1 modules 2>&1 | tee oot.log
+          # With the CE4100's PCI ID, which the in-tree build above leaves out.
+          make -C linux-$LINUX_VERSION ARCH=x86_64 M=$PWD/drm/powervr_sgx CONFIG_DRM_POWERVR_SGX_SGX535=y \
+            W=1 modules 2>&1 | tee oot.log
           if grep -E 'warning:|error:' oot.log; then exit 1; fi
 
       - name: The driver through sparse and checkpatch --strict
         run: |
           set -eux
           touch drm/powervr_sgx/*.c
-          make -C linux-$LINUX_VERSION ARCH=x86_64 M=$PWD/drm/powervr_sgx C=2 modules 2>&1 | tee sparse.log
+          make -C linux-$LINUX_VERSION ARCH=x86_64 M=$PWD/drm/powervr_sgx CONFIG_DRM_POWERVR_SGX_SGX535=y \
+            C=2 modules 2>&1 | tee sparse.log
           if grep -E 'powervr_sgx/.*(warning|error):' sparse.log; then exit 1; fi
           perl linux-$LINUX_VERSION/scripts/checkpatch.pl --strict --no-tree --terse -f \
             $(ls drm/powervr_sgx/*.[ch] | grep -v -e _trace.h -e '\.mod\.c$') drm/powervr_sgx/tests/*.c \
@@ -249,6 +256,55 @@ jobs:
           # a failed run prints the device's task log (SGXEMU_TRACE_TASKS)
           PROFILE=ce5300 SGXEMU_GUEST_TRACE=2 BUSYBOX=/bin/busybox sh tools/sgxemu/ci/guest-ci.sh linux-$LINUX_VERSION \
             powervr_sgx_test "$RUNNER_TEMP/sgxemu"
+
+      - name: The emulated SGX530 in a QEMU guest (tools/sgxemu omap3630, the NULL-job set)
+        run: |
+          set -eux
+          # the SGX530 behind sgxemu-pci (QEMU's vendor ID, device 0x5300, which the emulation
+          # build binds); the SGX530 microkernel runs on the USSE1 model
+          PROFILE=omap3630 SGXEMU_GUEST_TRACE=2 BUSYBOX=/bin/busybox sh tools/sgxemu/ci/guest-ci.sh linux-$LINUX_VERSION \
+            powervr_sgx_test "$RUNNER_TEMP/sgxemu"
+
+  # The test tools, static i686, for 32-bit x86 boards that run them from RAM (a CE4100).
+  board-tools-i686:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Restore the kernel tarball
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: linux-${{ env.LINUX_VERSION }}.tar.xz
+          key: linux-${{ env.LINUX_VERSION }}
+
+      - name: The kernel's i386 uAPI headers
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-multilib
+          [ -f linux-$LINUX_VERSION.tar.xz ] ||
+            curl -sfLO https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$LINUX_VERSION.tar.xz
+          tar xf linux-$LINUX_VERSION.tar.xz
+          make -C linux-$LINUX_VERSION ARCH=i386 headers_install INSTALL_HDR_PATH=$PWD/hdr
+
+      - name: powervr_sgx_test and powervr_sgx_blit
+        run: |
+          set -eux
+          I="-I hdr/include -I hdr/include/drm -I drm/powervr_sgx/include/uapi/drm"
+          gcc -m32 -static -O2 -fno-strict-aliasing -Wall -Wextra -Werror $I \
+            -o powervr_sgx_test drm/tests/powervr_sgx_test.c
+          gcc -m32 -static -O2 -fno-strict-aliasing -Wall -Wno-unused-function $I -I tools/tex \
+            -o powervr_sgx_blit drm/tests/powervr_sgx_blit.c tools/tex/sgxtex.c
+          mkdir -p out-i686
+          cp powervr_sgx_test powervr_sgx_blit out-i686/
+          file out-i686/*
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: powervr-sgx-tools-i686
+          path: out-i686/
+          retention-days: 14
 
   # The validator's instruction check on the host: the kernel's own
   # pvrsgx_usse.c against random, mutated and per-form words, every accepted

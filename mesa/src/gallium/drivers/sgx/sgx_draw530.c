@@ -33,6 +33,7 @@
 #include "util/u_prim.h"
 
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_csb.h"
 #include "sgx_program.h"
 #include "sgx_resource.h"
@@ -46,6 +47,7 @@ struct ht_stage {
    int pos;  /* the position output */
    int col;  /* the color's output (a varying color), else -1 */
    int flat; /* flat: the provoking vertex, else -1 */
+   uint8_t flat_sets; /* a program's sets taken from it (sgx_pipe_shader.ht_flat) */
    bool textured; /* col is the texture coordinates' output */
    int tcol;      /* textured: the color's output it's multiplied by, else -1 */
    struct sgxws_ht_tex tex;
@@ -249,9 +251,12 @@ ht_load(const struct ht_stage *st, const struct vertex_header *vh,
    if (st->prog) {
       static const float zero[4];
 
-      for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++)
-         memcpy(v->v + 4 + 4 * s, st->set_out[s] >= 0 ? vh->data[st->set_out[s]] : zero,
+      for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++) {
+         const struct vertex_header *from = pv && (st->flat_sets >> s & 1) ? pv : vh;
+
+         memcpy(v->v + 4 + 4 * s, st->set_out[s] >= 0 ? from->data[st->set_out[s]] : zero,
                 4 * sizeof(float));
+      }
       return 2 * st->prog_hw.n_sets;
    }
    if (st->textured) {
@@ -632,7 +637,23 @@ ht_vb_tri(struct ht_render *r, unsigned i0, unsigned i1, unsigned i2)
       if (face & r->cull)
          return;
    }
-   if (st->prog) {
+   if (st->prog && st->flat_sets && st->flat >= 0) {
+      /* the flat sets: the provoking vertex's */
+      const struct sgxws_ht_vert *pv = v[st->flat];
+      const unsigned n = 2 * st->prog_hw.n_sets;
+      float a[3][2 * SGXWS_HT_MAX_SETS];
+      struct sgxws_ht_vert f[3] = {*v[0], *v[1], *v[2]};
+      const struct sgxws_ht_vert *fv[3] = {&f[0], &f[1], &f[2]};
+
+      for (int i = 0; i < 3; i++) {
+         memcpy(a[i], v[i]->attr, n * sizeof(float));
+         for (unsigned s = 0; 4 * s < n; s++)
+            if (st->flat_sets >> s & 1)
+               memcpy(a[i] + 4 * s, pv->attr + 4 * s, MIN2(4, n - 4 * s) * sizeof(float));
+         f[i].attr = a[i];
+      }
+      ht_prog_tri(st, fv);
+   } else if (st->prog) {
       ht_prog_tri(st, v);
    } else if (st->textured) {
       st->err = sgxws_ht_tri_tex(st->ctx->hw, v, &st->tex, st->tcol >= 0);
@@ -1040,7 +1061,7 @@ ht_wrap(enum pipe_tex_wrap w)
  * a twiddled chain (each level after the last, TEX.md "Mipmaps"), so a
  * linear texture (an NPOT one, or a render target made without mipmaps,
  * sgx_tex_twiddled) is sampled at its base level only.  A linear level's rows are its width
- * rounded up to 8 apart, as in the texture heap (2026-12-04); a buffer read
+ * rounded up to the core's step apart (sgx_tex_row_align: 8, the SGX535's 32), as in the texture heap; a buffer read
  * in place (a render target, an import) has to have rows so far apart (its
  * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
  * one after the other (sgx_tex_offset); an NPOT cube's level 0 is an atlas,
@@ -1084,6 +1105,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (base && !sgx_tex_twiddled(view->texture, w, h))
       return false;
    memset(t, 0, sizeof(*t));
+   t->lod_down = sgx_screen(ctx->base.screen)->core->ht_lod_down;
    t->mips = mips;
    t->mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
    t->w = w, t->h = h;
@@ -1118,7 +1140,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       }
    } else {
       t->va = res->bo.va + res->plane_offset;
-      if (res->pitch != ALIGN_POT(w, 8))
+      if (res->pitch != ALIGN_POT(w, sgx_tex_row_align(view->texture->screen)))
          return false;
    }
    return t->t1_format != 0;
@@ -1166,6 +1188,13 @@ ht_use_texture(struct sgx_context *ctx, unsigned unit)
       sgxws_use_bo(ctx->hw, &tex->bo, false);
 }
 
+/* a program's set's varying (sgx_pipe_shader.ht_slot) */
+static unsigned
+ht_slot_loc(uint8_t slot)
+{
+   return slot & SGX_HT_SLOT_BUILTIN ? slot & ~SGX_HT_SLOT_BUILTIN : VARYING_SLOT_VAR0 + slot;
+}
+
 /* a varying's output in the draw module's numbering (nir_to_tgsi's: VARn is
  * GENERIC n), or -1 */
 static int
@@ -1201,6 +1230,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return;
    st = ctx->ht_stage;
    st->col = st->flat = -1;
+   st->flat_sets = 0;
    st->wide = NULL;
    /* the scissor, when it leaves out part of the target: the visible bit
     * (ht_scissor), or a cut (ht_put) for a draw that may write depth or
@@ -1250,7 +1280,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       if (!fs->ht_compiled) {
          if (!ctx->warned_shader) {
             fprintf(stderr, "sgx: a blend or color mask needs a program this core can't "
-                            "run yet\n");
+                            "run yet (%s)\n", fs->ht_why ? fs->ht_why : "not compiled");
             ctx->warned_shader = true;
          }
          return;
@@ -1347,6 +1377,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             return;
          }
          st->prog_hw.psize = psize;
+         st->prog_hw.temps = MAX2(st->prog_hw.temps, 2);
       }
    }
    /* gl_FrontFacing: g16 b0 ^ sa5 b0 (SGX_SA_FRONT, ISA.md "gl_FrontFacing"),
@@ -1371,6 +1402,11 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          isp[f].a = (isp[f].a & ~(7u << 25)) |
                     (((isp[f].a >> 25) & 7) == 1 ? 2u : 4u) << 25;
    }
+   /* a draw whose program or texture the frame has no room for starts the
+    * next frame (its depth and stencil kept, ZLS) */
+   if (!sgxws_ht_fits(ctx->hw, kind == SGX_SHADER_COMPILED ? &st->prog_hw : NULL,
+                      kind == SGX_SHADER_FS_TEXTURE ? &st->tex : NULL))
+      sgx_flush_frame(ctx);
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    /* polygon offset is the draw module's (draw_pipe_offset), on the z the
     * ISP takes: its units term is units * mrd * 2, so mrd is half the
@@ -1442,7 +1478,11 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC ||
                                 fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD
                              ? -1
-                             : find_output(draw, VARYING_SLOT_VAR0 + fs->ht_slot[s]);
+                             : find_output(draw, ht_slot_loc(fs->ht_slot[s]));
+      if (st->prog && fs->ht_flat) {
+         st->flat_sets = fs->ht_flat;
+         st->flat = ctx->rasterizer->base.flatshade_first ? 0 : 2;
+      }
       if (st->textured)
          ht_use_texture(ctx, fs->tex_unit);
       for (unsigned k = 0; st->prog && k < st->prog_hw.n_tex; k++)
@@ -1470,7 +1510,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          if (kind == SGX_SHADER_FS_VARYING && st->col >= 0 && st->flat < 0 &&
              fs->ht_compiled && fs->ht_prog.n_sets == 2 && !fs->ht_prog.n_tex &&
              !fs->ht_n_sa && fs->ht_slot[0] != 0xff &&
-             VARYING_SLOT_VAR0 + fs->ht_slot[0] == fs->varying_loc)
+             ht_slot_loc(fs->ht_slot[0]) == fs->varying_loc)
             st->wide = &fs->ht_prog;
       }
       if (st->vb) {

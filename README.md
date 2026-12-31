@@ -66,8 +66,8 @@ replaces all of it with open code, written from scratch:
   our own assembler. No Imagination firmware is loaded.
 - **Packages that just work.** Signed Debian 13 packages in an apt repository, updated with
   `apt upgrade`, with Debian's own kernel and Mesa kept as a way back.
-- **One stack for every SGX core.** The SGX545 is supported. The SGX530, SGX535 and SGX544 are
-  being brought up in the same tree, by the same driver, as data, not as copies.
+- **One stack for every SGX core.** The SGX545 is supported. The SGX530, SGX531, SGX535 and
+  SGX544 are being brought up in the same tree, by the same driver, as data, not as copies.
 
 ## Quick start
 
@@ -96,9 +96,9 @@ to remove it all again. To try it without installing anything, boot the
 | SGX545 | Intel Clover Trail: Atom Z2760 | 🟢 **Works**: tested on an HP ElitePad 900; manual setup ([notes](docs/porting/cores/clovertrail.md)) |
 | SGX530 | TI OMAP3 (OMAP3430, OMAP3530, OMAP3630, DM3730), AM335x, AM3517 | 🟡 **Experimental**: off by default; OpenGL ES 2.0 in part, on an OMAP3630 board ([notes](docs/porting/cores/sgx530.md), [help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/560)) |
 | SGX544 (5XT) | Allwinner A31, A83T; TI OMAP4470, OMAP5, AM57xx; MediaTek MT6589, MT8125 | 🟡 **Experimental**: being ported, not in the packages yet ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/561)) |
-| SGX535 | Intel CE4100 (Logitech Revue), CE3100, CE4200; Poulsbo (GMA 500), Oak Trail (GMA 600) | 🟠 **In bring-up**: on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562)) |
+| SGX535 | Intel CE4100 (Logitech Revue), CE3100, CE4200; Poulsbo (GMA 500), Oak Trail (GMA 600) | 🟡 **Experimental**: off by default; OpenGL ES 2.0 on a CE4100 ([help wanted](https://github.com/The1TrueJoe/powervr_sgx/issues/562)) |
 | SGX540 | TI OMAP4430, OMAP4460; Samsung Exynos 3110 (S5PV210); Ingenic JZ4780; Intel Atom Z2420, Z2460 | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
-| SGX531 | MediaTek MT6513, MT6573, MT6575, MT6577 | ⚪ **Not started**: one device is tracked in [#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) |
+| SGX531 | MediaTek MT8377, MT6513, MT6573, MT6575, MT6577 | 🟠 **In bring-up**: off by default; 3D transfers on an MT8377 tablet ([notes](docs/porting/cores/sgx531.md)) |
 | SGX543 (5XT) | Apple A5, A5X, A6; Sony PlayStation Vita; Renesas R-Car H1 | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
 | SGX554 (5XT) | Apple A6X | ⚪ **Not started**: [have one? tell us](https://github.com/The1TrueJoe/powervr_sgx/discussions/categories/show-your-hardware) |
 | SGX520 | No widely sold chips | ⚪ **Not started** |
@@ -201,8 +201,10 @@ flowchart TB
 
 Every hardware fact behind the code is written down first, with how it was established, and
 the code is written from those notes: [docs/CLEANROOM.md](docs/CLEANROOM.md) describes the
-process. `kernel/` and `libpvr/` hold the earlier path (Intel's GPL DDK kernel driver ported to
-modern Linux); the current stack doesn't use them.
+process, and [docs/PROVENANCE.md](docs/PROVENANCE.md) says where the code and the hardware
+facts came from. `kernel/src/` and `libpvr/` are what is left of the earlier path (a few of
+Intel's published GPL headers and a small client built on them), kept for the bring-up tools in
+`tools/gen`, `tools/iso`, `tools/replay` and `tools/tex`; the current stack doesn't use them.
 
 ## Roadmap
 
@@ -241,7 +243,8 @@ how to start:
 | SGX545 | Cedarview, Clover Trail, CE5300 | Supported | [#559](https://github.com/The1TrueJoe/powervr_sgx/issues/559) |
 | SGX530 | TI OMAP3, AM335x, AM3517 | Experimental | [#560](https://github.com/The1TrueJoe/powervr_sgx/issues/560) |
 | SGX544 | Allwinner A31 and A83T, TI OMAP5 and AM57xx | Experimental | [#561](https://github.com/The1TrueJoe/powervr_sgx/issues/561) |
-| SGX535 | Intel CE4100, Poulsbo (GMA 500) | Bring-up | [#562](https://github.com/The1TrueJoe/powervr_sgx/issues/562) |
+| SGX535 | Intel CE4100, Poulsbo (GMA 500) | Experimental | [#562](https://github.com/The1TrueJoe/powervr_sgx/issues/562) |
+| SGX531 | MediaTek MT8377, MT6573, MT6575, MT6577 | Bring-up | [notes](docs/porting/cores/sgx531.md) |
 
 No driver experience is needed to help. Running the test stick, trying a game, or testing a
 board nobody has tried is just as useful as code.
@@ -279,9 +282,11 @@ are in `video/`; Clover Trail's is in the source too
 
 - `drm/` (the `powervr_sgx` kernel driver): GPL-2.0-only; its uAPI header is
   GPL-2.0-only WITH Linux-syscall-note, or MIT.
-- `kernel/src/`: GPL-2.0, Imagination Technologies, as published by Intel.
+- `kernel/src/`: 18 header files, GPL-2.0, Imagination Technologies, as published by Intel.
 - `libpvr/`: GPL-2.0-only (built against and generated from `kernel/src`'s headers).
 - Everything else here (the microkernel, the Mesa driver, the tools, the test sticks): MIT.
+
+Where the code and the hardware facts came from: [docs/PROVENANCE.md](docs/PROVENANCE.md).
 
 Compatibility patches under `video/patches/` keep their upstream licenses. Each file carries
 an SPDX line; the full texts are in [LICENSES/](LICENSES/).

@@ -22,9 +22,9 @@ compiler backend (`sgx2_*`) and its `SGX_*` switches, and test programs such as
 ## Where the words come from
 
 `tools/usse2` runs the A31's own compiler (SGX544 rev 115,
-DDK 1.9@2291151: `libglslcompiler.so` and `libusc.so` from the tablet's Android) on a PC
-under `qemu-arm`, offline, and records the finished programs libusc returns
-(`PVRUniFlexCompileToHw`: main and secondary update programs, branches resolved). The
+DDK 1.9@2291151: its GLSL front end and compiler libraries from the tablet's Android) on a PC
+under `qemu-arm`, offline, and records the finished programs the stock compiler returns
+(main and secondary update programs, branches resolved). The
 compiler is a black box: words come out, nothing of its code is read.
 
 The corpus (`tools/usse2/corpus.sh`; words kept outside the repository):
@@ -34,7 +34,7 @@ The corpus (`tools/usse2/corpus.sh`; words kept outside the repository):
 | c1, c2, c3 | the SGX545 corpora, `tools/isa/corpus` | 107, 261, 182 |
 | u1 | `tools/usse2/gen.py`: moves, constants, float ops, GLSL ints, compares, branches and loops, discard, indexed uniforms, temporary arrays from 2 to 1048576 elements, textures | 146 |
 | k_mem | u1's constants with only two constant SAs left (`usse2c -x 0x24:0x1f4`), so they load from memory | 30 |
-| r_and .. r_xor | ten one-ADD shaders whose UniFlex ADD is rewritten to AND, OR, XOR, NOT, SHL, SHR, ASR (`usse2c -u`) before libusc compiles it | 7 × 10 |
+| r_and .. r_xor | ten one-ADD shaders whose UniFlex ADD is rewritten to AND, OR, XOR, NOT, SHL, SHR, ASR (`usse2c -u`) before the stock compiler compiles it | 7 × 10 |
 
 1612 programs, 3997 words, 1591 distinct.
 
@@ -43,7 +43,7 @@ The corpus (`tools/usse2/corpus.sh`; words kept outside the repository):
 - **corpus**: the compiler's words for a one-feature shader, and what changes between
   two shaders that differ in one thing.
 - **rewrite**: the compiler's words for a UniFlex program usse2c edited, an input GLSL
-  ES 1.00 can't express (bitwise ops). libusc names its UniFlex opcodes itself
+  ES 1.00 can't express (bitwise ops). The stock compiler names its UniFlex opcodes itself
   (`usse2c -l`), so which operation was asked for is known.
 - **usse1-fit**: the field is where ISA.md puts it on the SGX545, and every USSE2 word of
   the class decodes with the SGX545 tables (`sgx-disasm`, `tools/usse2/classes.py`) with
@@ -96,7 +96,7 @@ the task in the other classes that have it on the SGX545 is not tested yet. The 
 this section is how it was found.
 
 The compiler never sets an end flag: no bit is set in every last instruction and clear in
-the others, over all 1612 programs (**corpus**), and the sweep of libusc's parameter flags
+the others, over all 1612 programs (**corpus**), and the sweep of the stock compiler's parameter flags
 didn't produce one either. On the SGX545 the driver's finalizer adds it (ISA.md, "The USP
 container", flags B 2), and the stock GLES2 driver here does the same work in its own
 code (it links the USP patcher), which this harness doesn't run.
@@ -146,7 +146,7 @@ the text (the compiler's set skipinv, h23, too).
 
 ### Bitwise: and, or, xor, not, shl, shr, asr
 
-From the rewrite set (**rewrite**): the operation is the one libusc was asked for, the
+From the rewrite set (**rewrite**): the operation is the one the stock compiler was asked for, the
 words decode with the SGX545's bitwise classes (**usse1-fit**); the compiler's words also set
 skipinv (h23):
 
@@ -633,7 +633,7 @@ and pack. No instruction in the compiled program kills a pixel. On the SGX545 th
 draw-time builder replaces the discard nop with `atst8` predicated on p1 and splits the
 program into two phases (ISA.md); the same division of labour is the natural reading
 here, though the A31 driver's finalizer is not observable from this harness.
-**probable**. The libusc parameter block marks the shader: word 0 is `0x00020924` in all
+**probable**. The the stock compiler parameter block marks the shader: word 0 is `0x00020924` in all
 four discard shaders and `0x00020104` in every non-discard one — bits 5 and 11 (0x820),
 the same two bits ISA.md records for the SGX545's compile flags (b5 = visibility
 feedback, b11 = discard). **corpus**.
@@ -959,9 +959,9 @@ under fieldmap, `n[0..3] at l1-l4` — the number unhalved, 2..11 landing in the
 
 **What is not named.** The two value operands. No sweep moved them: eight shaders whose
 only difference was which of twelve uniforms the initial value came from compile to
-byte-identical select words, because libusc allocates its own temporaries and the shader's
+byte-identical select words, because the stock compiler allocates its own temporaries and the shader's
 register numbers never reach the word. `-D` is the documented way to vary a destination
-and the tools' own notes record that libusc ignores it. So the operands' positions stay
+and the tools' own notes record that the stock compiler ignores it. So the operands' positions stay
 **open**, and so does what h4, h8, h12-15 and h18 mean — h4 and h8 are set in most words
 and h18 tracks whether the destination is a temporary or an output, none of it varied.
 
@@ -1204,7 +1204,7 @@ only for the shapes it was measured on.*
 
 **The register numbers, swept one source at a time** (oracle, 2026-12-13). The shader
 stayed fixed -- `gl_Position = a0 * a1 + a2` over 24 attributes -- and a single UniFlex
-source was rewritten before libusc saw it (`usse2c -s K:S:TYPE:NUM`), one run per value,
+source was rewritten before the stock compiler saw it (`usse2c -s K:S:TYPE:NUM`), one run per value,
 so only that source's register number changed. The addend is the ADD's source 1; the two
 product operands are the MUL's sources 0 and 1. Each sweep ran N = 3..18, clear of the
 operands the shader keeps, and every run printed no `warn:` and no confounder. fieldmap's
@@ -1234,7 +1234,7 @@ that l0, l6, l12 and l18 are per-source bank or extension bits was tested by hol
 number fixed and varying only the source TYPE with `-s K:S:TYPE:NUM`. Of the types the
 rewrite accepts, only four compile at all -- 0 temporary, 3 constant, 5 immediate and
 0xf input; 0xa, 0xb and 0x10 fail and 9 produces an unrelated program. The sweep is
-confounded, because libusc re-resolves a source once its type changes and moves the
+confounded, because the stock compiler re-resolves a source once its type changes and moves the
 number field with it: the addend's number stays 2 for input and constant but reads 0 for
 temporary and 6 for immediate, and the immediate type changes the word's class outright.
 Four of the six runs print a `warn:` and the other two carry confounders, so no bank bit
@@ -1344,7 +1344,7 @@ words the program has, and fieldmap warns on a length change. Two fmas in one pr
 and 3, but their operands differ too, so nothing separates the two. **not settled**, as
 before.
 
-The harness cannot step it either. `-x OFF:MASK` XORs a word of the libusc **parameter**
+The harness cannot step it either. `-x OFF:MASK` XORs a word of the stock compiler **parameter**
 block, and usse2c applies it after `uniflex_pass(insts)` has already run, so it reaches
 the device-info and limits words and never the UniFlex program where the destination
 temp lives; `-s` writes sources only and `-u` rewrites opcodes only.
@@ -1359,7 +1359,7 @@ Sweeping it over 1..8 on `vec4 u = a0*a1+a2; gl_Position = u*k;` -- moving the
 destination and the instruction that reads it together, so the data flow stays valid --
 gives **byte-identical output for every value**. fieldmap over the pair's two words
 prints eight variants, eight distinct label values, no `warn:` and **no field at all**:
-every bit of both words is constant. So libusc re-allocates its own temporaries and
+every bit of both words is constant. So the stock compiler re-allocates its own temporaries and
 ignores the UniFlex destination number; it never reaches the finished word. Setting the
 destination alone, without following it, collapses the program to two class 0x01 words
 and the fma disappears. Since the real destination never changed, this sweep says **nothing** about where the
@@ -1674,7 +1674,7 @@ afterwards by the rounding lab below: **no bit does**, because sub-op 2 is one o
 `texture2D` whose coordinate is a varying costs no word: the PDS samples, and the texel
 arrives in one pa register already packed U8 (4 channels in one 32-bit register; the
 hardware record is sgx544-a31.md, round 45). This section asks how that packed value
-becomes floats for arithmetic. All **oracle**: the stock compiler on the PC, our own
+becomes floats for arithmetic. All **oracle**: The stock compiler on the PC, our own
 shaders, compiled into the spec-side workspace (families `c.glsl`, `c2.glsl`,
 `j.glsl`, `g.glsl`, `tr.glsl`, `st2.glsl`, `st3.glsl`, `chk.glsl` and `i8.txt`; manifests
 `texunp-src`, `texunp-fmt`, `texunp-ldep`).
@@ -1786,7 +1786,7 @@ and `wdf`'s high word is not a field any form names.
 **Status: spec side, 2026-12-15. Nothing here has run on the GPU.** The question: a
 texel used arithmetically, and a mediump varying, arrive as F16 pairs (sgx544-a31.md,
 round 46). How does the compiler do F16 arithmetic with them, and what does it emit to
-convert to and from float? All **oracle**: the stock compiler on the PC, our own
+convert to and from float? All **oracle**: The stock compiler on the PC, our own
 shaders, compiled into the spec-side workspace (`keep/*.glsl`, the shaders;
 `build.sh` recompiles them into `out/`; manifest `f16-src-half`, run with the lab
 folder as `OUTDIR`).
@@ -1959,7 +1959,7 @@ component, vertex and fragment, over 19 shader files and 96 class-0x01 sub-op-2 
   conclusion, but by census rather than by a held shape).
 - **The add frame** (`op(a0) + a1`) gives `floor` `8f0420bc 08a44fa4`, `ceil`
   `800420bc 08a44185` and `fract` `0f042f3c 08a44f84`. Here the three do differ, but only
-  because libusc scheduled the add differently around each: `floor`'s word carries h5 and
+  because the stock compiler scheduled the add differently around each: `floor`'s word carries h5 and
   the addend's negate, `ceil`'s carries a `limm` of 1.0 in the same slot the other two use
   for a uniform load. All three still read l12-14 = 2.
 - **The subtract frame** behaves the same way as the add frame.
@@ -2033,7 +2033,7 @@ that: rewriting the opcode the compiler *asked for* cannot reach a bit the hardw
 word uses to pick a mode, unless the compiler's choice is what fills those bits.
 `-u 14:13` (`FLR` to `FRC`) goes the other way and gives `floor` the `fract` word
 (`0f042f3c 08a44f84`), and `-u 18:13` (`CEIL` to `FRC`) does the same to `ceil`. So
-the word follows the UniFlex op's *identity* through the operands libusc picks for
+the word follows the UniFlex op's *identity* through the operands the stock compiler picks for
 it, not through a selector the op carries. Two more rewrites land on the same word
 without going via `RND`: `-u 13:18` and `-u 13:16` both give `fract`'s shader
 `floor`'s word, so it is not `RND` alone that collapses them.
@@ -4309,12 +4309,12 @@ What the tablet showed:
 
 The tablet's compiler for this core is rev 115 of the 1.9 driver. TI ships a newer
 one for the AM57x, which has the same SGX544: driver 1.17, a glibc armhf build
-(`libglslcompiler.so.1`, `libusc.so.1`, `libsrv_um.so.1`). It runs on the PC under
+(its GLSL front end, compiler and services libraries). It runs on the PC under
 `qemu-arm` with a Debian armhf sysroot, through `usse2c`: `tools/usse2/build.sh
 --glibc SYSROOT` links it against the sysroot's own libc with a small Thumb
 `_start` of ours, because the rootfs carries no startup objects. Its entry points
-are the same four the harness uses, and `libglslcompiler` still imports
-`PVRUniFlexCompileToUspBin` from libusc, so the hook that reaches the finished
+are the same four the harness uses, and the front end still hands its program to the
+same compiler entry point, so the hook that reaches the finished
 words is unchanged. Everything below is `oracle`.
 
 - **Words against 1.9: the same for simple shaders.** The whole vector corpus

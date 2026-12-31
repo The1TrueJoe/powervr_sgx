@@ -14,7 +14,7 @@ lspci -nn | grep 8086:08cf
 
 These tablets run a 32-bit kernel without PAE, and `gma500` must stay off, or it claims
 the display's PCI function. No Debian 13 package fits: Debian 13 has no 32-bit kernel, and
-our i386 kernel needs PAE. Build one (Linux 7.1 or newer) as
+our i386 kernel needs PAE. Build one (Linux 6.8 or newer) as
 [porting/cores/clovertrail.md](../porting/cores/clovertrail.md) describes, with
 `drm/ci/clovertrail.fragment`, and install its headers.
 

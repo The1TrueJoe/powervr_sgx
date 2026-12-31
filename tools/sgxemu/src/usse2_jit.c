@@ -34,12 +34,19 @@
  * and the tasks are again an equal number of steps on; anything else runs in lock step.
  * SGXEMU_JIT_CHECK=1 runs each such stretch again in lock step on the interpreter and
  * compares the tasks, the secondary attributes, the counters and the error.
+ *
+ * A USSE1 profile (usse1.c) uses the same pages, epochs, translations, quads and back end:
+ * its words are made and run by usse1_jit.c (decode1() below), the interpreter's fetch,
+ * run and stop are usse1.c's (isa_fetch_exec(), isa_stall()), and its quads come from
+ * sgx545_3d.c. Its host functions call each word's handler: none is written out as host
+ * instructions.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "pixel.h"
+#include "usse1_jit.h"
 #include "usse2_jit.h"
 #include "usse2_jit_x86.h"
 
@@ -111,6 +118,7 @@
 #define JIT_PROBE_LINK			0x00200040u
 #define JIT_PROBE_CODE_BASE		0x00300000u
 #define JIT_PROBE_PHASE1		0x00400080u
+#define JIT_PROBE_IDX			0x10u	/* the index registers' value */
 /* the self-test's xorshift32 */
 #define JIT_TEST_XS_A			13
 #define JIT_TEST_XS_B			17
@@ -126,6 +134,18 @@
 #define JIT_TEST_FLOAT_DIV		510.0f
 #define JIT_TEST_FLOAT_NEG_FLAG		0x80000000u
 #define JIT_TEST_POOL			64	/* the random states a word is run from */
+/* a USSE1 task's MOE state: moe_inc, moe_swz and moe_sel, four bytes each */
+#define JIT_MOE_BYTES			12u
+#define JIT_PERCENT			100.0
+/* a USSE1 task's index registers, idx1 and idx2 (usse1.h) */
+#define JIT_USSE1_IDX_FIRST		1
+#define JIT_USSE1_IDXS			3
+#define JIT_TEST_USSE1_SWZ_PICK_MASK	0x3u
+#define JIT_TEST_USSE1_SEL_SHIFT	8
+#define JIT_TEST_USSE1_INC_SHIFT	16
+#define JIT_TEST_USSE1_INCS		5
+#define JIT_TEST_USSE1_INC_MAX		2
+#define JIT_TEST_USSE1_MOE_FLIP		0x40	/* an increment the pool never has */
 
 static uint64_t field64(uint64_t w, unsigned int shift, unsigned int bits)
 {
@@ -142,6 +162,10 @@ typedef bool (*jit_fn)(struct sgxemu *e, struct sgxemu_task *t, const struct jit
 #define JIT_INFO_PRIVATE_FLAG		BIT(JIT_INFO_PRIVATE_SHIFT)
 #define JIT_INFO_BRANCH_SHIFT		2	/* may go on elsewhere than the next word */
 #define JIT_INFO_BRANCH_FLAG		BIT(JIT_INFO_BRANCH_SHIFT)
+/* USSE1: may end its task ([end]) and do nothing else outside it; a run's last word, as a
+ * branch is (PRIVATE says "never ends" of every other word) */
+#define JIT_INFO_END_SHIFT		3
+#define JIT_INFO_END_FLAG		BIT(JIT_INFO_END_SHIFT)
 
 #define JIT_PLAN_LANES			4	/* a U8 vector's bytes */
 /*
@@ -173,6 +197,8 @@ struct jit_slot {
 	uint8_t run;			/* private instructions from here on (at least), 0 unknown */
 	bool native_tried;		/* SGXEMU_JIT=2: its run has been compiled (or couldn't be) */
 	jit_x86_stretch native;		/* and the host function for it, or NULL */
+	uint8_t native_own;		/* the words of it written as host instructions, not calls */
+	uint8_t guard_misses;		/* USSE1: runs its MOE guard turned back since it was made */
 };
 
 struct jit_page {
@@ -195,6 +221,9 @@ struct jit_stats {
 	uint64_t pages, checks, changed, epochs, flushes, decoded, cached, uncached;
 	uint64_t probes, quads, stretches, stretch_insns, rounds, checked;
 	uint64_t compiled, x86_resets, native_runs;
+	uint64_t native_insns;		/* instructions run as host instructions, not calls */
+	uint64_t alone_runs, alone_insns;	/* host functions run on a task alone, their words */
+	uint64_t guard_misses;		/* USSE1 host functions their MOE guard turned back */
 	uint64_t walks;
 	uint64_t cls[JIT_CLASSES];	/* SGXEMU_JIT_STATS: instructions run from the cache, by class */
 	uint64_t cls_base[JIT_CLASSES];	/* of those, the ones the interpreter ran */
@@ -216,6 +245,8 @@ struct jit_tlb {
 
 struct sgxemu_jit {
 	int mode;
+	bool usse1;			/* a USSE1 profile's: its words are usse1_jit.c's */
+	const struct sgxemu *dev;	/* the device the cache is for */
 	bool check, show_stats;
 	uint32_t gen;
 	struct jit_page *tab[JIT_TABLE_SLOTS];
@@ -228,11 +259,15 @@ struct sgxemu_jit {
 	struct sgxemu *probe;		/* word_info()'s scratch device */
 	struct jit_snap *snap;		/* SGXEMU_JIT_CHECK's: before, the cache's, the interpreter's */
 	struct jit_x86 *x86;		/* SGXEMU_JIT=2's back end, or NULL */
+	struct jit_x86_op *x86_ops;	/* native_make()'s ops, JIT_RUN_MAX of them */
 	struct jit_tlb tlb[JIT_TLB_SLOTS];
 	struct jit_stats st;
 };
 
 #define JIT_SNAPS			3
+/* a USSE1 host function its MOE guard turns back this many times is made again, for the
+ * MOE state of the task at hand */
+#define JIT_GUARD_MISSES_MAX		16
 
 /* ---- the mode ------------------------------------------------------------ */
 
@@ -326,11 +361,16 @@ static void probe_fill(struct sgxemu *pe, struct sgxemu_task *t, bool preds)
 	static struct sgxemu_pixel dummy_pixel;
 
 	memset(t, 0, sizeof(*t));
+	if (pe->p->isa == SGXEMU_ISA_USSE1)
+		sgxemu_usse1_task_init(t);
 	for (unsigned int i = 0; i < JIT_REGS; i++) {
 		t->r[i] = (i + 1) * JIT_PROBE_MUL;
 		t->pa[i] = (i + 1) * JIT_PROBE_SA_MUL;
 		pe->sa[0][i] = ~((i + 1) * JIT_PROBE_MUL);
 	}
+	/* written, so an indexed operand reaches its register and a write to sa shows */
+	for (unsigned int i = 0; i < SGXEMU_IDX_REGS; i++)
+		pe->idx[0][i] = JIT_PROBE_IDX;
 	for (unsigned int i = 0; i < SGXEMU_USSE_OUTPUTS; i++)
 		t->o[i] = (i + 1) * JIT_PROBE_SA_MUL ^ JIT_PROBE_MUL;
 	for (unsigned int i = 0; i < SGXEMU_USSE_IREGS; i++)
@@ -353,37 +393,49 @@ static void probe_fill(struct sgxemu *pe, struct sgxemu_task *t, bool preds)
  * One run of @w on the scratch device: false if it failed, ended, or changed anything
  * outside its task but the instruction count. *@branch is set if it went on elsewhere.
  */
-static bool probe_once(struct sgxemu *pe, uint64_t w, bool preds, bool *branch)
+static bool probe_once(struct sgxemu *pe, uint64_t w, bool preds, bool *branch, bool *end)
 {
 	static struct sgxemu_task t;
-	uint32_t sa[JIT_REGS];
+	uint32_t sa[JIT_REGS], idx[SGXEMU_IDX_REGS];
 	struct sgxemu_stats want;
+	bool ran;
 
 	probe_fill(pe, &t, preds);
 	memcpy(sa, pe->sa[0], sizeof(sa));
+	memcpy(idx, pe->idx[0], sizeof(idx));
 	memset(&want, 0, sizeof(want));
 	want.insns = 1;
-	if (!sgxemu_usse_exec(pe, &t, w) || t.failed || t.killed || pe->err[0])
+	ran = pe->p->isa == SGXEMU_ISA_USSE1 ? sgxemu_usse1_exec(pe, &t, w) : sgxemu_usse_exec(pe, &t, w);
+	if (t.failed || t.killed || pe->err[0])
+		return false;
+	/* a USSE1 word that ended its task and did nothing wrong: its [end] */
+	if (!ran && pe->p->isa != SGXEMU_ISA_USSE1)
 		return false;
 	/* the float and lowp classes leave the count to usse2.c's exec(): it is always one */
-	if (memcmp(&pe->stats, &want, sizeof(want)) || memcmp(sa, pe->sa[0], sizeof(sa)))
+	/* a write to an index register (usse2.c's destination bank 6) is the core's */
+	if (memcmp(&pe->stats, &want, sizeof(want)) || memcmp(sa, pe->sa[0], sizeof(sa)) ||
+	    memcmp(idx, pe->idx[0], sizeof(idx)))
 		return false;
-	if (t.pc != JIT_PROBE_PC + JIT_INSN_BYTES)
+	if (!ran)
+		*end = true;
+	else if (t.pc != JIT_PROBE_PC + JIT_INSN_BYTES)
 		*branch = true;
 	return true;
 }
 
 static uint8_t word_probe(struct sgxemu_jit *j, uint64_t w)
 {
-	bool branch = false;
+	bool branch = false, end = false;
 
 	j->st.probes++;
-	if (!j->probe || reaches_out(w))
+	if (!j->probe || (j->usse1 ? sgxemu_usse1_reaches_out(w) : reaches_out(w)))
 		return JIT_INFO_KNOWN_FLAG;
 	/* every predicate true, then every one false: a predicated form runs and is skipped */
-	if (!probe_once(j->probe, w, true, &branch) || !probe_once(j->probe, w, false, &branch))
+	if (!probe_once(j->probe, w, true, &branch, &end) ||
+	    !probe_once(j->probe, w, false, &branch, &end))
 		return JIT_INFO_KNOWN_FLAG;
-	return JIT_INFO_KNOWN_FLAG | JIT_INFO_PRIVATE_FLAG | (branch ? JIT_INFO_BRANCH_FLAG : 0);
+	return JIT_INFO_KNOWN_FLAG | JIT_INFO_PRIVATE_FLAG | (branch ? JIT_INFO_BRANCH_FLAG : 0) |
+	       (end ? JIT_INFO_END_FLAG : 0);
 }
 
 static uint8_t word_info(struct sgxemu_jit *j, uint64_t w)
@@ -1091,6 +1143,10 @@ static jit_fn choose_own(const struct jit_slot *s)
 	/* limm and the bitwise class may end the task (usse2.c's h18) */
 	if (f->end && f->kind != SGXEMU_USSE_FORM_LIMM && f->kind != SGXEMU_USSE_FORM_BITWISE)
 		return NULL;
+	/* a write to sa is the interpreter's: an event task's is dropped (usse2.c's wr()) */
+	if ((f->kind == SGXEMU_USSE_FORM_LIMM || f->kind == SGXEMU_USSE_FORM_BITWISE) &&
+	    f->d.bank == SGXEMU_USSE_BANK_SA)
+		return NULL;
 	switch (f->kind) {
 	case SGXEMU_USSE_FORM_LIMM:
 		return reg_bank(f->d.bank) ? own_limm : NULL;
@@ -1116,8 +1172,45 @@ static jit_fn choose_own(const struct jit_slot *s)
 	return NULL;
 }
 
+/* a USSE1 word (usse1_jit.c): the interpreter's run of its kept form, or the cache's own */
+static bool run1_base(struct sgxemu *e, struct sgxemu_task *t, const struct jit_slot *s)
+{
+	return usse1_jit_run_base(e, t, s->dec);
+}
+
+static bool run1_own(struct sgxemu *e, struct sgxemu_task *t, const struct jit_slot *s)
+{
+	return usse1_jit_run_own(e, t, s->dec);
+}
+
+/* or, with no room for its decode, the interpreter's run of the word */
+static bool run1_interp(struct sgxemu *e, struct sgxemu_task *t, const struct jit_slot *s)
+{
+	return sgxemu_usse1_exec(e, t, s->w);
+}
+
+static void decode1(struct sgxemu_jit *j, struct jit_slot *s)
+{
+	s->dec = malloc(sizeof(struct usse1_jit_word));
+	if (s->dec) {
+		s->base = run1_base;
+		s->fn = usse1_jit_decode(j->dev, s->w, s->dec) ? run1_own : run1_base;
+	} else {
+		s->base = run1_interp;
+		s->fn = run1_interp;
+	}
+	s->info = word_info(j, s->w);
+	s->tflags = (uint8_t)sgxemu_usse1_time_flags(s->w);
+	s->run = 0;
+	j->st.decoded++;
+}
+
 static void decode(struct sgxemu_jit *j, struct jit_slot *s)
 {
+	if (j->usse1) {
+		decode1(j, s);
+		return;
+	}
 	s->dec = malloc(sgxemu_usse_insn_bytes());
 	if (s->dec && sgxemu_usse_predecode(s->w, s->dec)) {
 		s->base = run_predecoded;
@@ -1201,7 +1294,7 @@ static unsigned int private_run(struct sgxemu *e, struct sgxemu_jit *j, struct j
 		if (!slot_ready(e, j, p, k) || !(p->slot[k].info & JIT_INFO_PRIVATE_FLAG))
 			break;
 		n++;
-		if (p->slot[k].info & JIT_INFO_BRANCH_FLAG)
+		if (p->slot[k].info & (JIT_INFO_BRANCH_FLAG | JIT_INFO_END_FLAG))
 			break;
 	}
 	/* each slot on the way starts a run as long as the rest of this one */
@@ -1287,38 +1380,144 @@ static void x86_reset(struct sgxemu_jit *j)
 	j->st.x86_resets++;
 }
 
-/* slot @i of @p's @n-word run compiled (out of line: its ops make a large frame) */
-static __attribute__((noinline)) void native_make(struct sgxemu_jit *j, struct jit_page *p,
-						  unsigned int i, unsigned int n)
+/*
+ * A USSE1 slot as the back end's op (usse1_jit.c), its operands resolved for @t's MOE
+ * state; or its handler. After a word that changes the MOE state (@moe set) every word is
+ * its handler, which reads the state as it runs. True if it is the back end's own.
+ */
+static bool x86_op1(const struct jit_slot *s, const struct sgxemu_task *t, bool *moe,
+		    struct jit_x86_op *op)
+{
+	const struct usse1_jit_word *d = s->dec;
+	bool own = !*moe && s->fn == run1_own && usse1_jit_x86_op(d, t, op);
+
+	if (!own) {
+		memset(op, 0, sizeof(*op));
+		op->kind = JIT_X86_CALL;
+		op->fn = (jit_x86_handler)(void *)s->fn;
+		op->arg = s;
+		op->end = s->info & JIT_INFO_END_FLAG;
+	}
+	if (d && d->moe)
+		*moe = true;
+	return own;
+}
+
+/* the MOE state a USSE1 function's words were resolved for: its guard */
+static void x86_guard1(const struct sgxemu_task *t, struct jit_x86_guard *g)
+{
+	_Static_assert(offsetof(struct sgxemu_task, moe_sel) + sizeof(t->moe_sel) -
+		       offsetof(struct sgxemu_task, moe_inc) == JIT_MOE_BYTES, "the MOE state's bytes");
+	memset(g, 0, sizeof(*g));
+	g->off = offsetof(struct sgxemu_task, moe_inc);
+	g->len = JIT_MOE_BYTES;
+	memcpy(g->key, &t->moe_inc, JIT_MOE_BYTES);
+}
+
+/* slot @i of @p's @n-word run compiled, for task @t (a USSE1 task's MOE state) */
+static void native_make(struct sgxemu_jit *j, struct jit_page *p, unsigned int i, unsigned int n,
+			const struct sgxemu_task *t)
 {
 	struct jit_slot *s = &p->slot[i];
-	struct jit_x86_op ops[JIT_RUN_MAX];
+	struct jit_x86_op *ops = j->x86_ops;
+	struct jit_x86_guard g;
+	unsigned int own = 0;
+	bool moe = false;
 
-	for (unsigned int k = 0; k < n; k++)
-		x86_op(&p->slot[i + k], &ops[k]);
-	s->native = jit_x86_compile(j->x86, p->va + i * JIT_INSN_BYTES, ops, n);
+	for (unsigned int k = 0; k < n; k++) {
+		if (j->usse1)
+			own += x86_op1(&p->slot[i + k], t, &moe, &ops[k]);
+		else {
+			x86_op(&p->slot[i + k], &ops[k]);
+			own += ops[k].kind != JIT_X86_CALL;
+		}
+	}
+	if (j->usse1 && own)
+		x86_guard1(t, &g);
+	s->native = jit_x86_compile(j->x86, p->va + i * JIT_INSN_BYTES, ops, n,
+				    j->usse1 && own ? &g : NULL);
 	if (!s->native) {
 		x86_reset(j);
-		s->native = jit_x86_compile(j->x86, p->va + i * JIT_INSN_BYTES, ops, n);
+		s->native = jit_x86_compile(j->x86, p->va + i * JIT_INSN_BYTES, ops, n,
+					    j->usse1 && own ? &g : NULL);
 	}
 	s->native_tried = true;
+	s->native_own = (uint8_t)own;
+	s->guard_misses = 0;
 	j->st.compiled++;
 }
 
-/* the host function for the @n-word private run at slot @i of @p, or NULL */
+/* the host function for the @n-word private run at slot @i of @p, for task @t, or NULL */
 static jit_x86_stretch native_get(struct sgxemu_jit *j, struct jit_page *p, unsigned int i,
-				  unsigned int n)
+				  unsigned int n, const struct sgxemu_task *t)
 {
 	struct jit_slot *s = &p->slot[i];
 
 	if (!j->x86 || n != s->run)
 		return NULL;
-	if (!s->native_tried)
-		native_make(j, p, i, n);
+	if (!s->native_tried || s->guard_misses >= JIT_GUARD_MISSES_MAX)
+		native_make(j, p, i, n, t);
 	return s->native;
 }
 
+static void count_class(struct sgxemu_jit *j, const struct jit_slot *s);
+
+/*
+ * The run's host function on task @t: JIT_X86_RAN, or JIT_X86_ENDED where its last word
+ * ended the task; JIT_X86_TURNED_BACK if there is none or its guard turned it back
+ * (nothing ran then), and the caller runs the words' handlers.
+ */
+static int native_run(struct sgxemu *e, struct sgxemu_jit *j, struct jit_page *p, unsigned int i,
+		      unsigned int n, struct sgxemu_task *t)
+{
+	jit_x86_stretch f = native_get(j, p, i, n, t);
+	struct jit_slot *s = &p->slot[i];
+	int r;
+
+	if (!f)
+		return JIT_X86_TURNED_BACK;
+	r = f(e, t);
+	if (r == JIT_X86_TURNED_BACK) {
+		if (s->guard_misses < JIT_GUARD_MISSES_MAX)
+			s->guard_misses++;
+		j->st.guard_misses++;
+		return r;
+	}
+	for (unsigned int k = 0; j->show_stats && k < n; k++)
+		count_class(j, &p->slot[i + k]);
+	j->st.native_runs++;
+	j->st.native_insns += s->native_own;
+	return r;
+}
+
+/* the run's handlers on task @t, as native_run() answers (a handler's false: the end) */
+static int handlers_run(struct sgxemu *e, struct sgxemu_jit *j, struct jit_page *p, unsigned int i,
+			unsigned int n, struct sgxemu_task *t)
+{
+	for (unsigned int k = 0; k < n; k++) {
+		const struct jit_slot *s = &p->slot[i + k];
+
+		count_class(j, s);
+		if (!s->fn(e, t, s))
+			return JIT_X86_ENDED;
+	}
+	return JIT_X86_RAN;
+}
+
 /* ---- the entry points ----------------------------------------------------- */
+
+/* the interpreter's fetch and run of a task's next word, and its stop, for the ISA */
+static int isa_fetch_exec(const struct sgxemu_jit *j, struct sgxemu *e, struct sgxemu_task *t,
+			  uint64_t *budget)
+{
+	return j->usse1 ? sgxemu_usse1_fetch_exec(e, t, budget) : sgxemu_usse_fetch_exec(e, t, budget);
+}
+
+static bool isa_stall(const struct sgxemu_jit *j, struct sgxemu *e, struct sgxemu_task *t,
+		      const char *why)
+{
+	return j->usse1 ? sgxemu_usse1_stall(e, t, why) : sgxemu_usse_stall(e, t, why);
+}
 
 static void count_class(struct sgxemu_jit *j, const struct jit_slot *s)
 {
@@ -1410,27 +1609,83 @@ int sgxemu_jit_task_step(struct sgxemu *e, struct sgxemu_task *t)
 	return t->failed ? SGXEMU_TASK_STEP_FAILED : SGXEMU_TASK_STEP_ENDED;
 }
 
+struct jit_snap;
+static void snap_take(const struct sgxemu *e, struct sgxemu_task *const t[SGXEMU_JIT_QUAD_TASKS],
+		      unsigned int core, struct jit_snap *s);
+static void check_stretch(struct sgxemu *e, struct sgxemu_task *const t[SGXEMU_JIT_QUAD_TASKS],
+			  const bool running[SGXEMU_JIT_QUAD_TASKS], const bool ended[SGXEMU_JIT_QUAD_TASKS],
+			  unsigned int n, const struct jit_snap *before,
+			  const uint32_t pc[SGXEMU_JIT_QUAD_TASKS]);
+
+/*
+ * SGXEMU_JIT=2 on a task run alone (a vertex, state or microkernel task): the private run at
+ * slot @i of @p as its host function, if it fits @budget. JIT_X86_RAN or JIT_X86_ENDED with
+ * *@n words run, or JIT_X86_TURNED_BACK with nothing run (the caller runs the slot).
+ */
+static int alone_run(struct sgxemu *e, struct sgxemu_jit *j, struct sgxemu_task *t,
+		     struct jit_page *p, unsigned int i, uint64_t budget, unsigned int *n)
+{
+	struct sgxemu_task *q[SGXEMU_JIT_QUAD_TASKS] = { t };
+	bool running[SGXEMU_JIT_QUAD_TASKS] = { true }, ended[SGXEMU_JIT_QUAD_TASKS] = { false };
+	uint32_t pc[SGXEMU_JIT_QUAD_TASKS] = { t->pc };
+	unsigned int m;
+	int r;
+
+	/* the USSE2's lone tasks run word by word, as before */
+	if (!j->usse1 || !j->x86 || (e->trace & SGXEMU_TRACE_INSNS_FLAG) ||
+	    !(p->slot[i].info & JIT_INFO_PRIVATE_FLAG))
+		return JIT_X86_TURNED_BACK;
+	m = private_run(e, j, p, i);
+	if (!m || m > budget)
+		return JIT_X86_TURNED_BACK;
+	if (j->check)
+		snap_take(e, q, t->core, &j->snap[0]);
+	r = native_run(e, j, p, i, m, t);
+	if (r == JIT_X86_TURNED_BACK)
+		return r;
+	j->st.cached += m;
+	j->st.alone_runs++;
+	j->st.alone_insns += m;
+	if (j->check) {
+		ended[0] = r == JIT_X86_ENDED;
+		check_stretch(e, q, running, ended, m, &j->snap[0], pc);
+	}
+	*n = m;
+	return r;
+}
+
 bool sgxemu_jit_run(struct sgxemu *e, struct sgxemu_task *t, uint64_t budget)
 {
 	struct sgxemu_jit *j = e->jit;
 
-	while (budget--) {
-		struct jit_slot *s = slot_get(e, j, t, NULL, NULL);
+	while (budget) {
+		struct jit_page *p;
+		unsigned int i, n;
+		struct jit_slot *s = slot_get(e, j, t, &p, &i);
 		int r;
 
 		if (s) {
+			r = alone_run(e, j, t, p, i, budget, &n);
+			if (r != JIT_X86_TURNED_BACK) {
+				budget -= n;
+				if (r == JIT_X86_ENDED)
+					return !t->failed;
+				continue;
+			}
+			budget--;
 			if (!slot_run(e, j, t, s))
 				return !t->failed;
 			continue;
 		}
+		budget--;
 		j->st.uncached++;
-		r = sgxemu_usse_fetch_exec(e, t, NULL);
+		r = isa_fetch_exec(j, e, t, NULL);
 		if (r == SGXEMU_USSE_FETCH_FAULT)
 			return false;
 		if (r == SGXEMU_USSE_FETCH_STOPPED)
 			return !t->failed;
 	}
-	return sgxemu_usse_stall(e, t, "ran past the instruction budget");
+	return isa_stall(j, e, t, "ran past the instruction budget");
 }
 
 bool sgxemu_jit_usse_step(struct sgxemu *e, uint64_t *budget)
@@ -1439,16 +1694,26 @@ bool sgxemu_jit_usse_step(struct sgxemu *e, uint64_t *budget)
 	struct sgxemu_task *t = &e->task;
 
 	while (*budget && e->task_live) {
-		struct jit_slot *s = slot_get(e, j, t, NULL, NULL);
+		struct jit_page *p;
+		unsigned int i, n;
+		struct jit_slot *s = slot_get(e, j, t, &p, &i);
 
 		if (s) {
+			int r = alone_run(e, j, t, p, i, *budget, &n);
+
+			if (r != JIT_X86_TURNED_BACK) {
+				*budget -= n;
+				if (r == JIT_X86_ENDED)
+					return false;
+				continue;
+			}
 			(*budget)--;
 			if (!slot_run(e, j, t, s))
 				return false;
 			continue;
 		}
 		j->st.uncached++;
-		if (sgxemu_usse_fetch_exec(e, t, budget) != SGXEMU_USSE_FETCH_RAN)
+		if (isa_fetch_exec(j, e, t, budget) != SGXEMU_USSE_FETCH_RAN)
 			return false;
 	}
 	return true;
@@ -1480,8 +1745,9 @@ static void snap_put(struct sgxemu *e, struct sgxemu_task *const t[SGXEMU_JIT_QU
 
 /* SGXEMU_JIT_CHECK: the stretch's state against the interpreter's in lock step */
 static void check_stretch(struct sgxemu *e, struct sgxemu_task *const t[SGXEMU_JIT_QUAD_TASKS],
-			  const bool running[SGXEMU_JIT_QUAD_TASKS], unsigned int n,
-			  const struct jit_snap *before, const uint32_t pc[SGXEMU_JIT_QUAD_TASKS])
+			  const bool running[SGXEMU_JIT_QUAD_TASKS], const bool ended[SGXEMU_JIT_QUAD_TASKS],
+			  unsigned int n, const struct jit_snap *before,
+			  const uint32_t pc[SGXEMU_JIT_QUAD_TASKS])
 {
 	struct sgxemu_jit *j = e->jit;
 	struct jit_snap *mine = &j->snap[1], *ref = &j->snap[2];
@@ -1495,9 +1761,18 @@ static void check_stretch(struct sgxemu *e, struct sgxemu_task *const t[SGXEMU_J
 	snap_take(e, t, core, mine);
 	snap_put(e, t, core, before);
 	for (unsigned int i = 0; i < n; i++)
-		for (unsigned int k = 0; k < SGXEMU_JIT_QUAD_TASKS; k++)
-			if (running[k] && sgxemu_usse_fetch_exec(e, t[k], NULL) != SGXEMU_USSE_FETCH_RAN)
+		for (unsigned int k = 0; k < SGXEMU_JIT_QUAD_TASKS; k++) {
+			int r;
+
+			if (!running[k])
+				continue;
+			r = isa_fetch_exec(j, e, t[k], NULL);
+			/* the stretch's last word may end its task: the interpreter's must too */
+			if (i + 1 == n && r != (ended[k] ? SGXEMU_USSE_FETCH_STOPPED : SGXEMU_USSE_FETCH_RAN))
+				what = "the end of a task in a private stretch";
+			else if (i + 1 < n && r != SGXEMU_USSE_FETCH_RAN)
 				what = "the interpreter stopped a task in a private stretch";
+		}
 	snap_take(e, t, core, ref);
 	j->st.checked++;
 	for (unsigned int k = 0; k < SGXEMU_JIT_QUAD_TASKS && !what; k++)
@@ -1558,6 +1833,8 @@ bool sgxemu_jit_quad(struct sgxemu *e, struct sgxemu_task *const t[SGXEMU_JIT_QU
 		}
 		if (n && *budget >= (uint64_t)n * *live) {
 			uint32_t pc[SGXEMU_JIT_QUAD_TASKS] = { 0 };
+			bool ended[SGXEMU_JIT_QUAD_TASKS] = { false };
+			unsigned int was_live = *live;
 
 			if (j->check) {
 				unsigned int core = 0;
@@ -1572,31 +1849,27 @@ bool sgxemu_jit_quad(struct sgxemu *e, struct sgxemu_task *const t[SGXEMU_JIT_QU
 			}
 			/* a task at a time: none of these instructions looks outside its task */
 			for (unsigned int k = 0; k < SGXEMU_JIT_QUAD_TASKS; k++) {
-				jit_x86_stretch f;
+				int r;
 
 				if (!running[k])
 					continue;
-				f = native_get(j, p[k], idx[k], n);
-				if (f) {
-					for (unsigned int i = 0; j->show_stats && i < n; i++)
-						count_class(j, &p[k]->slot[idx[k] + i]);
-					f(e, t[k]);
-					j->st.native_runs++;
-					continue;
-				}
-				for (unsigned int i = 0; i < n; i++) {
-					const struct jit_slot *s = &p[k]->slot[idx[k] + i];
-
-					count_class(j, s);
-					s->fn(e, t[k], s);
-				}
+				r = native_run(e, j, p[k], idx[k], n, t[k]);
+				if (r == JIT_X86_TURNED_BACK)
+					r = handlers_run(e, j, p[k], idx[k], n, t[k]);
+				ended[k] = r == JIT_X86_ENDED;
 			}
-			*budget -= (uint64_t)n * *live;
+			*budget -= (uint64_t)n * was_live;
 			j->st.stretches++;
-			j->st.stretch_insns += (uint64_t)n * *live;
-			j->st.cached += (uint64_t)n * *live;
+			j->st.stretch_insns += (uint64_t)n * was_live;
+			j->st.cached += (uint64_t)n * was_live;
 			if (j->check)
-				check_stretch(e, t, running, n, &j->snap[0], pc);
+				check_stretch(e, t, running, ended, n, &j->snap[0], pc);
+			/* a USSE1 run's last word may be an [end] */
+			for (unsigned int k = 0; k < SGXEMU_JIT_QUAD_TASKS; k++)
+				if (running[k] && ended[k]) {
+					running[k] = false;
+					(*live)--;
+				}
 			continue;
 		}
 		/* one round in lock step, as shade_quad() runs it; too little budget: its loop */
@@ -1685,10 +1958,20 @@ static void print_stats(const struct sgxemu_jit *j)
 		(unsigned long long)s->stretch_insns, (unsigned long long)s->rounds,
 		(unsigned long long)s->checked);
 	fprintf(stderr, "sgxemu-jit: %llu MMU walks kept\n", (unsigned long long)s->walks);
-	if (j->x86)
-		fprintf(stderr, "sgxemu-jit: %llu runs compiled, %llu buffer resets, %llu runs as host code\n",
+	if (j->x86) {
+		uint64_t all = s->cached + s->uncached;
+
+		fprintf(stderr, "sgxemu-jit: %llu runs compiled, %llu buffer resets, %llu runs as host code "
+			"(%llu of them on a task alone, %llu instructions)\n",
 			(unsigned long long)s->compiled, (unsigned long long)s->x86_resets,
-			(unsigned long long)s->native_runs);
+			(unsigned long long)s->native_runs, (unsigned long long)s->alone_runs,
+			(unsigned long long)s->alone_insns);
+		fprintf(stderr, "sgxemu-jit: %llu instructions as host instructions (%.1f%% of all), "
+			"%llu runs turned back by their MOE guard\n",
+			(unsigned long long)s->native_insns,
+			all ? JIT_PERCENT * (double)s->native_insns / (double)all : 0.0,
+			(unsigned long long)s->guard_misses);
+	}
 	for (unsigned int c = 0; c < JIT_CLASSES; c++)
 		if (s->cls[c])
 			fprintf(stderr, "sgxemu-jit:   class 0x%02x: %llu (%llu by the interpreter)\n", c,
@@ -1715,6 +1998,8 @@ struct sgxemu_jit *sgxemu_jit_create(struct sgxemu *e)
 	if (!j)
 		return NULL;
 	j->mode = mode > SGXEMU_JIT_MODE_NATIVE ? SGXEMU_JIT_MODE_NATIVE : mode;
+	j->usse1 = e->p->isa == SGXEMU_ISA_USSE1;
+	j->dev = e;
 	j->check = env_int("SGXEMU_JIT_CHECK", 0) != 0;
 	j->show_stats = env_int("SGXEMU_JIT_STATS", 0) != 0;
 	/* the scratch device word_info() runs a word on: no host, no log, no trace */
@@ -1727,8 +2012,12 @@ struct sgxemu_jit *sgxemu_jit_create(struct sgxemu *e)
 		j->check = false;
 	if (j->mode == SGXEMU_JIT_MODE_NATIVE) {
 		j->x86 = jit_x86_create();
-		if (!j->x86)
+		j->x86_ops = calloc(JIT_RUN_MAX, sizeof(*j->x86_ops));
+		if (!j->x86 || !j->x86_ops) {
+			jit_x86_destroy(j->x86);
+			j->x86 = NULL;
 			j->mode = SGXEMU_JIT_MODE_CACHE;
+		}
 	}
 	if (j->show_stats && !stats_jit) {
 		stats_jit = j;
@@ -1750,6 +2039,7 @@ void sgxemu_jit_destroy(struct sgxemu *e)
 	flush_all(j);
 	free(j->probe);
 	jit_x86_destroy(j->x86);
+	free(j->x86_ops);
 	free(j->snap);
 	free(j);
 	e->jit = NULL;
@@ -1789,6 +2079,36 @@ static uint32_t test_value(uint32_t *s)
 		if (how & JIT_TEST_EDGE_FLAG)
 			v = u8_set(v, i, edge[(how >> JIT_TEST_EDGE_PICK_SHIFT) & (JIT_TEST_EDGES - 1)]);
 	return v;
+}
+
+/*
+ * A USSE1 task's own state for the self-test: its internal registers and index registers,
+ * the format control, and per operand slot an increment or a swizzle (usse1.h)
+ */
+static void test_usse1_state(struct sgxemu_task *p, uint32_t *x)
+{
+	for (unsigned int i = 0; i < USSE1_IREGS; i++)
+		p->i[i] = test_value(x);
+	for (unsigned int i = JIT_USSE1_IDX_FIRST; i < JIT_USSE1_IDXS; i++)
+		p->idx[i] = test_rand(x) % JIT_REGS;
+	p->fc = (uint8_t)(test_rand(x) & (USSE1_FC_EFO_F16_FLAG | USSE1_FC_C10_FLAG));
+	for (unsigned int s = 0; s < USSE1_SLOTS; s++) {
+		uint32_t r = test_rand(x);
+
+		/* a quarter of them swizzled, the rest an increment from -2 to 2 */
+		p->moe_swz[s] = !(r & JIT_TEST_USSE1_SWZ_PICK_MASK);
+		p->moe_sel[s] = (uint8_t)(r >> JIT_TEST_USSE1_SEL_SHIFT);
+		p->moe_inc[s] = (int8_t)((r >> JIT_TEST_USSE1_INC_SHIFT) % JIT_TEST_USSE1_INCS) -
+				JIT_TEST_USSE1_INC_MAX;
+	}
+}
+
+/* the USSE1 words the self-test ran as host instructions, not calls */
+static uint64_t test_native_words;
+
+uint64_t sgxemu_jit_selftest_native_words(void)
+{
+	return test_native_words;
 }
 
 int sgxemu_jit_selftest_word(struct sgxemu *e, uint64_t w, uint32_t seed)
@@ -1835,6 +2155,8 @@ int sgxemu_jit_selftest_word(struct sgxemu *e, uint64_t w, uint32_t seed)
 					p->iv[i][l] = test_rand(&x);
 			for (unsigned int i = 0; i < JIT_PREDS; i++)
 				p->p[i] = test_rand(&x) & 1;
+			if (e->jit->usse1)
+				test_usse1_state(p, &x);
 		}
 		pool_made = true;
 	}
@@ -1878,27 +2200,50 @@ int sgxemu_jit_selftest_word(struct sgxemu *e, uint64_t w, uint32_t seed)
 		uint32_t ref_sa[JIT_REGS];
 		struct sgxemu_stats ref_stats = e->stats;
 
+		bool own = false, moe = false;
+		struct jit_x86_guard g;
+
 		memcpy(ref_sa, e->sa[0], sizeof(ref_sa));
-		if (w != last_w || e->jit->st.x86_resets != last_resets) {
-			x86_op(&s, &op);
-			last_f = jit_x86_compile(e->jit->x86, init.pc, &op, 1);
+		/* a USSE1 word's function is made for the MOE state it runs under: each time */
+		if (e->jit->usse1 || w != last_w || e->jit->st.x86_resets != last_resets) {
+			if (e->jit->usse1) {
+				own = x86_op1(&s, &init, &moe, &op);
+				x86_guard1(&init, &g);
+			} else
+				x86_op(&s, &op);
+			last_f = jit_x86_compile(e->jit->x86, init.pc, &op, 1, own ? &g : NULL);
 			if (!last_f) {
 				x86_reset(e->jit);
-				last_f = jit_x86_compile(e->jit->x86, init.pc, &op, 1);
+				last_f = jit_x86_compile(e->jit->x86, init.pc, &op, 1, own ? &g : NULL);
 			}
 			last_w = w;
 			last_resets = e->jit->st.x86_resets;
 		}
 		f = last_f;
-		if (!f || !r_ref)
+		if (!f || (!r_ref && !(s.info & JIT_INFO_END_FLAG)))
 			return SGXEMU_JIT_TEST_DIFFERS;
 		t = init;
 		memcpy(e->sa[0], sa, sizeof(sa));
 		e->stats = stats;
-		f(e, &t);
-		if (memcmp(&t, &ref, sizeof(t)) || memcmp(ref_sa, e->sa[0], sizeof(ref_sa)) ||
+		if (f(e, &t) != (r_ref ? JIT_X86_RAN : JIT_X86_ENDED) || memcmp(&t, &ref, sizeof(t)) ||
+		    memcmp(ref_sa, e->sa[0], sizeof(ref_sa)) ||
 		    memcmp(&ref_stats, &e->stats, sizeof(ref_stats)))
 			return SGXEMU_JIT_TEST_DIFFERS;
+		if (own) {
+			/* another MOE state: the guard turns the function back, and nothing ran */
+			struct sgxemu_task other = init;
+
+			test_native_words++;
+			other.moe_inc[test_rand(&x) % USSE1_SLOTS] ^= JIT_TEST_USSE1_MOE_FLIP;
+			t = other;
+			memcpy(e->sa[0], sa, sizeof(sa));
+			e->stats = stats;
+			if (f(e, &t) || memcmp(&t, &other, sizeof(t)) ||
+			    memcmp(sa, e->sa[0], sizeof(sa)) || memcmp(&stats, &e->stats, sizeof(stats)))
+				return SGXEMU_JIT_TEST_DIFFERS;
+			memcpy(e->sa[0], ref_sa, sizeof(ref_sa));
+			e->stats = ref_stats;
+		}
 	}
 	return SGXEMU_JIT_TEST_SAME;
 }

@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright © 2026 Andrew Haines -->
-# sgxemu: an emulated PowerVR SGX544
+# sgxemu: emulated PowerVR SGX cores
 
 libsgxemu models an SGX544 well enough for the real kernel module to start the open
 microkernel on it and run jobs, without the hardware. It works as a QEMU device for an
@@ -28,9 +28,34 @@ What runs today:
   undefined don't run yet; each says so on stderr.
 - The SGX545 (`ce5300` profile): the USSE1 instruction set runs (`src/usse1*.c`), as far
   as docs/ISA.md and `sgx.xml` define it, and each word's text matches sgx-disasm's. The
-  real driver binds the device as the CE5300, the open microkernel starts, and NULL jobs
-  complete. Its TA, 3D and `smp` don't run yet (`src/sgx545_ta.c`, `sgx545_3d.c`,
-  `usse1_smp.c`).
+  real driver binds the device as the CE5300, the open microkernel starts, and its TA, 3D
+  and `smp` run (`src/sgx545_ta.c`, `sgx545_3d.c`, `usse1_smp.c`). Our GLES driver runs
+  all of dEQP-GLES2 over it in CI ("dEQP-GLES2 in CI" below): 16053 of the 17165 cases
+  end passing, against the board's 17054, and `ci/sgx545-emu-fails.txt` lists the 1086
+  differences by what the model lacks (ZLS above all, then some `smp` forms and DOUTI
+  sources).
+- The SGX530 (`omap3630` profile) behind `sgxemu-pci`: with its own invalidate-done bits,
+  its byte-offset DOUTU and its event program counted from PDS_EXEC_BASE, the open SGX530
+  microkernel starts and NULL jobs complete. Its 3D doesn't run yet.
+- The SGX535 (`ce4100` profile, PCI 8086:2e5b): the SGX530's identity, reset, invalidate
+  and BIF_INT_STAT layout and its 8-word PDS data blocks, the SGX545's BIF (16 directory
+  lists, 32-bit addresses), code bases and full-range event PDS address, and DOUTU
+  offsets in bytes (docs/porting/cores/sgx535.md). It runs the SGX545's TA, 3D and
+  `smp` model, since the microkernel drives the SGX545's tables, with the SGX535's
+  16 x 16 tiles and pixel event inputs (in0 = x | y << 8 in 8-pixel units, in1 b2 on the
+  range's last tile, no separate end-of-render event), and a DOUTU reaching only 32 KiB of
+  code from its base (past it the task fails, as on the board). As on the board, a
+  transfer waits after the last one until the host soft-resets the USE, and the data
+  cache invalidate (0x0804 b28) raises EVENT_STATUS b26. Transfers copy: the SGX530 form
+  of the sampling DOUTI, the T words' linear and twiddled BGRA8888 textures (nearest),
+  and the background object that carries its (u,v) per vertex. `powervr_sgx_blit`'s
+  fills and copies end right, 4096 of 4096 pixels. Not modeled, from the board: a first
+  end-of-tile emit with immediate 0 (the board skips the first tile and stops), the
+  background's PDS task size (only 2 works on the board), the attribute ring of the
+  board's textured primary program, and the microkernel's data cache (the model has
+  none, so a missing invalidate shows no stale CCB offsets).
+  `.github/workflows/sgxemu-sgx535.yml` runs the blit on demand against given driver,
+  microkernel and tool refs, since the SGX535 driver isn't on `dev` yet.
 
 ## The library
 
@@ -156,6 +181,37 @@ ran, and `TIME_TA_TILE_NS` for each tile each triangle is binned into.
 did not need it. The model runs one vertex task an index, where the hardware may reuse
 a vertex, so the word cost also covers that.
 
+### The measured window (`SGXEMU_TIME_OCC=1`)
+
+`SGXEMU_TIME_OCC=1`, with `SGXEMU_TIME`, replaces the window steps above, and the long-program
+rule, with what the 2026-12-26 tablet sweeps measured. Each point drew a full-screen quad at
+1024 x 768 on both of the A31's cores with one of our own pixel programs (a dependent chain
+of vec4 multiply-adds, four independent chains, or the chain with 1 or 4 dependent reads,
+hits or misses), the window padded from 8 to 96 registers with the program unchanged, and
+its time is the bank 0 timer over the frame's render jobs. Without it the estimate is
+unchanged. Like the rest of the estimate it is the SGX544's alone.
+
+    units = words + four-lane and DOUTI extras - TIME_FREE_PIXEL_WORDS   (not below 0)
+    past TIME_OCC_FAST_WINDOW_REGS (48):
+        units = units x TIME_OCC_SLOW_WORD_MUL + TIME_OCC_SLOW_SAMPLE_WORDS x samples
+        units x TIME_OCC_SLOW_LONG_MUL      if words > TIME_OCC_SLOW_LONG_WORDS
+    units x TIME_OCC_BANK_MUL               if the window is a multiple of 32
+
+| constant | value | source |
+|---|---|---|
+| `TIME_OCC_FAST_WINDOW_REGS` | 48 | C 2026-12-26: windows 8 to 48 run alike, 52 is slow |
+| `TIME_OCC_SLOW_WORD_MUL` | 1.89 | C 2026-12-26: 0.736 against 0.390 ms a word at 52 |
+| `TIME_OCC_SLOW_SAMPLE_WORDS` | 10.2 | C 2026-12-26: about 4 ms a sample over 1024 x 768 at 52, hits and misses alike; nothing at 48 |
+| `TIME_OCC_BANK_WINDOW_REGS`, `TIME_OCC_BANK_MUL` | 32, 1.65 | C 2026-12-26: 1.70, 1.63, 1.64 at 32, 64, 96 (ALU programs; with samples it is 1.3-1.6) |
+| `TIME_OCC_SLOW_LONG_WORDS`, `TIME_OCC_SLOW_LONG_MUL` | 128, 1.64 | C 2026-12-26: 1.64 at 135 and 143 words, window 52; ASSUMPTION: the threshold (nothing run between 79 and 135 words) |
+
+Against the 132 points of those sweeps it is off by 10.9% on average, against 52.7%
+without it. It is worst where a program samples at windows 64-96 (up to 70% over: the
+sample cost there is less than at 52) and for one access pattern that is bound by
+memory, not by the shader (`m1` at 2 steps, three times under). No program of the real
+references below has a window past 24 or more than 128 words, so on them the estimate is
+the same with it as without it.
+
 ### The constants
 
 | constant | value | source |
@@ -241,10 +297,21 @@ This builds `qemu-system-x86_64`, `-arm` and `-aarch64`, each with two devices:
     -machine q35,accel=kvm -device sgxemu-pci,profile=a31-mp2   # PCI 1b36:5440, BAR 0, INTx
     -machine virt          -device sgxemu,profile=omap4470      # platform bus, DT node
 
-Profiles are listed in `src/profile.c`: `a31-mp2`, `omap4470` and `ce5300` (the
+Profiles are listed in `src/profile.c`: `a31-mp2`, `omap4470`, `exynos5410-mp3` (the
+GT-I9500's three cores), `virtual-mp1` to `virtual-mp16` (virtual SGX544MPs with that many
+cores, whose per-core registers past three are ASSUMPTIONs: docs/porting/sgx544-emulator.md,
+"Virtual parts") and `ce5300` (the
 SGX545, which `sgxemu-pci` gives the CE5300's own PCI ID, 8086:089b, so the driver binds
-it as that part). `cedarview` and `omap3630` have identity and registers only. The
-`trace=` property takes `SGXEMU_TRACE_*` flags, which go to QEMU's `-d unimp` log.
+it as that part) and `omap3630` (the SGX530: on `sgxemu-pci` it has QEMU's vendor ID and
+device 0x5300, which a module built with `CONFIG_DRM_POWERVR_SGX_EMU` binds; there it has
+no OCP wrapper, so its interrupt needs no bypass bit), and `ce4100` (the SGX535, with the
+CE4100's PCI ID, 8086:2e5b). `cedarview` has identity and registers only. The
+`trace=` property takes `SGXEMU_TRACE_*` flags, which go to QEMU's `-d unimp` log: 1
+register accesses, 2 tasks (each event's EVENT_STATUS and STATUS2, PDS DOUTU and DOUTD
+words, the pixel event's inputs, each PBE store's words, sideband and tile, and a stalled
+task's last words and registers), 4 every instruction, 8 page faults, 16 the
+microkernel's register writes and its event tasks' memory stores, with their PCs (so the
+done word's store shows against the last PBE store).
 
 ## A guest
 
@@ -274,7 +341,36 @@ microkernel only with the driver's one-core support, which is not in this tree y
 
 On `--profile ce5300` the firmware is the SGX545's (`ukernel/build.py sgx545 ...`, packed
 the same way); run-guest.sh installs it as `sgx545.usse` and passes no module options.
-`PROFILE=ce5300 ci/guest-ci.sh` does it all; CI runs both profiles.
+`PROFILE=ce5300 ci/guest-ci.sh` does it all. On `--profile omap3630` it is the SGX530's
+(`sgx530.usse`), and the module gets `allow_unisolated=1`, since the SGX530 has one memory
+context. On `--profile ce4100` it is the SGX535's (`ukernel/build.py sgx535`, installed as
+both `sgx535.usse` and `sgx535_ukernel.bin`), and the module gets `sgx535=1`, and for the
+bring-up driver `enable_sgx535=1 bringup_gate=6 probe_clkgate=0x00111111`; guest-ci.sh
+builds the module with `CONFIG_DRM_POWERVR_SGX_SGX535`. That needs the SGX535 driver and
+microkernel, which are not on `dev` yet, so CI doesn't run it. CI runs the other three.
+
+## dEQP-GLES2 in CI
+
+`ci/guest-deqp.sh` runs dEQP-GLES2 on the `ce5300` profile: the real powervr_sgx module
+and microkernel in an x86-64 guest, with our Mesa and dEQP from the host's root over 9p
+(`--host-root`). `.github/workflows/sgxemu-deqp.yml` runs all 17165 cases in 8 shards on
+every change to the driver, the microkernel, Mesa or the emulator.
+
+- A case must end as the board's expectations say
+  (`mesa/src/gallium/drivers/sgx/ci/sgx-*.txt`) plus the model's own differences
+  (`ci/sgx545-emu-fails.txt`). A case that newly passes fails the shard too, so the list
+  stays current.
+- A shard retries its cases outside the expectations once, in a fresh guest (50 at most;
+  more is a regression), and fails only if they end outside them again.
+- The `summary` job adds up the cases that end passing over all shards and fails below
+  the floor in `ci/sgx545-emu-floor.txt` (baseline 16053, margin 10). It also reports the
+  GPU resets in the guests' logs.
+- The model renders a 3D job in one go under QEMU's lock while the guest's clock goes on,
+  and a vertex-texture cube render takes up to about 30 s. The guest loads powervr_sgx
+  with `job_timeout_ms=120000` (`GUEST_JOB_TIMEOUT_MS`), so the driver doesn't take such
+  a job for a hang (#821).
+- Each shard keeps `results.csv`, `failures.csv` and the model's notes (what it didn't
+  run, its page faults) as an artifact. `DEQP_INCLUDE` narrows a run to a regex.
 
 ## Seeing the frames
 

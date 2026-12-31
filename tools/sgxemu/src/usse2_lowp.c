@@ -1136,7 +1136,8 @@ static int lowp_write(struct sgxemu *e, struct sgxemu_task *t, const char *cls,
 		t->dirty |= sgxemu_task_dirty_pa(num % USSE2_LOWP_TEMPS);
 		return 0;
 	case USSE2_LOWP_DST_BANK_VAL_SA:
-		e->sa[t->core][num % USSE2_LOWP_TEMPS] = v;
+		if (!sgxemu_sa_write_dropped(e, t))
+			e->sa[t->core][num % USSE2_LOWP_TEMPS] = v;
 		return 0;
 	}
 	return fail(e, "%s: destination bank %u is not modeled", cls, bank);

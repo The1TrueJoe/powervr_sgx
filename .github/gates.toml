@@ -35,6 +35,22 @@ kernel_paths_not = [
   "**/*.md",
 ]
 
+# A change whose files are all here needs no board gate, whatever driver-diff
+# or shader-diff report: the emulator, its own workflows and docs. A file that
+# is also a kernel path, a driver path or a golden still gates. docs/uapi holds
+# the driver's uAPI and command tables, so it isn't docs here. A gate label
+# still asks for its gate.
+no_gate_paths = [
+  "tools/sgxemu/**",
+  ".github/workflows/sgxemu*.yml",
+  "docs/**",
+  "**/*.md",
+]
+no_gate_paths_not = [
+  "docs/uapi/**",
+  "docs/data/**",
+]
+
 [gate.sgx545]
 status = "lab/sgx545-gate"
 label = "gate: sgx545"

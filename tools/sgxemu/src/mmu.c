@@ -62,8 +62,9 @@ static void fault(struct sgxemu *e, unsigned int core, unsigned int reqbit, uint
 	e->stats.mmu_faults++;
 	if (!(b->w[SGX_CR_BIF_INT_STAT / 4] & SGX_CR_BIF_INT_STAT_FAULT_REQ_MASK)) {
 		b->w[SGX_CR_BIF_INT_STAT / 4] =
-			BIT(reqbit) | FIELD_PREP(SGX_CR_BIF_INT_STAT_FAULT_TYPE_MASK,
-						 SGX_CR_BIF_INT_STAT_FAULT_TYPE_VAL_UNMAPPED);
+			BIT(reqbit) | (sgxemu_layout_530(e->p) ? 0 :
+				       FIELD_PREP(SGX_CR_BIF_INT_STAT_FAULT_TYPE_MASK,
+						  SGX_CR_BIF_INT_STAT_FAULT_TYPE_VAL_UNMAPPED));
 		b->w[SGX_CR_BIF_FAULT / 4] = va & SGX_BIF_FAULT_ADDR_MASK;
 	}
 	sgxemu_logf(e, SGXEMU_TRACE_MMU_FLAG, "core %u: page fault at 0x%08x (requestor b%u)", core,
