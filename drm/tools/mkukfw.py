@@ -15,8 +15,8 @@
     mkukfw.py --check FILE      print and check a file as the in-tree driver does
 
 VALUE is a number or one of ta3dctl, hostctl, ccbctl, ccb, misc, pdtable, emitpds.
---check knows what the in-tree driver loads: the SGX544's worker entry and
-emitpds patch come with its kernel support.
+--check knows what the in-tree driver loads, the SGX544's worker entry and
+emitpds patch included.
 """
 import argparse
 import struct
@@ -27,13 +27,16 @@ MAGIC = (0x35584753, 0x4E524B55)
 HEADER = struct.Struct("<2I10I4I32s")
 FORMAT = 1 << 16  # format 1.0, the word at 0x30
 ISAS = {"usse1": 1, "usse2": 2}  # the isa word at 0x34; 0 in older files reads as usse1
-VALUES = {"ta3dctl": 1, "hostctl": 2, "ccbctl": 3, "ccb": 4, "misc": 5, "pdtable": 6}
-# what a file may carry beyond the in-tree driver's: the SGX544's emitted
-# worker (docs/USSE-FORMAT.md)
-PACK_VALUES = dict(VALUES, emitpds=7)
+# the patch values the driver fills (pvrsgx_fw.c, UKFW_TA3DCTL..UKFW_EMITPDS);
+# emitpds is the SGX544's emitted worker program (docs/USSE-FORMAT.md)
+VALUES = {"ta3dctl": 1, "hostctl": 2, "ccbctl": 3, "ccb": 4, "misc": 5, "pdtable": 6,
+          "emitpds": 7}
+PACK_VALUES = VALUES
 WORKER = 5  # entry program 5: the worker the SGX544's event task emits
-FEATURES = 0x3f  # CLEANUP_V2 | SECURE | DONE_SEQ | SINGLE_CONTEXT | VIS_RESULTS | SGX530_ZLS,
-                 # the driver's UKFW_FEATURES
+# CLEANUP_V2 | SECURE | DONE_SEQ | SINGLE_CONTEXT | VIS_RESULTS | SGX530_ZLS (bits 0-5),
+# DCU_INVAL | RENDER_3D | HOST_TA_EVENTS | RELEASE_BY_HOST | HOST_EVENTS (bits 6-10):
+# the driver's UKFW_FEATURES
+FEATURES = 0x7ff
 SINGLE_CONTEXT = 0x8  # feature bit 3; such an image must carry a pdtable patch
 PRIVATE = 0xffff0000  # the microkernel's own build variants, as the driver's UKFW_FEATURES_PRIVATE
 MAX_IMAGE = 0xE000 - 0x200 - 0x10
@@ -100,7 +103,7 @@ def check(data):
         return errs
     for p, o in ents:
         print(f"  entry: program {p} at {o:#x}")
-        if p > 4 or o >= isize or o % 8:
+        if p > WORKER or o >= isize or o % 8:
             errs.append(f"bad entry {p}:{o:#x}")
     if not any(p == 0 for p, _ in ents):
         errs.append("no program 0 (event) entry")
@@ -113,6 +116,8 @@ def check(data):
         w0, w1 = struct.unpack_from("<2I", data, hsize + o)
         if w0 & 0x1FFFFF != 0xDBEEF or w1 & 0x0003F1F0:
             errs.append(f"no limm placeholder at {o:#x}")
+    if any(v == VALUES["emitpds"] for _, v in pats) and not any(p == WORKER for p, _ in ents):
+        errs.append("an emitpds patch with no worker entry")
     return errs
 
 

@@ -1,0 +1,35 @@
+gallivm: a non-seamless cube map keeps its wrap modes
+
+gallivm sets CLAMP_TO_EDGE on every cube map, seamless or not. GL
+applies a non-seamless cube's wrap modes within the face, so a REPEAT
+face's last texels filter with its first ones (a smaller level reaches
+them sooner). Clamp only a seamless cube, whose wrap modes GL ignores;
+st/mesa already clamps those itself.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
+@@ -3383,18 +3383,16 @@
+    const enum pipe_tex_mipfilter mip_filter =
+       derived_sampler_state.min_mip_filter;
+ 
+-   if (static_texture_state->target == PIPE_TEXTURE_CUBE ||
+-       static_texture_state->target == PIPE_TEXTURE_CUBE_ARRAY) {
++   if ((static_texture_state->target == PIPE_TEXTURE_CUBE ||
++        static_texture_state->target == PIPE_TEXTURE_CUBE_ARRAY) &&
++       derived_sampler_state.seamless_cube_map) {
+       /*
+        * Seamless filtering ignores wrap modes.
+        * Setting to CLAMP_TO_EDGE is correct for nearest filtering, for
+        * bilinear it's not correct but way better than using for instance
+-       * repeat.  Note we even set this for non-seamless. Technically GL
+-       * allows any wrap mode, which made sense when supporting true borders
+-       * (can get seamless effect with border and CLAMP_TO_BORDER), but
+-       * gallium doesn't support borders and d3d9 requires wrap modes to be
+-       * ignored and it's a pain to fix up the sampler state (as it makes it
+-       * texture dependent).
++       * repeat.  A non-seamless cube keeps its wrap modes: GL applies them
++       * within the face, so a REPEAT face's last texels filter with its
++       * first.
+        */
+       derived_sampler_state.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE;
+       derived_sampler_state.wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE;

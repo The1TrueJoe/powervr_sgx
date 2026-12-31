@@ -131,6 +131,7 @@ def compare(a):
               "|---|---|---|---|---|"]
     details = []
     n_diff = 0
+    differ_cores = set()
     for name, _, _, _ in CONFIGS:
         b = base["configs"].get(name, {"skipped": "not in base's run"})
         h = head["configs"].get(name, {"skipped": "not in head's run"})
@@ -159,6 +160,8 @@ def compare(a):
                 differ += 1
                 details.append(f"| {name} | `{prog}` | {', '.join(what)} | {cb} | {ch} |")
         n_diff += differ
+        if differ:
+            differ_cores.add(name.split("-")[0])
         okb = sum(r["ok"] for r in bp.values())
         okh = sum(r["ok"] for r in hp.values())
         lines.append(f"| {name} | {len(hp)} | {okb}, {okh} | {differ} | {tb}, {th} |")
@@ -180,6 +183,9 @@ def compare(a):
     if a.summary:
         with open(a.summary, "a") as f:
             f.write(text)
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump({"differ": sorted(differ_cores)}, f)
     return 1 if n_diff and not a.allow else 0
 
 
@@ -195,6 +201,7 @@ def main():
     c.add_argument("head")
     c.add_argument("--summary")
     c.add_argument("--allow", action="store_true")
+    c.add_argument("--json", help="write the cores whose output differs here")
     a = ap.parse_args()
     if a.cmd == "dump":
         os.makedirs(a.outdir, exist_ok=True)

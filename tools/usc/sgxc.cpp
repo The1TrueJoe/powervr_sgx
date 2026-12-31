@@ -265,7 +265,7 @@ main(int argc, char **argv)
    memset(&opts, 0, sizeof(opts));
    bool lowp16 = false, driver_uniforms = false, info = false, host_tiled = false;
    unsigned glsl_version = 100;
-   while ((c = getopt(argc, argv, "vpFLDMHPJSC:G:B:U:u:a:s:o:V:")) != -1) {
+   while ((c = getopt(argc, argv, "vpFLDMHPJS2C:G:B:U:u:a:s:o:V:")) != -1) {
       switch (c) {
       case 'C':                                     /* the core */
          if (!(opts.core = sgx_core_by_name(optarg))) {
@@ -275,6 +275,7 @@ main(int argc, char **argv)
          host_tiled = opts.core->host_tiled;
          break;
       case 'S': info = true; break;                 /* prefix.<stage>.info too */
+      case '2': opts.usse2 = true; break;           /* the SGX544 (USSE2) backend */
       case 'F': opts.front_sa = 5; break;   /* gl_FrontFacing as the gallium driver reads it */
       case 'L': driver_uniforms = true; break;
       case 'D': opts.driver_consts = opts.pds_samples_alone = true; break; /* our driver: its constant formats, PDS samples without the plain iteration */
@@ -298,7 +299,7 @@ main(int argc, char **argv)
       case 's': named(&pins, SGX_LAYOUT_SAMPLER, optarg); break;
       case 'o': prefix = optarg; break;
       default:
-         fprintf(stderr, "usage: sgxc [-v] [-p] [-C core] [-S] [-L] [-D] [-M] [-G version] [-U k] [-B unitmask] [-H] [-P] [-V slot=fmt] [-u name=k] [-a name=slot] [-s name=unit] -o prefix a.vert b.frag\n");
+         fprintf(stderr, "usage: sgxc [-v] [-p] [-C core] [-S] [-L] [-D] [-M] [-2] [-G version] [-U k] [-B unitmask] [-H] [-P] [-V slot=fmt] [-u name=k] [-a name=slot] [-s name=unit] -o prefix a.vert b.frag\n");
          return 2;
       }
    }
@@ -319,6 +320,14 @@ main(int argc, char **argv)
 
    /* GLSL 1.30 and later (and ES 3.00): integers in the integer units */
    opts.native_integers = glsl_version >= 130;
+   /* the USSE2 core has no F16 forms and one phase (sgx_program.c) */
+   if (opts.usse2) {
+      opts.f16 = false;
+      opts.f16_samples = false;
+      opts.dep_f16_samples = false;
+      opts.pds_samples_alone = false;
+      opts.split_phases = false;
+   }
    struct standalone_options so;
    memset(&so, 0, sizeof(so));
    so.glsl_version = glsl_version;
@@ -357,6 +366,8 @@ main(int argc, char **argv)
             remap_legacy_varyings(n);
          }
          sgx_assign_varyings(n, sh->Stage == MESA_SHADER_VERTEX, &vary[sh->Stage]);
+         if (opts.usse2)
+            sgx_pack_varyings(&vary[sh->Stage], true);
          if (n != sh->nir)
             ralloc_free(n);
       }

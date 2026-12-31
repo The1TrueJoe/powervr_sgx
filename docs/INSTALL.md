@@ -324,9 +324,15 @@ as below.
 
 ### The kernel, Cedarview
 
-The driver needs Linux 7.1 or newer, and on Cedarview a `gma500` that hands the GPU over.
-Debian 13 ships 6.12 without it, so install our kernel package (Linux 7.3.3), Debian's own
-kernel configuration with that change added:
+On Cedarview the driver needs a `gma500` that hands the GPU over, which no distribution
+kernel has. Two ways to get it ([KERNELS.md](KERNELS.md) has the details):
+
+- **Debian's own kernel, with DKMS** (Linux 6.8 or newer, with its headers package):
+  `sudo apt install powervr-sgx-cedarview-dkms` builds our `gma500_gfx` and `powervr_sgx`
+  together for every installed kernel. If the build fails for a kernel, Debian's gma500 stays
+  in place: the display works, without the GPU. On kernels before 7.0 our gma500 has no
+  text console (graphical sessions are unaffected).
+- **Our kernel** (Linux 7.3.3), Debian's own kernel configuration with that change built in:
 
 ```bash
 sudo apt install linux-image-7.3.3-sgx
@@ -336,27 +342,51 @@ From a release, take `linux-image-7.3.3-sgx_7.3.3-sgx….deb` (the headers packa
 it is only needed to build other kernel modules). Restart: the new kernel is the default
 in the boot menu, and Debian's stays under "Advanced options".
 
+### If the screen is black after the install
+
+Boot to recovery mode, a text console or ssh, remove the package, and restart. Debian's own
+`gma500` loads again:
+
+```bash
+sudo apt remove powervr-sgx-cedarview-dkms   # or: sudo dkms remove powervr_sgx --all
+sudo reboot
+```
+
+Without a console, press `e` on the GRUB entry and add `modprobe.blacklist=gma500_gfx` to the
+`linux` line, for that one boot.
+
+Cedarview with the DKMS package has had no hardware test yet: if you try it, run the test
+kit's check (issue #5) and report what it prints.
+
 ### The kernel, other machines: DKMS
 
 `powervr-sgx-dkms` holds the driver's source. DKMS builds it for every installed kernel
-that is Linux 7.1 or newer and has the four helpers the driver uses, now and for kernels
+that is Linux 6.8 or newer and has the four helpers the driver uses, now and for kernels
 installed later with their headers. It leaves alone kernels that already carry the driver,
-such as ours. Check the running kernel:
+such as ours. The kernels it is tested on:
+
+<!-- kernels.json:table -->
+| Kernel | Longterm until | `powervr-sgx-dkms` | Note |
+|---|---|---|---|
+| 7.3 | Oct 2028 | Yes | Debian trixie-backports; our `linux-image-7.3.3-sgx` has the driver built in and needs no DKMS |
+| 6.18 | Dec 2028 | Yes |  |
+| 6.12 | Dec 2028 | Yes | Debian 13's own kernel |
+| 6.6 | Dec 2027 | No | Too old: no `drm_gpuvm` helpers, a kthread scheduler |
+| 6.1 | Dec 2027 | No | Too old: no `drm_gpuvm` or `drm_exec`; Debian 12's own kernel |
+
+Any kernel from 6.8 on works, longterm or not (Ubuntu 24.04's 6.8 too), if it has the four helpers below.
+<!-- /kernels.json:table -->
+
+Check the running kernel:
 
 ```bash
+uname -r
 grep -E 'DRM_(GPUVM|EXEC|SCHED|GEM_SHMEM_HELPER)=' /boot/config-$(uname -r)
 ```
 
-All four must show `=y` or `=m`. Debian 13's own kernel (6.12) is too old: the driver
-needs Linux 7.1 or newer, so install the trixie-backports kernel, which has all four. On
-amd64, for example (`linux-image-armmp` on armhf):
-
-```bash
-echo 'deb http://deb.debian.org/debian trixie-backports main' | sudo tee /etc/apt/sources.list.d/trixie-backports.list
-sudo apt update && sudo apt install -t trixie-backports linux-image-amd64 linux-headers-amd64
-```
-
-Debian 13 has no i386 kernel at all; on i386, build Linux 7.1 or newer yourself
+All four must show `=y` or `=m`, as they do in Debian's and Ubuntu's kernels. Debian 13's
+own kernel works, and so does trixie-backports' newer one. Debian 13 has no i386 kernel at
+all; on i386, build Linux 6.8 or newer yourself
 ([devices/clovertrail.md](devices/clovertrail.md)) and install its headers. With the
 kernel's headers installed:
 
@@ -402,6 +432,18 @@ programs, and a few links in `/usr/lib` lead into `/opt/sgx`. Without the GPU dr
 GPU is, your login also points EGL at ours alone (`__EGL_VENDOR_LIBRARY_FILENAMES`), so
 programs start without loading Debian's Mesa too; a value you set yourself is kept. Log
 out and back in, or restart.
+
+## Embedded images: Buildroot
+
+For a [Buildroot](https://buildroot.org) image instead of Debian, `buildroot/` in this
+repository is an external tree (`BR2_EXTERNAL`) with the whole stack: the kernel driver
+as a Linux kernel extension, the microkernel built for the cores you choose, and the
+`sgx` driver applied to Buildroot's own Mesa. An image for one board builds only its own
+GPU core. Add powervr_sgx to your tree (a git submodule pinned to a release works well),
+point `BR2_EXTERNAL` at its `buildroot/`, and add a fragment such as
+`buildroot/fragments/ce5300.config` to your defconfig.
+[buildroot/README.md](../buildroot/README.md) has the options, the fragments and how to
+pin a release.
 
 ## Reporting problems
 

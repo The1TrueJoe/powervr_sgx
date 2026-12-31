@@ -33,7 +33,7 @@ jobs:
             pkg-config libx11-dev libxcb1-dev libgl-dev libegl-dev zstd
       - name: Restore the build
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: out
           key: glcts-x11_glx-trixie-${{ env.DEQP_GL_VERSION }}-${{ hashFiles('.github/workflows/glcts.yml') }}
@@ -64,7 +64,7 @@ jobs:
           du -sh out
           tar -C out -cf - . | zstd -T0 -12 -o glcts-x11_glx-trixie.tar.zst
           ls -l glcts-x11_glx-trixie.tar.zst
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: glcts-x11_glx-trixie
           path: glcts-x11_glx-trixie.tar.zst

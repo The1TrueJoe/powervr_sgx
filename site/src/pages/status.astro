@@ -1,26 +1,21 @@
 ---
 // SPDX-License-Identifier: MIT
-// The cores come from docs/data/cores.json (as docs/CORES.md does), the conformance
-// counts and the games from README.md's tables, so none of them disagree.
+// The cores come from docs/data/cores.json (as docs/CORES.md does), the features
+// from docs/data/features.json, the conformance counts and the games from
+// README.md's tables, so none of them disagree.
 import Base from '../layouts/Base.astro';
 import PageHead from '../components/PageHead.astro';
 import Mark from '../components/Mark.astro';
-import { GITHUB, conformanceTable, coresTable, gamesTable, inlineMd, withBase, type Level } from '../lib/repo';
+import { GITHUB, conformanceTable, coresTable, gamesTable, inlineMd, withBase } from '../lib/repo';
+import { featuresData, levelOfState } from '../lib/data';
+import CoreLadder from '../components/charts/CoreLadder.astro';
+import ApiMatrix from '../components/charts/ApiMatrix.astro';
+import ConformanceChart from '../components/charts/ConformanceChart.astro';
 
 const gpus = coresTable();
 const games = gamesTable();
 const conformance = conformanceTable();
-const features: { what: string; level: Level; state: string; note: string }[] = [
-	{ what: 'OpenGL 3.1 (GLSL 1.40)', level: 4, state: 'supported', note: 'The default since 0.3.0: desktop GL through GLX and EGL, in 64-bit and 32-bit programs.' },
-	{ what: 'OpenGL ES 3.0', level: 4, state: 'supported', note: 'Since 0.3.0. The conformance counts are below.' },
-	{ what: 'OpenGL 2.1, OpenGL ES 2.0', level: 4, state: 'supported', note: 'SGX_DEBUG=noglsl130 turns the driver back to OpenGL 2.1.' },
-	{ what: 'EGL, GBM, GLX, DRI3', level: 4, state: 'supported', note: 'Xorg’s modesetting driver with glamor runs on the GPU.' },
-	{ what: 'GPU recovery', level: 4, state: 'supported', note: 'A program that hangs the GPU is reset; the desktop keeps running.' },
-	{ what: 'Occlusion queries, conditional rendering', level: 4, state: 'supported', note: 'Since 0.2.4. SGX_DEBUG=noocclusion turns them off.' },
-	{ what: 'Wayland compositors', level: 3, state: 'works', note: 'GNOME on Wayland runs on the GPU.' },
-	{ what: 'OpenGL 3.2', level: 1, state: 'not planned', note: 'No hardware path for geometry shaders is known.' },
-	{ what: 'H.264 decoding (Cedarview)', level: 2, state: 'in progress', note: 'MSVDX through VA-API, as source; not in the packages yet.' },
-];
+const features = featuresData().map((f) => ({ ...f, level: levelOfState(f.state) }));
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 ---
 
@@ -43,6 +38,7 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 				<h2 class="h2" id="gpus"><span class="sec">1</span>GPU cores</h2>
 				<a class="more" href={withBase('/docs/porting/')}>Port another core</a>
 			</div>
+			<div class="fig-row"><CoreLadder n={1} /></div>
 			<div class="table-scroll">
 				<table class="sheet-table">
 					<thead><tr><th>Core</th><th>Platforms</th><th>Status</th><th>Notes</th></tr></thead>
@@ -67,6 +63,7 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 				<h2 class="h2" id="apis"><span class="sec">2</span>APIs and features on the SGX545</h2>
 				<a class="more" href={withBase('/docs/gl3/')}>The road to OpenGL 3</a>
 			</div>
+			<div class="fig-row"><ApiMatrix n={2} /></div>
 			<div class="table-scroll">
 				<table class="sheet-table">
 					<thead><tr><th>Feature</th><th>Status</th><th>Notes</th></tr></thead>
@@ -76,7 +73,7 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 								<tr>
 									<td class="key">{f.what}</td>
 									<td><Mark level={f.level} label={f.state} /></td>
-									<td>{f.note}</td>
+									<td set:html={inlineMd(f.note)} />
 								</tr>
 							))
 						}
@@ -106,6 +103,7 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 					</tbody>
 				</table>
 			</div>
+			<div class="fig-row after"><ConformanceChart n={3} /></div>
 		</section>
 
 		<section class="section" aria-labelledby="games">
@@ -133,6 +131,13 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 </Base>
 
 <style>
+	.fig-row {
+		max-width: 760px;
+		margin: 0 0 28px;
+	}
+	.fig-row.after {
+		margin: 28px 0 0;
+	}
 	.legend {
 		display: flex;
 		flex-wrap: wrap;

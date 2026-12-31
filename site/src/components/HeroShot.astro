@@ -1,0 +1,53 @@
+---
+// SPDX-License-Identifier: MIT
+// The headline's frame (data.ts heroFrame): a Cedarview capture when there is
+// one, else the best frame from the same GPU, captioned with where it was taken.
+import Plate from './Plate.astro';
+import { heroFrame } from '../lib/data';
+import { withBase } from '../lib/repo';
+
+const files = import.meta.glob<string>('../../../docs/assets/media/*.{webp,png,jpg,gif,webm,mp4}', {
+	eager: true,
+	query: '?url',
+	import: 'default',
+});
+const f = heroFrame();
+const url = f?.file && (f.lab ? withBase(`/lab/${f.file}`) : Object.entries(files).find(([k]) => k.endsWith(`/${f.file}`))?.[1]);
+const isVideo = (n: string) => /\.(webm|mp4)$/i.test(n);
+---
+
+{
+	f && url && (
+		<Plate title={f.title} meta={f.fps ? `${f.fps} FPS` : undefined} flush class="hero-shot">
+			<div class="hero-frame">
+				{isVideo(f.file!) ? (
+					<video src={url} autoplay muted loop playsinline preload="metadata" aria-label={f.alt} />
+				) : (
+					<img src={url} alt={f.alt ?? ''} loading="eager" fetchpriority="high" decoding="async" />
+				)}
+			</div>
+			<Fragment slot="caption">
+				{f.caption}
+				{f.taken && <span class="taken"> {f.taken}.</span>}
+				{!f.cedarview && <span> The same SGX545 GPU drives the GMA 3600 and 3650.</span>}
+			</Fragment>
+		</Plate>
+	)
+}
+
+<style>
+	.hero-frame {
+		aspect-ratio: 16 / 9;
+		background: #000;
+	}
+	.hero-frame img,
+	.hero-frame video {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	.taken {
+		color: var(--ink-3);
+	}
+</style>

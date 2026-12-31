@@ -11,8 +11,10 @@
 # Signing uses the secret APT_SIGNING_KEY: an ASCII-armored private key with no
 # passphrase, made for this repository only (docs/RELEASING.md).
 #
-# It runs when a release is published, when the site or the docs change on main, by
-# hand, and after each nightly build. Pull requests that touch the site only build it and check its links.
+# It runs when a release is published, on every push to main, by hand, after each
+# nightly build, and once a day on its own, so the lab's newest numbers and frames
+# reach the site even when nothing merged (site/README.md). Pull requests that touch
+# the site only build it and run its checks.
 # Pages must be set to "GitHub Actions" as its source.
 name: apt-repo
 
@@ -22,11 +24,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - site/**
-      - docs/**
-      - README.md
-      - .github/workflows/apt-repo.yml
+  schedule:
+    # after the lab's nightly runs; GitHub runs schedules on main
+    - cron: '17 7 * * *'
   pull_request:
     paths:
       - site/**
@@ -46,9 +46,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -63,8 +62,10 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
           npm run check-links
+          # a branch from before the data checks has no check-data script
+          npm run --if-present check-data
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: site
           path: site/dist
@@ -78,8 +79,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Tools
         run: |
           sudo apt-get update -qq
@@ -148,7 +148,7 @@ jobs:
           while read -r tag; do dirs="$dirs debs/$tag"; done < tags.txt
           sh tools/release/apt-repo.sh apt "$SIGNING_FPR" $dirs
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: site
           path: site-dist
@@ -179,7 +179,7 @@ jobs:
           wc -l pages.txt
           grep -E '^(dists|pool)/|^powervr-sgx\.' pages.txt
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: pages
 
@@ -195,4 +195,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

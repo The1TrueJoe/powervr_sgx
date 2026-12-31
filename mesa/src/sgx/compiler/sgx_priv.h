@@ -150,6 +150,7 @@ struct sgx_sample {
 
 struct sgx_ctx {
    uint64_t debug; /* enum sgx_debug */
+   uint32_t px_cost; /* sgx_shader.px_cost */
    uint64_t debug2; /* enum sgx_debug2 */
    struct nir_shader *nir;
    int64_t start_ns; /* when sgx_compile started (SGX_COMPILE_TIMES) */

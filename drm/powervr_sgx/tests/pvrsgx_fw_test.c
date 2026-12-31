@@ -135,14 +135,35 @@ static void ukfw_test_isa(struct kunit *test)
 		KUNIT_EXPECT_EQ_MSG(test, ukfw_try(test, t, T_SIZE), cases[i].err, "case %u", i);
 		KUNIT_EXPECT_EQ_MSG(test, ukfw_isa_ok(PVRSGX_ISA_SGX545, cases[i].isa),
 				    cases[i].usse1, "case %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, ukfw_isa_ok(PVRSGX_ISA_USSE2, cases[i].isa),
+				    cases[i].isa == UKFW_ISA_USSE2, "case %u", i);
 	}
+}
+
+/*
+ * The master's events for the event program: all, or with the TA's left to
+ * the host none of those.
+ */
+static void ukfw_test_master_events(struct kunit *test)
+{
+	u32 v = pvrsgx_fw_master_events(PVRSGX_UKFW_HOST_TA_EVENTS);
+
+	KUNIT_EXPECT_EQ(test, pvrsgx_fw_master_events(0), SGX544_CR_MASTER_EVENT_PDS_ENABLE_RAW);
+	KUNIT_EXPECT_EQ(test, v & SGX544_CR_MASTER_EVENT_PDS_ENABLE_TA_MASK, 0);
+	/* pages freed (b0) and the render's end (b18) stay the microkernel's */
+	KUNIT_EXPECT_EQ(test, v & (BIT(0) | BIT(18)), BIT(0) | BIT(18));
+	/* with the DPM's events the host's too, b0 as well */
+	v = pvrsgx_fw_master_events(PVRSGX_UKFW_HOST_EVENTS);
+	KUNIT_EXPECT_EQ(test, v & SGX544_CR_MASTER_EVENT_PDS_ENABLE_HOST_MASK, 0);
+	KUNIT_EXPECT_EQ(test, v & BIT(18), BIT(18));
 }
 
 static void ukfw_test_header(struct kunit *test)
 {
 	static const struct { u32 off, val; } bad[] = {
 		{ offsetof(struct ukfw_header, interface), 2 << 16 },	/* unknown major */
-		{ offsetof(struct ukfw_header, features), BIT(7) },	/* unknown feature */
+		{ offsetof(struct ukfw_header, features),
+		  PVRSGX_UKFW_HOST_EVENTS << 1 },	/* past the known features */
 		{ offsetof(struct ukfw_header, header_size), 0x58 },	/* below the minimum */
 		{ offsetof(struct ukfw_header, header_size), 0x84 },	/* not 8-aligned */
 		{ offsetof(struct ukfw_header, image_size), 0 },
@@ -167,13 +188,13 @@ static void ukfw_test_tables(struct kunit *test)
 {
 	static const struct { bool entry; u32 idx, a, b; } bad[] = {
 		{ true, 0, 1, 0 },		/* no program 0 left */
-		{ true, 1, 5, 0x40 },		/* program out of range */
+		{ true, 1, UKFW_PROG_WORKER + 1, 0x40 },	/* program out of range */
 		{ true, 1, 2, T_IMAGE },	/* entry past the image */
 		{ true, 1, 2, 0x44 },		/* entry not on an instruction */
 		{ false, 0, T_IMAGE - 4, UKFW_TA3DCTL },	/* patch past the image */
 		{ false, 0, 0xc, UKFW_TA3DCTL },	/* patch not on an instruction */
 		{ false, 1, 0x48, 0 },		/* value 0 */
-		{ false, 1, 0x48, UKFW_PDTABLE + 1 },	/* unknown value */
+		{ false, 1, 0x48, UKFW_EMITPDS + 1 },	/* unknown value */
 	};
 
 	for (u32 i = 0; i < ARRAY_SIZE(bad); i++) {
@@ -187,6 +208,25 @@ static void ukfw_test_tables(struct kunit *test)
 	}
 }
 
+/* The SGX544's: a worker entry (program 5) and the emitted program's patch. */
+static void ukfw_test_worker(struct kunit *test)
+{
+	struct ukfw_test_file *t = ukfw_good(test);
+	struct pvrsgx_fw f = {};
+	const char *why = "";
+
+	t->entries[1] = (struct ukfw_pair){ cpu_to_le32(UKFW_PROG_WORKER), cpu_to_le32(0x28) };
+	t->patches[1] = (struct ukfw_pair){ cpu_to_le32(0x48), cpu_to_le32(UKFW_EMITPDS) };
+	ukfw_seal(t);
+	KUNIT_EXPECT_EQ(test, ukfw_parse((const u8 *)t, T_SIZE, &f, &why), 0);
+	KUNIT_EXPECT_EQ(test, f.entries[1][0], UKFW_PROG_WORKER);
+	KUNIT_EXPECT_EQ(test, f.entries[1][1], 0x28);
+	KUNIT_EXPECT_EQ(test, f.patches[1][1], UKFW_EMITPDS);
+	kfree(f.entries);
+	kfree(f.patches);
+	kfree(f.image);
+}
+
 static struct kunit_case pvrsgx_fw_test_cases[] = {
 	KUNIT_CASE(ukfw_test_good),
 	KUNIT_CASE(ukfw_test_not_ours),
@@ -194,7 +234,9 @@ static struct kunit_case pvrsgx_fw_test_cases[] = {
 	KUNIT_CASE(ukfw_test_format),
 	KUNIT_CASE(ukfw_test_isa),
 	KUNIT_CASE(ukfw_test_header),
+	KUNIT_CASE(ukfw_test_master_events),
 	KUNIT_CASE(ukfw_test_tables),
+	KUNIT_CASE(ukfw_test_worker),
 	{}
 };
 

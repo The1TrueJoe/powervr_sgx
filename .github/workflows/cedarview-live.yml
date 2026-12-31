@@ -24,8 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: The packages and tests (the newest of each)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -98,7 +97,7 @@ jobs:
       - name: The artifact's name follows the kit's series
         run: echo "KIT_SERIES=$(cat kit/cedarview-live/SERIES)" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sgx545-cedarview-kit-${{ env.KIT_SERIES }}
           path: out/

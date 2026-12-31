@@ -42,6 +42,8 @@
 #define   SGX_CR_EVENT_STATUS_MASTER_INTERRUPT	BIT(31)
 #define   SGX_CR_EVENT_STATUS_TIMER		BIT(29)
 #define   SGX_CR_EVENT_STATUS_SW_EVENT		BIT(14)
+/* The TA finished (the SGX544's TA pass waits on it, pvrsgx_ta.c). */
+#define   SGX_CR_EVENT_STATUS_TA_FINISHED	BIT(13)
 #define SGX_CR_EVENT_HOST_ENABLE		0x0130
 #define SGX_CR_EVENT_HOST_CLEAR			0x0134
 #define   SGX_CR_EVENT_HOST_CLEAR_MASTER_INTERRUPT	BIT(31)
@@ -52,6 +54,11 @@
 #define SGX_CR_PDS_INV0				0x0ad0
 #define SGX_CR_PDS_INV1				0x0ad4
 #define SGX_CR_PDS_INV_CSC			0x0ae0
+/* One per data master, DSC field; 0x0ad8 between them is EVENT_KICK3, not this. */
+#define SGX_CR_PDS_INV3				0x0adc
+/* Bit 0: the DSC field of PDS_INV0/1/3, the KICK field of PDS_INV_CSC. */
+#define   SGX_CR_PDS_INV_REQ_SHIFT		0
+#define   SGX_CR_PDS_INV_REQ_FLAG		BIT(SGX_CR_PDS_INV_REQ_SHIFT)
 #define SGX_CR_EVENT_KICKER			0x0ac4
 #define SGX_CR_EVENT_KICK			0x0ac8
 #define   SGX_CR_EVENT_KICK_NOW			BIT(0)

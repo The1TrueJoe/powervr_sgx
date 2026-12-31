@@ -25,5 +25,7 @@ bool pvrsgx_mmu_range_empty(struct pvrsgx_mmu *mmu, u32 dev_addr, u64 size);
 int pvrsgx_mmu_prealloc(struct pvrsgx_mmu *mmu, u32 start, u64 end);
 void pvrsgx_mmu_share(struct pvrsgx_mmu *dst, struct pvrsgx_mmu *src, u32 start, u64 end);
 bool pvrsgx_mmu_lookup(struct pvrsgx_mmu *mmu, u32 dev_addr, u32 *pde, u32 *pte);
+struct seq_file;
+void pvrsgx_mmu_show_runs(struct pvrsgx_mmu *mmu, struct seq_file *m);
 
 #endif /* PVRSGX_MMU_H */

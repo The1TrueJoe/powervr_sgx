@@ -250,6 +250,8 @@ struct sgx_compile_options {
     * the snorm ones): n16_one, one plane (R | G << 16; B 0, A 1);
     * n16_snorm, snorm16 halves */
    uint32_t tex_n16_one, tex_n16_snorm;
+   /* of those, planes of F16 pairs (RG16F, RGBA16F: no scale) */
+   uint32_t tex_f16;
    /* of those, units whose plane reads the PDS may make (non-dependent, a
     * varying as the coordinate): plane 0 from the unit's state, plane 1 from
     * unit + SGX_N16_PLANE1_UNIT's, which the driver fills */
@@ -302,6 +304,10 @@ struct sgx_compile_options {
     * conversion. Only output 0 so far. A load_output of output 0 reads the
     * tile's word in o0, for a blend the driver writes in NIR */
    uint8_t rt_packed;
+   /* fragment: output 0's channels 0 and 1 go to color_pa as one word of two
+    * F16 (an F16-pair plane, R | G << 16); a load_output of output 0 reads
+    * the tile's pair as two F32 */
+   bool rt_half;
    /* vertex: transform feedback (docs/GL3.md H4). Each captured output
     * component is st.a.d'd to its buffer at (xfb_k + buffer's constant) +
     * slot * stride + 4 * dword, slot the raw integer the draw leaves in
@@ -518,6 +524,11 @@ struct sgx_compile_options {
 /* a cube sample's explicit level from a temporary, as a fetch's (a constant
  * level in a constant register reads other texels) */
 #define SGX_TEX_LOD_REG 4096
+/* a read of its unit's own state with T0's LINEAR mip filter cleared (SGX_T0_MIP_LINEAR_FLAG): the
+ * level its LOD rounds to alone. In temporaries, made by the compiler: a program whose integers are
+ * floats' would turn a state of the driver's NIR into floats' (sgx_program.c lower_seamless_cube544) */
+#define SGX_TEX_NO_MIP_LINEAR 8192
+#define SGX_T0_MIP_LINEAR_FLAG BITFIELD_BIT(9) /* sgx_tex544.h SGX544_T0_MIP_LINEAR_FLAG */
 
 /* a vertex attribute's raw format in PA, unpacked by the shader. Components
  * a format doesn't hold read as 0, 0, 1 (y, z, w) */
@@ -885,6 +896,9 @@ struct sgx_shader {
    enum sgx_fallback fallback;
    /* USSE2: what it does with its cheap values read more than once (sgx_compile_remat) */
    enum sgx_remat remat;
+   /* fragment: at least this many instructions a pixel (sgx_nir.c
+    * px_cost), for the driver's split of a huge draw */
+   uint32_t px_cost;
    char *log;     /* listing / errors (malloc'd) */
 };
 
@@ -997,6 +1011,10 @@ bool sgx_lower_stipple_fs(struct nir_shader *fs, const uint32_t rows[SGX_STIPPLE
  * repeats the slice's opposite edge. A mipmap's levels are below one another, each with as many tiles
  * to a row and its own tiles' size */
 #define SGX_SLICE_GUTTER 1u
+/* texels added to a tile read's position: the sampler cuts a coordinate's mantissa and a LINEAR
+ * read's position down (sgx_slices_image_w), so a texel's middle computed a hair low read 1/64 of
+ * the texel before; half that step up makes the cut a rounding to the nearest step */
+#define SGX_SLICE_READ_BIAS 0x1p-7f
 #define SGX_SLICE_AXES   3u
 #define SGX_SLICE_LEVELS_MAX 8u /* 128 texels a side */
 #define SGX_SLICE_RHO2_MIN   0x1p-64f /* texels squared: a level of detail of -32 */
@@ -1038,6 +1056,20 @@ sgx_slices_level_y(const struct sgx_slices *s, unsigned level)
       y += DIV_ROUND_UP(u_minify(s->size[2], l), s->cols) *
            (u_minify(s->size[1], l) + 2 * SGX_SLICE_GUTTER);
    return y;
+}
+/* the tiles' image's sides as its sampler words give them: padded to powers of two, as its
+ * memory is, so that a texel's middle is a coordinate the sampler keeps exactly (it keeps 15 bits
+ * of a coordinate's mantissa and cuts a LINEAR read's position to 1/64 of a texel: at the middles
+ * of a 65 x 3953 image's texels it mixed in up to 3/64 of the texel before, a tablet run) */
+static inline unsigned
+sgx_slices_image_w(const struct sgx_slices *s)
+{
+   return util_next_power_of_two(s->cols * (s->size[0] + 2 * SGX_SLICE_GUTTER));
+}
+static inline unsigned
+sgx_slices_image_h(const struct sgx_slices *s)
+{
+   return util_next_power_of_two(sgx_slices_level_y(s, MAX2(s->levels, 1)));
 }
 /* where str (normalized, three floats) reads the tiles of level (a whole number from 0; NULL: of
  * s->first): the coordinates of the slice and, with a LINEAR filter, of the next one and its weight;
@@ -1232,6 +1264,12 @@ struct sgx_gs_pass_key {
    /* what the geometry shader's own uniforms move by (past the vertex
     * shader's) */
    uint16_t uniform_base;
+   /* what the geometry shader's texture units move by (past the vertex
+    * shader's) */
+   uint8_t tex_base;
+   /* what the geometry shader's uniform blocks move by (past the vertex
+    * shader's) */
+   uint8_t ubo_base;
    /* a corner's record: a vec4 per vertex input (as the draw fetches it),
     * then the vertex id when vertex_id */
    uint8_t record_vec4s;
@@ -1245,6 +1283,9 @@ struct sgx_gs_pass_info {
                                  * a spare primitive's at the end included */
    uint8_t n_out;               /* vec4s a vertex */
    uint8_t pos;                 /* the vec4 of gl_Position, or 0xff */
+   /* the vec4, in an input primitive's slots, whose x is the vertices of
+    * the primitives it emitted (a float; PRIMITIVES_GENERATED) */
+   uint16_t count_vec4;
    uint8_t loc[SGX_GS_MAX_OUT]; /* each vec4's varying slot */
 };
 /* The pass: a vertex program run once per input primitive (its vertex id);
@@ -1254,10 +1295,22 @@ struct nir_shader *sgx_nir_gs_pass(const struct nir_shader *vs,
                                    const struct sgx_gs_pass_key *key,
                                    struct sgx_gs_pass_info *info,
                                    const char **why);
-/* The draw's vertex program: slot vec4 j from generic attribute j to the
- * geometry shader's outputs */
+/* the draw's options (sgx_nir_gs_copy) */
+struct sgx_gs_copy_opts {
+   /* >= 0: only the primitives whose gl_Layer is the w of uniform vec4
+    * layer_k (the key's units) are drawn; -1: all */
+   int layer_k;
+   /* the slots loaded by gl_VertexID from the y of uniform vec4 k (the
+    * slots' address), not fetched as attributes: for outputs past the
+    * varying sets, whose spill input a slot DMA can't feed */
+   bool load;
+   unsigned k;
+};
+/* The draw's vertex program: slot vec4 j from generic attribute j (or
+ * loaded, opts->load) to the geometry shader's outputs */
 struct nir_shader *sgx_nir_gs_copy(const struct nir_shader *gs,
-                                   const struct sgx_gs_pass_info *info);
+                                   const struct sgx_gs_pass_info *info,
+                                   const struct sgx_gs_copy_opts *opts);
 
 #ifdef __cplusplus
 }
