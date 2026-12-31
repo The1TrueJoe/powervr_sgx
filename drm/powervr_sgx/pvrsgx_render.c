@@ -625,9 +625,22 @@ static unsigned int pvrsgx_probe_vdm_ctl;
 module_param_named(probe_vdm_ctl, pvrsgx_probe_vdm_ctl, uint, 0444);
 MODULE_PARM_DESC(probe_vdm_ctl, "Bring-up: VDM control word for every TA kick instead of the core's (default 0, off)");
 
+/* Bring-up: the SGX535's TA as the SGX531's native one-phase frame (sgx535.md, "TA") */
+static bool pvrsgx_sgx535_native;
+module_param_named(sgx535_native, pvrsgx_sgx535_native, bool, 0444);
+MODULE_PARM_DESC(sgx535_native, "Bring-up: run the SGX535's TA as the SGX531's native frame (default off)");
+
+static bool native_ta(const struct pvrsgx_core_family *fam)
+{
+	return fam->core == PVRSGX_CORE_SGX531 ||
+	       (fam->core == PVRSGX_CORE_SGX535 && pvrsgx_sgx535_native);
+}
+
 static u32 core_tile_w_log2(const struct pvrsgx_core_family *f)
 {
-	return pvrsgx_ta_revert & PVRSGX_TA_REVERT_TILE32_FLAG ? 5 : f->tile_w_log2;
+	if (pvrsgx_ta_revert & PVRSGX_TA_REVERT_TILE32_FLAG)
+		return 5;
+	return f->core == PVRSGX_CORE_SGX535 && native_ta(f) ? 4 : f->tile_w_log2;
 }
 
 static void rt_numbers(struct pvrsgx_rt_numbers *r, u32 w, u32 h, u32 samples, u32 tile_w_log2)
@@ -733,7 +746,9 @@ static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 			 XTR_BG_OBJECT_BLOCK_MASK);
 	rd->rt_flags = s->n.rt_flags;
 	rd->unk_58 = 0x30;
-	rd->unk_64 = s->ctx->sdev->family->pixel_event_cfg;
+	rd->unk_64 = s->ctx->sdev->family->core == PVRSGX_CORE_SGX535 &&
+		     native_ta(s->ctx->sdev->family) ? 0x4ffe :
+		     s->ctx->sdev->family->pixel_event_cfg;
 	rd->unk_68 = 1;
 	rd->unk_cc = 0x100;
 	rd->sync = kobj_va(s->rd_sync[i]);
@@ -741,7 +756,7 @@ static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 	rd->unk_104 = 1;
 	rd->word8 = kobj_va(s->rd_w8[i]);
 	rd->bg_pds_word = kobj_va(s->rd_w4[i]);
-	rd->unk_13c = s->ctx->sdev->family->core == PVRSGX_CORE_SGX531 ?
+	rd->unk_13c = native_ta(s->ctx->sdev->family) ?
 		      SGX531_VERTEX_PARTITIONS | SGX531_PIXEL_PARTITIONS : 0x07c00000;
 	kobj_cpu(s->rd_sync[i])[0] = 1;
 	kobj_cpu(s->hwsync[i])[0] = kobj_va(s->hwsync_access[i]);
@@ -787,7 +802,7 @@ static void rtds_init(struct pvrsgx_rt_dataset *s)
 		b = kobj_cpu(s->bgblock[i]);
 		b[5] = f32_one();
 		b[8] = f32_one();
-		if (s->ctx->sdev->family->core == PVRSGX_CORE_SGX531) {
+		if (native_ta(s->ctx->sdev->family)) {
 			/* Three XY/Z pairs. X is high, in sixteenths from 0x4000. */
 			b[9] = 2;
 			b[11] = 0x40004000;
@@ -1122,7 +1137,7 @@ int pvrsgx_render_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	cctx.limits[PVRSGX_CMD_LIMIT_TILES_Y] = rj->rtds->n.yt - 1;
 	cctx.rt_pad_width = rj->rtds->n.xt << core_tile_w_log2(sdev->family);
 	cctx.rt_pad_height = rj->rtds->n.yt * 16;
-	if (sdev->family->core == PVRSGX_CORE_SGX531) {
+	if (native_ta(sdev->family)) {
 		/* The ZLS planes address 32x32 blocks on this core. */
 		cctx.rt_pad_width = ALIGN(cctx.rt_pad_width, 32);
 		cctx.rt_pad_height = ALIGN(cctx.rt_pad_height, 32);
@@ -1274,7 +1289,7 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 	u32 bg_ctl = BG_PDS_MIDDLE, ta_ctl = TA_CTL;
 	u64 pds = pvrsgx_heaps(job->ctx->sdev)->pds_pixel.base;
 
-	if (fam->core == PVRSGX_CORE_SGX531) {
+	if (native_ta(fam)) {
 		bg_ctl |= SGX531_PIXEL_TASK_SIZE;
 		ta_ctl = SGX531_VERTEX_PARTITIONS;
 	}
@@ -1309,7 +1324,7 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 		rd->region_headers_next = rgn_next;
 		if (!zls)
 			rd->zls_ctl = 0;
-		else if (fam->core == PVRSGX_CORE_SGX531)
+		else if (native_ta(fam))
 			rd->zls_ctl = pvrsgx_zls530_control(s->n.zls_xt - 1, true, true,
 							    zls == PVRSGX_ZLS531_LDST);
 		else
@@ -1399,7 +1414,8 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 	}
 
 	cmd->te_aa = s->n.te_aa |
-		     (pvrsgx_ta_revert & PVRSGX_TA_REVERT_TE_AA_FLAG ? 0x20000000 : fam->te_aa);
+		     (pvrsgx_ta_revert & PVRSGX_TA_REVERT_TE_AA_FLAG ? 0x20000000 :
+		      fam->core == PVRSGX_CORE_SGX535 && native_ta(fam) ? 0 : fam->te_aa);
 	cmd->te_mtile[0] = s->n.mtile1;
 	cmd->te_mtile[1] = s->n.mtile2;
 	cmd->te_screen = s->n.te_screen;
@@ -1413,7 +1429,8 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 	cmd->eps[0] = F32_1E_6;
 	cmd->eps[1] = F32_1E_6;
 	cmd->screen_size = (s->h - 1) << (pvrsgx_ta_revert & PVRSGX_TA_REVERT_SCREEN_SHIFT_FLAG ?
-					 16 : fam->screen_y_shift) |
+					 16 : fam->core == PVRSGX_CORE_SGX535 && native_ta(fam) ?
+					 12 : fam->screen_y_shift) |
 			   (s->w - 1);
 	cmd->params_base = r->pb->base;
 	cmd->rt_flags = s->n.rt_flags;
@@ -1477,7 +1494,7 @@ static void render_dump(struct seq_buf *sb, struct pvrsgx_device *sdev, struct p
 	pvrsgx_kobj_dump(sb, "rgn1", s->rgn[1], 0, 0x60);
 	pvrsgx_kobj_dump(sb, "tailptr", s->tailptr, 0, 0x40);
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES)
-	if (sdev->family->core == PVRSGX_CORE_SGX531) {
+	if (native_ta(sdev->family)) {
 		/* The first region names its list in PB-relative bytes. */
 		u32 off = READ_ONCE(kobj_cpu(s->rgn[p])[1]);
 		u32 bytes = r->pb->pages << PAGE_SHIFT;
