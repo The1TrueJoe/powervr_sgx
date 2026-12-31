@@ -3219,6 +3219,57 @@ spec_variant_new(const struct sgx_pipe_shader *so)
    return v;
 }
 
+/* ---- The GPU vertex conversion's USSE2 hooks (sgx_vconv.h) ---- */
+
+/* the raw formats a USSE2 vertex program unpacks (the compiler's s2_vertex_raw_input: a U8
+ * normalized byte to F32 a component, BGRA through its swizzle) */
+static uint8_t
+usse2_vconv_raw_format(enum pipe_format f)
+{
+   switch (f) {
+   case PIPE_FORMAT_R8G8B8A8_UNORM:
+      return SGX_VF_UNORM8_4;
+   case PIPE_FORMAT_B8G8R8A8_UNORM:
+      return SGX_VF_BGRA8_4;
+   default:
+      return 0;
+   }
+}
+
+/* the bound vertex program vs's variant that unpacks its attributes in the raw formats fmt, made in
+ * the next slot (the oldest one forgotten) when it has none; specialized as the bound program is
+ * (sgx_usse2_specialize). NULL if one can't be made */
+static struct sgx_pipe_shader *
+usse2_vconv_variant(struct sgx_context *ctx, struct sgx_pipe_shader *vs,
+                    const uint8_t fmt[SGX_VCONV_FMT_ATTRS])
+{
+   for (unsigned k = 0; k < SGX_VCONV_VARIANTS_MAX; k++) {
+      struct sgx_pipe_shader *v = vs->vconv_variants[k];
+
+      if (v && !memcmp(v->vtx_fmt, fmt, sizeof(v->vtx_fmt)))
+         return v;
+   }
+   struct sgx_pipe_shader **slot =
+      &vs->vconv_variants[vs->next_vconv_variant++ % SGX_VCONV_VARIANTS_MAX];
+
+   destroy_variant(ctx, *slot);
+   *slot = spec_variant_new(vs);
+   if (!*slot)
+      return NULL;
+   (*slot)->vconv = true;
+   (*slot)->vconv_refused = false;
+   memset((*slot)->vconv_variants, 0, sizeof((*slot)->vconv_variants));
+   (*slot)->next_vconv_variant = 0;
+   memcpy((*slot)->vtx_fmt, fmt, sizeof((*slot)->vtx_fmt));
+   ctx->stats.vconv_variants++;
+   return *slot;
+}
+
+const struct sgx_vconv_core sgx_vconv_usse2 = {
+   .raw_format = usse2_vconv_raw_format,
+   .variant = usse2_vconv_variant,
+};
+
 /* the pixel program to specialize for a draw of shape shape_hash: so itself while it has no shape
  * or has that one, else its variant of that shape, made in the next slot (the oldest one
  * forgotten) when it has none; NULL if one can't be made */

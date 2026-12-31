@@ -15,6 +15,7 @@
 #include "sgx_compiler.h"
 #include "sgx_spec_patch.h"
 #include "sgx_umem.h"
+#include "sgx_vconv.h"
 #include "sgxws.h"
 
 /* The SGX544's color buffers: its end-of-tile task stores one target, so a draw into several
@@ -689,7 +690,7 @@ struct sgx_pipe_shader {
    struct sgx_spec_patch_cache spec_patch;
    /* vertex: the input formats it unpacks (sgx_compile_options.vtx_fmt; all
     * 0, f32 x 4, unless SGX_DEBUG=zerocopy picked a variant) */
-   uint8_t vtx_fmt[16];
+   uint8_t vtx_fmt[SGX_VCONV_FMT_ATTRS];
    /* vertex: st's program writes gl_PointSize, and this variant keeps it as
     * an output (points draws; the others drop it, sgx_vs_for) */
    bool writes_psize, points;
@@ -862,6 +863,13 @@ struct sgx_pipe_shader {
     * each time (sgx_usse2_specialize_fs) */
    struct sgx_pipe_shader *spec_variants[SGX_SPEC_SHAPE_VARIANTS_MAX];
    unsigned next_spec_variant;
+   /* vertex program, the GPU vertex conversion (sgx_vconv.h, sgx_vconv_bind): vconv, this is a
+    * variant of the bound program that unpacks the raw attribute formats in vtx_fmt (fetched as
+    * their bytes are, or gathered as them); the bound program's variants of other formats;
+    * vconv_refused, one of them failed and the bound program draws as before */
+   bool vconv, vconv_refused;
+   struct sgx_pipe_shader *vconv_variants[SGX_VCONV_VARIANTS_MAX];
+   unsigned next_vconv_variant;
    /* vertex: the spill input (attribute slot + 1, 0: no varyings in
     * memory): the vertex's record in the piece, its primitive's provoking
     * record and its weights (sgx_draw.c spill_vertex) */
@@ -971,6 +979,18 @@ struct sgx_context {
    bool queries_off, query_pending;
    struct sgxws_bo query_bo;
    struct sgx_umem_chunks umem; /* its programs' uniform arrays */
+   /* the GPU vertex conversion's core hooks (sgx_vconv.h; NULL: not on this core), and the
+    * vertex ring (SGX_VRING_*): its chunks, each with its bytes used and the last kick
+    * that reads it, and the one being filled */
+   const struct sgx_vconv_core *vconv_core;
+   struct {
+      struct {
+         struct sgxws_bo bo;
+         unsigned used;
+         uint32_t seq;
+      } chunk[SGX_VRING_CHUNKS_MAX];
+      unsigned n, cur;
+   } vring;
    uint32_t query_next, *query_seq, query_last;
    /* the render condition (sgx_state.c): its query (NULL when none), the
     * result that skips (inverted) and its mode */
@@ -1157,6 +1177,11 @@ struct sgx_context {
       /* depth textures read where they were rendered: the units of the draws that do, those of one
        * value all over among them, and the programs made for it */
       unsigned zinplace, zinplace_flat, zinplace_programs;
+      /* the GPU vertex conversion (sgx_draw544.c): draws whose client arrays went to the vertex
+       * ring, the bytes, waits for room there; draws gathered on the CPU; vertex program variants
+       * made for raw formats, and those that failed */
+      unsigned vconv_ring_draws, vconv_ring_waits, vconv_gathers, vconv_variants, vconv_refusals;
+      uint64_t vconv_ring_bytes;
       uint64_t zinplace_program_ns;
       uint64_t tex_copy_ns;     /* the sampled copies made of textures at draws (sgx_tex544_shadow) */
       unsigned tex_copy_fresh, tex_copy_reused; /* of them, into new or reused memory, as renders
