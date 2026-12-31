@@ -50,14 +50,18 @@ static int port_verbose(void)
 int psb_port_hw_open(void)
 {
     static int registered;
+    static int warned;
     int ret;
 
     pthread_mutex_lock(&g_lock);
     ret = vxdu_open();            /* does nothing if it is open */
-    if (ret)
-        fprintf(stderr, "psb_ws: vxdu_open failed (%d) - is msvdx.ko loaded?\n", ret);
-    else if (!registered)
+    if (ret) {
+        if (!warned)    /* every BO allocation tries again; say it once */
+            fprintf(stderr, "psb_ws: vxdu_open failed (%d) - is msvdx.ko loaded?\n", ret);
+        warned = 1;
+    } else if (!registered) {
         registered = atexit(vxdu_close) == 0;   /* the hardware must never point at freed memory */
+    }
     pthread_mutex_unlock(&g_lock);
     return ret;
 }
@@ -107,11 +111,13 @@ void wsbmTakedown(void)
 
 struct _WsbmBufferPool *wsbmTTMPoolInit(int fd, unsigned ioctl_offset)
 {
+    pthread_mutex_lock(&g_lock);
     g_fd = fd;
     g_pool.fd = fd;
     g_pool.ioctl_offset = ioctl_offset;
     g_pool.takeDown = NULL;
     g_pool.num_bos = 0;
+    pthread_mutex_unlock(&g_lock);
     return &g_pool;
 }
 
