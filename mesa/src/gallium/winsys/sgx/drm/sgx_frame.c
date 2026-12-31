@@ -95,11 +95,23 @@ u8(float x)
 
 /* ------------------------------------------------------------------ memory */
 
+/* The host tiler's parameter buffers, which each slot keeps, take the general
+ * heap's addresses. When it is full the idle ones are released
+ * (sgxws_ht_trim) and the allocation is tried again. The caller holds the
+ * screen lock. */
 int
 sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
                     enum sgx_heap heap, uint32_t attribs, uint32_t size,
                     uint32_t align)
 {
+   if (heap == SGX_HEAP_GENERAL && d->ht_ctx) {
+      int e = d->kif->bo_alloc(d, bo, heap, attribs | SGXWS_ALLOC_RECOVERS, size, align);
+
+      if (e != -ENOMEM)
+         return e;
+      if (sgxws_ht_trim(d->ht_ctx) && d->verbose)
+         mesa_logi("sgx: trimmed idle parameter buffers for %#x bytes", size);
+   }
    return d->kif->bo_alloc(d, bo, heap, attribs, size, align);
 }
 
@@ -210,8 +222,14 @@ int
 sgxws_bo_import(struct sgxws_dev *d, struct sgxws_bo *bo, int dmabuf_fd,
                 uint32_t size)
 {
-   return d->kif->bo_import ? d->kif->bo_import(d, bo, dmabuf_fd, size)
-                            : -ENOTSUP;
+   if (!d->kif->bo_import)
+      return -ENOTSUP;
+   int e = d->kif->bo_import(d, bo, dmabuf_fd, size);
+
+   /* (its addresses may be the general heap's: sgxws_bo_alloc_heap) */
+   if (e == -ENOMEM && d->ht_ctx && sgxws_ht_trim(d->ht_ctx))
+      e = d->kif->bo_import(d, bo, dmabuf_fd, size);
+   return e;
 }
 
 int
@@ -1386,6 +1404,9 @@ sgxws_dev_create(int fd, const struct sgxws_dev_options *opts)
       d->info.rt_max_height = d->core->rt_max_height;
       d->info.rt_max_samples = d->core->rt_max_samples;
    }
+   d->info.ta531 = opts->ta531 && d->core->id == 0x0116;
+   if (d->info.ta531)
+      mesa_logi("sgx: SGX531 hardware TA, CPU vertex processing");
    d->verbose = opts->verbose;
    d->flush_rt = opts->flush_rt;
    d->frame_gap_us = opts->frame_gap_us;
@@ -1553,13 +1574,17 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
    bool grow = d->grow_rings && (ht == 1 || usse2);
    bool grow_vdm = grow && usse2;
    unsigned fs = grow ? 0 : d->slots;
+   /* Native SGX531 records six words per triangle and two per state
+    * change. A host-tiled frame has no such stream. */
+   unsigned vdm_slot = d->info.ta531 ? 0x100000 : 0x80000 / ht;
 
    if (ring_init(d, &c->pds_pix, H_PDSPIXEL, 0x40000 + fs * 0x200000 / ht) ||
        ring_init(d, &c->pds_vtx, H_PDSVERTEX, 0x40000 + fs * 0x200000 / ht) ||
        ring_init(d, &c->gen, H_GENERAL,
                  0x80000 + fs * (ht > 1 ? 0x1000000 / 16 : 0x1000000)) ||
        ring_init(d, &c->vdm, H_GENERAL,
-                 grow_vdm ? RING_PERSISTENT_VDM_BYTES : d->slots * 0x80000 / ht + 0x1000) ||
+                 grow_vdm ? RING_PERSISTENT_VDM_BYTES
+                          : d->slots * vdm_slot + 0x1000) ||
        ring_init(d, &c->eot_pool[0], H_PIXSHADER,
                  SGXWS_EOT_CACHE * 0x80 + 0x100) ||
        ring_init(d, &c->eot_pool[1], H_PIXSHADER,
@@ -1581,8 +1606,8 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
          mesa_logw("sgx: SGX_CODE_WINDOW=%u: no room to hold", skip);
    }
 
-   /* a host-tiled core: none of the TA's programs, only its own
-    * (sgx_frame530.c); the kernel's code check refuses some of the TA's */
+   /* SGX530/531 have their own programs, including the SGX531 TA
+    * programs when requested. The SGX545 programs below do not apply. */
    if (d->core->host_tiled) {
       if (sgxws_ht_init(c))
          goto fail;
@@ -3817,7 +3842,10 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    ht = sgxws_host_lap(c, SGXWS_HOST_PHASE_CODE_SYNC, ht);
    if (e)
       mesa_loge("sgx: shader upload refused: %d", e);
-   else if (built)
+   else if (built && c->dev->info.ta531) {
+      mesa_loge("sgx: SGX531 TA build failed: %d", built);
+      e = built;
+   } else if (built)
       e = built == -ENOTSUP ? 0 : built; /* nothing this core renders yet */
    else if (c->dev->nosubmit)
       e = lanes_end(c, &seq, true); /* built (and fingerprinted) only */

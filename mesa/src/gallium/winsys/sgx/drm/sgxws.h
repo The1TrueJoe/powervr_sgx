@@ -619,6 +619,7 @@ struct sgxws_dev_options {
                              render context sizes it for everyone (0: the
                              kernel's default) */
    bool fprint;           /* SGX_DEBUG=fprint: log one sgx: fprint line per job */
+   bool ta531; /* CPU vertex processing, hardware binning and rasterization */
    bool nosubmit;         /* SGX_DEBUG=nosubmit: build every frame, never kick it */
    bool host_time;        /* SGX_DEBUG=hosttime: time the frame's host phases */
    bool no_region_reuse;  /* SGX_DEBUG=norgncache: an SGX544 frame builds its region array afresh */
@@ -645,6 +646,7 @@ struct sgxws_device_info {
    bool zero_copy;
    /* contexts can be created at low, normal or high priority */
    bool priorities;
+   bool ta531; /* SGX531 hardware tiling enabled for this device */
 };
 
 const struct sgxws_device_info *sgxws_dev_info(const struct sgxws_dev *d);
@@ -869,6 +871,7 @@ struct sgxws_ht_vert {
 };
 void sgxws_ht_vert(struct sgxws_ht_vert *v, const float *xyzw, const float *attr,
                    const float *rgba);
+void sgxws_ht_program_vert(struct sgxws_ht_vert *v, const float *xyzw, float *attr, int fc_set);
 /* sgxws_ht_tri over such vertices, each its color */
 int sgxws_ht_tri_v(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3]);
 int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
@@ -885,7 +888,7 @@ struct sgxws_ht_tex {
     * levels blended */
    bool mips, mip_linear;
    uint8_t wrap_s, wrap_t;
-   uint8_t lod_down; /* eighths of a level below the TPU's LOD (T0 b21-26) */
+   int8_t lod_bias; /* eighths of a level over the TPU's LOD (T0 b21-26) */
 };
 /* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */
 void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);

@@ -81,6 +81,9 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
    unsigned i, n = ctx->num_rts;
+   /* The 531 TA can share a dataset across the window's rotating
+    * buffers. sgxws_begin still ends the frame on a change of address. */
+   bool by_size = screen->info->ta531;
    bool full;
 
    if (ctx->stats.on) {
@@ -95,8 +98,8 @@ get_rt(struct sgx_context *ctx, uint32_t w, uint32_t h, uint32_t va,
          ctx->stats.rt_sizes[ctx->stats.rt_nsizes++] = key;
    }
    for (i = 0; i < n; i++)
-      if (ctx->rt_w[i] == w && ctx->rt_h[i] == h && ctx->rt_va[i] == va &&
-          ctx->rt_samples[i] == samples)
+      if (ctx->rt_w[i] == w && ctx->rt_h[i] == h &&
+          (by_size || ctx->rt_va[i] == va) && ctx->rt_samples[i] == samples)
          goto found;
    full = n == ctx->max_rts ||
           (n >= SGX_MIN_RTS &&
@@ -171,8 +174,7 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
          sgxws_bo_free(screen->dev, &ctx->ms_zls);
       }
       if (!sgxws_bo_valid(&ctx->ms_zls)) {
-         if (sgxws_bo_alloc(screen->dev, &ctx->ms_zls, SGXWS_MEM_ZLS, bytes,
-                            0x1000))
+         if (sgxws_bo_alloc(screen->dev, &ctx->ms_zls, SGXWS_MEM_ZLS, bytes, 0x1000))
             return false;
          ctx->ms_zls_bytes = bytes;
       }

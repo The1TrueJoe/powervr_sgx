@@ -81,6 +81,7 @@ struct zombie {
  * another device or process has seen; handed out again only once the
  * timeline is past every job submitted before it was freed. */
 #define PSGX_CACHE_BYTES (32u << 20)
+#define PSGX_CACHE_MAX_BO (PSGX_CACHE_BYTES / 4)
 #define PSGX_CACHE_NS 1000000000ull /* idle for longer: released */
 
 struct cached_bo {
@@ -245,7 +246,7 @@ frame_wait(struct psgx_dev *dd, uint64_t *point, unsigned timeout_ms)
     * longer than timeout_ms and still finish, and a map read before then
     * gets stale texels: the wait goes on in timeout_ms steps, and gives up
     * only after WAIT_STALL_MS in which no job finished. */
-   if (!dd->base.core->host_tiled) {
+   if (!dd->base.core->host_tiled || dd->base.info.ta531) {
       uint64_t seen = timeline_value(dd);
       unsigned still = timeout_ms;
 
@@ -521,7 +522,7 @@ static bool
 cache_put(struct psgx_dev *dd, struct psgx_bo *impl)
 {
    if (impl->seen || impl->shared || impl->dmabuf_fd >= 0 || impl->code || impl->contig ||
-       impl->base.size > PSGX_CACHE_BYTES / 4)
+       impl->base.size > PSGX_CACHE_MAX_BO)
       return false;
    if (dd->n_cache == dd->max_cache) {
       unsigned max = dd->max_cache ? 2 * dd->max_cache : 64;
@@ -629,7 +630,9 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    if (heap >= 16 || !dd->has_heap[heap])
       return -EINVAL;
    d->bo_allocs++;
-   if (!code && !contig) {
+   /* Only reusable allocations need a size class. Larger buffers
+    * never enter cache_put and padding them costs contiguous GPU VA. */
+   if (!code && !contig && bytes <= PSGX_CACHE_MAX_BO) {
       bytes = bucket_size(bytes);
       simple_mtx_lock(&dd->lock);
       impl = cache_take(dd, heap, bytes, align > 0x1000 ? align : 0x1000);
@@ -700,7 +703,11 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
       goto fail_bo;
 
    simple_mtx_lock(&dd->lock);
+   /* Keep aligned per-slot scratch out of the middle of the resource
+    * range. The heap lock covers placement as well as the allocation. */
+   dd->vma[heap].alloc_high = attribs & SGXWS_ALLOC_HIGH;
    va = va_alloc(dd, heap, bytes, align > 0x1000 ? align : 0x1000);
+   dd->vma[heap].alloc_high = false;
    simple_mtx_unlock(&dd->lock);
    if (!va) {
       /* (a full texture heap is the caller's to fall back from, and a full code heap to empty) */
@@ -1033,7 +1040,7 @@ psgx_code_reset(struct sgxws_dev *d, struct sgxws_bo *bo)
 
 /* ------------------------------------------------------------------ context */
 
-/* a host-tiled core's frames are transfers: a transfer context (no PB) */
+/* A host-tiled frame uses a transfer context. Only renders need a PB. */
 static int
 create_context(struct psgx_dev *dd, int priority, bool transfer, uint32_t *handle)
 {
@@ -1071,7 +1078,7 @@ sgx544_render_jobs(const struct psgx_dev *dd)
 static bool
 transfer_frames(const struct psgx_dev *dd)
 {
-   return dd->base.core->host_tiled ||
+   return (dd->base.core->host_tiled && !dd->base.info.ta531) ||
           (dd->base.core->usse == SGX_USSE2 && !sgx544_render_jobs(dd));
 }
 
@@ -1141,7 +1148,7 @@ psgx_reset_probe(struct sgxws_ctx *c)
    struct drm_powervr_sgx_ioctl_get_context_state_args st = {.handle =
                                                                 k->handle};
 
-   if (dd->base.core->host_tiled || dd->lost ||
+   if ((dd->base.core->host_tiled && !dd->base.info.ta531) || dd->lost ||
        xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_GET_CONTEXT_STATE, &st) ||
        st.state == DRM_POWERVR_SGX_CONTEXT_STATE_OK)
       return;
@@ -1810,7 +1817,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
       .base.name = DRM_POWERVR_SGX_EXT_SGX545_RENDER,
    };
    /* the ZLS buffer's depths: a float each, per sample (4x: 4 a pixel) */
-   uint32_t pad = sgxws_zls_pixels(c->rt->w, c->rt->h, false) *
+   uint32_t pad = sgxws_zls_pixels(c->rt->w, c->rt->h, c->dev->info.ta531) *
                   (c->rt->samples ? c->rt->samples : 1);
    struct drm_powervr_sgx_cmd_ta_kick kicks[TA_KICKS];
    struct shared_use sh[ARRAY_SIZE(c->use) + 1];
@@ -1824,7 +1831,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
    uint64_t point, t0;
    int e = 0;
 
-   if (c->dev->core->host_tiled)
+   if (c->dev->core->host_tiled && !c->dev->info.ta531)
       return psgx_kick_transfer(c, seq);
    if (c->dev->core->usse == SGX_USSE2)
       return psgx_kick_sgx544(c, seq);
@@ -1848,9 +1855,10 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
          dd->lost = true;
    }
 
-   /* the scene's VDM stream (it ends with the terminate words), then one of
-    * the terminate words alone */
-   for (unsigned i = 0; i < TA_KICKS; i++) {
+   /* The SGX531 ends the scene in the same kick. Other cores here
+    * follow the full stream with a terminate-only kick. */
+   unsigned n_kicks = c->dev->info.ta531 ? 1 : TA_KICKS;
+   for (unsigned i = 0; i < n_kicks; i++) {
       kicks[i] = (struct drm_powervr_sgx_cmd_ta_kick){
          .head.size = sizeof(kicks[i]),
          .vdm_base = c->vdm_start,
@@ -1925,7 +1933,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
                        .count = n_ranges,
                        .array = (uintptr_t)ranges},
       .ta_kicks = {.stride = sizeof(kicks[0]),
-                   .count = TA_KICKS,
+                   .count = n_kicks,
                    .array = (uintptr_t)kicks},
       .rt_dataset_handle = (uint32_t)(uintptr_t)c->rt->k,
    };

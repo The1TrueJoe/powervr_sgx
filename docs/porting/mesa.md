@@ -229,9 +229,13 @@ the vendor driver's behavior, **[G]** a working guess.
 | `dma_chunk_dwords` | the largest PDS DMA that copies correctly (`sgx_frame_test`) |
 | `f16`, `f16_sample_return` | false until a dEQP run with them is clean |
 | `fsin`, `fsqrt`, `fminmax3`, `fdual`, `c10`, `efo_coissue`, ... | the instruction-set properties: false until a hardware test shows them ([isa.md](isa.md)) |
-| `host_tiled` | true only for a core whose frames are binned on the CPU (the SGX530 and SGX535 today) |
+| `host_tiled` | true only for a core whose frames are binned on the CPU (the SGX530, SGX531 and SGX535) |
 | `pbe_bgra_only`, `pbe_rows_only`, `zls_morton` | what its frames store: the PBE's formats and order, and the ZLS buffer's depth order (`sgx_resource.c` `zls_index`) |
+| `zls_negative` | the ZLS depth plane holds the negative of window depth (SGX531). Convert the sign on CPU reads and writes. |
 | `pbe_words_545`, `ht_bg_pdstask`, `ht_obj_pdstask`, `ht_pbe_side`, `ht_tile_mask`, `ht_one_tile_ends` | a host-tiled core's words (`sgx_frame530.c`): the PBE word form; the PDS task size of the background object (other sizes stall the 3D) and of the other objects; the end-of-tile emit's sideband; the tile word's tile mask; and whether a one-tile frame's tile word must end the render itself |
+| `ht_obj_ctl` | Fixed pixel object bits, including b15 where split blocks need it. Check a secondary load by reading uniforms and a tile with several objects. |
+| `ht_doutu1_temps` | Grant a pixel task's temporaries in DOUTU words 1 and 2, at least 31 of them. With the field off the pixel size supplies them. |
+| `pds_interleave_2dwords` | Interleave two data words per bank. Verify the pixel background, a texture read and a program with more than one uniform load. |
 | `twiddle_square_morton`, `tex_shadow_compare` | the texture unit's twiddle order and shadow compares: `sgx_tex_encode`, then dEQP `functional.texture.*` |
 | `tex_old_layouts` | false for a new core. It means "the later texture layouts are not yet verified on this core": the SGX530 sets it and keeps its first layouts bit for bit |
 | `sample_texture_heap_only`, `npot_mip_hangs` | true until shown safe: these steer around hangs |

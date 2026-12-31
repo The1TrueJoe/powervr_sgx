@@ -943,9 +943,159 @@ test_huge_draw(void)
          "a huge draw, growing rings: %u drawn, %u wrong", many_seen.draws, many_seen.bad);
    printf("ok   a draw past a frame's rings is refused with an error, not dropped\n");
 }
+
+/* Modecom RAM 895, a clear and a triangle. Exercise the Mesa encoder up
+ * to the kick, using addresses different from the hardware capture. */
+static void
+check_ta531(struct fake_dev *fd, struct sgxws_ctx *c)
+{
+   const unsigned count = 3, packets = fd->kicks == 1 ? 1 : 10;
+   unsigned end = 10 + packets * 6;
+   const uint32_t *v = fake_ptr(fd, c->vdm_start, (end + 7) * 4);
+   uint32_t pds = fd->base.heap_base[SGX_HEAP_PDSPIXEL];
+
+   const uint32_t *event = fake_ptr(fd, c->pixev, 16 * 4);
+   const uint32_t *pbe = event ? fake_ptr(fd, event[12], 5 * 4) : NULL;
+   uint32_t target = fd->kicks == 1 ? 0x01846000 : 0x01847000;
+
+   CHECK(pbe && pbe[3] == target && c->target.va == target,
+         "PBE target at kick %u", fd->kicks);
+   CHECK(v && !c->ht_job.region_headers && !c->ht_job.pb,
+         "TA owns regions and parameters");
+   if (!v)
+      return;
+   for (unsigned i = 0; i <= 8; i += 8) {
+      CHECK((v[i] >> 29) == 2 && v[i + 1] == 0x0a022203, "state descriptor");
+      CHECK(v[i + 2] == 0x81c00003 && v[i + 3] == c->idx &&
+               v[i + 4] == 0x70000000 && v[i + 5] == 0x003fffff &&
+               v[i + 7] == 0x05800102,
+            "indexed draw");
+      const uint32_t *u = fake_ptr(fd, pds + ((v[i] & 0x3ffffff) << 4), 11 * 4);
+      const uint32_t *f = fake_ptr(fd, pds + (v[i + 6] << 4), 12 * 4);
+      CHECK(u && u[1] == 0x0160000b && (u[4] & 0x200000) &&
+               u[8] == 0x07000203 && u[9] == 0x07040305,
+            "state PDS");
+      CHECK(f && f[1] == 7 && f[2] == 32 && f[8] == 0x67800070 &&
+               f[9] == 0x2f030343 && f[10] == 0x03040385 && f[11] == 0xaf000000,
+            "eight word vertex fetch");
+      const uint32_t *s = u ? fake_ptr(fd, u[0], 12 * 4) : NULL;
+      CHECK(s && s[0] == 0xd4c3 && s[6] == 0x80000000 && !s[7] &&
+               s[8] == 0x08001800 && s[9] == 0x10000 && !s[10] && !s[11],
+            "MTE state");
+   }
+   for (unsigned i = 0; i < packets; i++) {
+      const uint32_t *draw = v + 10 + 6 * i;
+      const uint16_t *idx = fake_ptr(fd, draw[1], count * sizeof(*idx));
+      CHECK(draw[0] == (0x81c00000 | count) && draw[4] == v[14] &&
+               draw[5] == v[15] && !(draw[1] & 3) && idx,
+            "packet %u", i);
+      if (idx)
+         for (unsigned j = 0; j < count; j++)
+            CHECK(idx[j] == i * count + j, "packet %u index %u", i, j);
+   }
+   CHECK(v[end + 1] == 0x0400e100 && v[end + 3] == 0x0e024201 &&
+            v[end + 5] == 0x0e022201 && v[end + 6] == 0xc0000000,
+         "TA closure");
+}
+
+/* The offscreen pass in glmark2 Refract on a 1024x768 display. Check
+ * the coordinates loaded by the actual VDM, including a color reload. */
+static void
+check_large531(struct fake_dev *fd, struct sgxws_ctx *c)
+{
+   const float corners[][2] = {{2048, 0}, {0, 1536}, {0, 0},
+                               {0, 1536}, {2048, 0}, {2048, 1536}};
+   bool load = fd->kicks == 4;
+   unsigned stride = load ? 6 : 8;
+   const uint32_t *v = fake_ptr(fd, c->vdm_start, 14 * 4);
+   uint32_t pds = fd->base.heap_base[SGX_HEAP_PDSPIXEL];
+   const uint32_t *f = v ? fake_ptr(fd, pds + (v[6] << 4), 12 * 4) : NULL;
+   const float *a = f ? fake_ptr(fd, f[0], 6 * stride * 4) : NULL;
+
+   CHECK(a && f[2] == 4 * stride && v[2] == 0x81c00003 && v[8] == 0x81c00003 &&
+            v[9] == v[3] + 8 && v[12] == v[6],
+         "two indexed clear triangles");
+   if (!a)
+      return;
+   for (unsigned i = 0; i < 6; i++, a += stride) {
+      CHECK(a[0] == corners[i][0] && a[1] == corners[i][1], "large vertex %u",
+            i);
+      if (load)
+         CHECK(a[4] == a[0] / 2048 && a[5] == a[1] / 1536, "large UV %u", i);
+   }
+}
+
+static void
+test_ta531(void)
+{
+   struct fake_dev fd;
+   struct sgxws_target t = {
+      .va = 0x01846000,
+      .stride = 32,
+      .t1_format = 0x0c,
+      .t1_layout = 6,
+      .samples = 1,
+   };
+   const float bg[4] = {0, 0, 0.5f, 1};
+   const float xyz[3][4] = {{4, 4, .5f, 1}, {12, 4, .5f, 1}, {8, 12, .5f, 1}};
+   const float rgb[3][4] = {{0, 1, 0, 1}, {0, 1, 0, 1}, {0, 1, 0, 1}};
+
+   fake_dev_init(&fd, 0, false);
+   fd.base.fprint = false;
+   fd.base.core = sgx_core_lookup(0x01160000, 0x00010100);
+   fd.base.info.ta531 = true;
+   fd.base.doutu_offset_bytes = true;
+   fd.base.usse_window_log2 = 15;
+   fd.on_kick = check_ta531;
+   CHECK(fd.base.core, "SGX531 core");
+   if (!fd.base.core)
+      return;
+   struct sgxws_ctx *c = sgxws_ctx_create(&fd.base, 0);
+   CHECK(c, "SGX531 context");
+   if (!c)
+      return;
+   struct sgxws_rt *rt = sgxws_rt_create(c, 16, 16);
+   CHECK(rt, "SGX531 target");
+   if (rt) {
+      CHECK(!sgxws_begin(c, rt, &t), "SGX531 begin");
+      CHECK(!sgxws_clear(c, bg, 1, true, 0xf, -1), "SGX531 clear");
+      CHECK(!sgxws_ht_tri(c, xyz, rgb), "SGX531 triangle");
+      /* A rotated buffer can share the dataset, but it starts a new frame. */
+      CHECK(!sgxws_begin(c, rt, &t) && fd.kicks == 0,
+            "continue the same frame");
+      t.va += 0x1000;
+      CHECK(!sgxws_begin(c, rt, &t) && fd.kicks == 1,
+            "flush on color address change");
+      CHECK(!sgxws_clear(c, bg, 1, true, 0xf, -1), "SGX531 second clear");
+      for (unsigned i = 0; i < 10; i++)
+         CHECK(!sgxws_ht_tri(c, xyz, rgb), "SGX531 triangle %u", i);
+      CHECK(!sgxws_flush(c, 0) && fd.kicks == 2, "SGX531 ten triangles");
+      sgxws_rt_destroy(c, rt);
+   }
+
+   fd.on_kick = check_large531;
+   t.stride = 2048;
+   rt = sgxws_rt_create(c, 2048, 1536);
+   CHECK(rt, "large SGX531 target");
+   if (rt) {
+      for (unsigned i = 0; i < 2; i++) {
+         CHECK(!sgxws_begin(c, rt, &t), "large begin");
+         if (!i)
+            CHECK(!sgxws_clear(c, bg, 1, true, 0xf, -1), "large clear");
+         CHECK(!sgxws_ht_tri(c, xyz, rgb), "large triangle");
+         CHECK(!sgxws_flush(c, 0) && fd.kicks == 3 + i, "large render %u", i);
+      }
+      sgxws_rt_destroy(c, rt);
+   }
+   sgxws_ctx_destroy(c);
+   printf(
+      "ok   SGX531 indexed draws, target rotation and large clears and loads\n");
+}
+
 int
 main(void)
 {
+   test_ta531();
    test_addresses_skipped();
    test_shader_word_changes();
    test_state_changes();

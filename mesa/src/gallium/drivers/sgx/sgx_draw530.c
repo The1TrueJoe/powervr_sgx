@@ -27,6 +27,7 @@
 #include "gallivm/lp_bld_nir.h"
 #endif
 #include "tgsi/tgsi_from_mesa.h"
+#include "tgsi/tgsi_exec.h"
 #include "util/format/u_format.h"
 #include "util/u_math.h"
 #include "util/u_memory.h"
@@ -43,6 +44,7 @@
 struct ht_stage {
    struct draw_stage base;
    struct sgx_context *ctx;
+   struct tgsi_sampler vs_sampler;
    float rgba[4];
    int pos;  /* the position output */
    int col;  /* the color's output (a varying color), else -1 */
@@ -144,12 +146,12 @@ ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
       const float *p = t[i]->v;
 
       if (st->prog) {
-         /* gl_FragCoord: each corner's own x, y, z and 1/w, after any cut */
          if (st->fc_set >= 0) {
             memcpy(fc[i], p + 4, sizeof(fc[i]));
-            memcpy(fc[i] + 4 * st->fc_set, p, 4 * sizeof(float));
+            sgxws_ht_program_vert(&hv[i], p, fc[i], st->fc_set);
+         } else {
+            sgxws_ht_vert(&hv[i], p, p + 4, NULL);
          }
-         sgxws_ht_vert(&hv[i], p, st->fc_set >= 0 ? fc[i] : p + 4, NULL);
       } else if (st->textured) {
          sgxws_ht_vert(&hv[i], p, p + 4, st->tcol >= 0 ? p + 6 : NULL);
       } else {
@@ -593,11 +595,7 @@ ht_vb_unmap_vertices(struct vbuf_render *vr, uint16_t min, uint16_t max)
       float *p = r->verts + i * r->stride;
 
       if (st->prog) {
-         /* gl_FragCoord's set (no output: draw left it zero) is the corner's
-          * own x, y, z and 1/w */
-         if (st->fc_set >= 0)
-            memcpy(p + 4 + 4 * st->fc_set, p, 4 * sizeof(float));
-         sgxws_ht_vert(&r->hv[i], p, p + 4, NULL);
+         sgxws_ht_program_vert(&r->hv[i], p, p + 4, st->fc_set);
       } else if (st->textured) {
          sgxws_ht_vert(&r->hv[i], p, p + 4, st->tcol >= 0 ? p + 6 : NULL);
       } else {
@@ -763,6 +761,137 @@ ht_destroy(struct draw_stage *s)
    FREE(s);
 }
 
+/* Normalized coordinates, with the wrap applied to each tap, including
+ * both sides of a repeat boundary for a linear sample. */
+static int
+ht_wrap_texel(int i, int size, unsigned wrap)
+{
+   if (wrap == PIPE_TEX_WRAP_REPEAT)
+      return (i % size + size) % size;
+   if (wrap == PIPE_TEX_WRAP_MIRROR_REPEAT) {
+      int period = 2 * size;
+      int x = (i % period + period) % period;
+
+      return x < size ? x : period - x - 1;
+   }
+   return CLAMP(i, 0, size - 1);
+}
+
+static unsigned
+ht_cube_face(float *s, float *t, float r)
+{
+   float v[3] = {*s, *t, r};
+   unsigned axis = fabsf(*s) > fabsf(*t) ? 0 : 1;
+
+   if (fabsf(r) >= fabsf(v[axis]))
+      axis = 2;
+
+   float major = v[axis], sign = major < 0 ? -1 : 1;
+   float scale = major ? 0.5f / fabsf(major) : 0;
+
+   *s = 0.5f + scale * (axis == 0 ? -sign * r : axis == 1 ? v[0] : sign * v[0]);
+   *t = 0.5f + scale * (axis == 1 ? sign * r : -v[1]);
+   return 2 * axis + (major < 0);
+}
+
+/* Read a level of a 2D view or a cube face from its linear CPU rows. */
+static void
+ht_vs_level(const struct pipe_sampler_view *view, const struct pipe_sampler_state *smp,
+            unsigned level, unsigned face, float s, float t, bool linear, float out[4])
+{
+   struct pipe_resource *tex = view->texture;
+   struct sgx_resource *res = sgx_resource(tex);
+   unsigned w = u_minify(tex->width0, level), h = u_minify(tex->height0, level);
+   unsigned stride = res->data ? util_format_get_stride(tex->format, w) : res->stride;
+   const uint8_t *base = (const uint8_t *)res->bo.map;
+
+   if (res->data) {
+      unsigned slice = stride * util_format_get_nblocksy(tex->format, h);
+
+      base = (const uint8_t *)res->data + res->level_offset[level] +
+             (view->u.tex.first_layer + face) * slice;
+   }
+   unsigned bw = util_format_get_blockwidth(view->format);
+   unsigned bh = util_format_get_blockheight(view->format);
+   unsigned bytes = util_format_get_blocksize(view->format);
+   util_format_fetch_rgba_func_ptr fetch = util_format_fetch_rgba_func(view->format);
+   float u = CLAMP(s, -65536.0f, 65536.0f) * w - (linear ? 0.5f : 0);
+   float v = CLAMP(t, -65536.0f, 65536.0f) * h - (linear ? 0.5f : 0);
+   int x = (int)floorf(u), y = (int)floorf(v);
+   float a = u - x, b = v - y;
+
+   memset(out, 0, 4 * sizeof(float));
+   for (unsigned j = 0; j <= linear; j++) {
+      for (unsigned i = 0; i <= linear; i++) {
+         unsigned ix = ht_wrap_texel(x + (int)i, w, smp->wrap_s);
+         unsigned iy = ht_wrap_texel(y + (int)j, h, smp->wrap_t);
+         float rgba[4], weight = linear ? (i ? a : 1 - a) * (j ? b : 1 - b) : 1;
+
+         fetch(rgba, base + iy / bh * stride + ix / bw * bytes, ix % bw, iy % bh);
+         for (unsigned c = 0; c < 4; c++)
+            out[c] += weight * rgba[c];
+      }
+   }
+}
+
+/* A vertex has no implicit derivatives. Ordinary reads use LOD zero.
+ * TXL supplies the level in the last sampler argument. */
+static void
+ht_vs_samples(struct tgsi_sampler *sampler, unsigned unit, unsigned state,
+              const float s[4], const float t[4], const float r[4], const float ref[4],
+              const float lod[4], float derivs[3][2][4], const int8_t offset[3],
+              enum tgsi_sampler_control control, float rgba[4][4])
+{
+   struct ht_stage *st = container_of(sampler, struct ht_stage, vs_sampler);
+   struct pipe_sampler_view *view = st->ctx->vs_views[unit];
+   const struct pipe_sampler_state *smp = st->ctx->vs_samplers[state];
+
+   memset(rgba, 0, 16 * sizeof(float));
+   if (!view || !smp || !util_format_fetch_rgba_func(view->format))
+      return;
+   struct sgx_resource *res = sgx_resource(view->texture);
+   if (!res->data && (!res->bo.map || res->plane_format))
+      return;
+
+   unsigned first = view->u.tex.first_level, last = view->u.tex.last_level;
+   if (!res->data && (first || last || view->target == PIPE_TEXTURE_CUBE))
+      return;
+   bool mip = smp->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
+   float split = sgx_es2_mag_unit(smp) ? 0.5f : 0;
+   for (unsigned i = 0; i < 4; i++) {
+      float u = s[i], v = t[i];
+      unsigned face = 0;
+      if (view->target == PIPE_TEXTURE_CUBE)
+         face = ht_cube_face(&u, &v, r[i]);
+      float l = control == TGSI_SAMPLER_LOD_EXPLICIT ? lod[i] : 0;
+      l = CLAMP(l, smp->min_lod, smp->max_lod);
+      /* ES 2.0 section 3.7.8: magnification always uses the base
+       * image, even for a positive LOD up to the crossover at 0.5. */
+      bool magnify = l <= split;
+      bool linear = (magnify ? smp->mag_img_filter : smp->min_img_filter) ==
+                    PIPE_TEX_FILTER_LINEAR;
+      if (magnify || smp->min_mip_filter == PIPE_TEX_MIPFILTER_NONE)
+         l = 0;
+      else
+         l = MIN2(l, last - first);
+      unsigned level = first + (unsigned)floorf(l + (mip ? 0 : 0.5f));
+      float a[6] = {0, 0, 0, 0, 0, 1};
+
+      ht_vs_level(view, smp, level, face, u, v, linear, a);
+      if (mip && !magnify && level < last) {
+         float b[4];
+
+         ht_vs_level(view, smp, level + 1, face, u, v, linear, b);
+         for (unsigned c = 0; c < 4; c++)
+            a[c] += (b[c] - a[c]) * (l - floorf(l));
+      }
+      rgba[0][i] = a[view->swizzle_r];
+      rgba[1][i] = a[view->swizzle_g];
+      rgba[2][i] = a[view->swizzle_b];
+      rgba[3][i] = a[view->swizzle_a];
+   }
+}
+
 static struct draw_context *
 ht_draw(struct sgx_context *ctx)
 {
@@ -812,6 +941,10 @@ ht_draw(struct sgx_context *ctx)
       r->set_stream_output_info = ht_vb_set_stream_output_info;
       r->pipeline_statistics = ht_vb_pipeline_statistics;
       draw_set_render(ctx->ht_draw, r);
+   }
+   if (!ctx->ht_draw->llvm) {
+      st->vs_sampler.get_samples = ht_vs_samples;
+      draw_texture_sampler(ctx->ht_draw, MESA_SHADER_VERTEX, &st->vs_sampler);
    }
    ctx->ht_stage = st;
    return ctx->ht_draw;
@@ -946,16 +1079,15 @@ sgx_draw530_fini(struct sgx_context *ctx)
    ctx->ht_stage = NULL;
 }
 
-/* Vertex texture fetch: the draw module's samples, gallivm's, so with LLVM
- * only (DRAW_USE_LLVM=0 has no sampler) */
+/* The draw module runs host-tiled vertex programs on the CPU. Gallivm
+ * has its own sampler. The interpreter calls ht_vs_samples. */
 bool
 sgx_draw530_vtf(void)
 {
-   return DRAW_LLVM_AVAILABLE && draw_get_option_use_llvm() &&
-          !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
+   return !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
 }
 
-/* The vertex shader's units for gallivm: each texture's texels where the
+/* The vertex shader's texture units: each texture's texels where the
  * CPU has them, its linear CPU copy (sgx_resource.c level_offset) or a
  * render target's rows, brought up to date with its renders and direct
  * writes first; zeros for what has neither (an imported plane) */
@@ -1081,6 +1213,11 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
         view->target != PIPE_TEXTURE_CUBE) ||
        !sgx_resource_sampleable(res = sgx_resource(view->texture)))
       return false;
+   /* Depth writes land in the tile store. Bring the sampled copy up to
+    * date before taking its address, as for the native draw path. */
+   if (sgx_tex_depth(view->texture->format))
+      sgx_resource_zls_for_sampling(ctx, res);
+
    cube = view->target == PIPE_TEXTURE_CUBE;
    atlas = cube && sgx_tex_npot_cube(view->texture);
    if (atlas) {
@@ -1100,12 +1237,19 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
           view->u.tex.last_level > base;
    /* a linear texture's levels aren't a chain the TPU knows (chain_offset
     * stores them apart): its base level is sampled alone */
-   if (mips && (!res->texture || !sgx_tex_twiddled(view->texture, w, h)))
+   bool chain = sgx_tex_ht_chain_needed(view->texture);
+   /* Depth is uploaded in F32 rows unless its levels form a twiddled
+    * chain. Match the sampler to the copy sgx_tex_encode_box wrote. */
+   bool twiddled = chain || sgx_tex_twiddled(view->texture, w, h);
+   if (sgx_tex_depth(view->texture->format) && !sgx_tex_word_chain(view->texture))
+      twiddled = false;
+
+   if (mips && (!res->texture || !twiddled))
       mips = false;
-   if (base && !sgx_tex_twiddled(view->texture, w, h))
+   if (base && !twiddled)
       return false;
    memset(t, 0, sizeof(*t));
-   t->lod_down = sgx_screen(ctx->base.screen)->core->ht_lod_down;
+   t->lod_bias = -(int)sgx_screen(ctx->base.screen)->core->ht_lod_down;
    t->mips = mips;
    t->mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
    t->w = w, t->h = h;
@@ -1128,7 +1272,11 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (atlas)
       t->wrap_s = t->wrap_t = ht_wrap(PIPE_TEX_WRAP_CLAMP_TO_EDGE);
    if (res->texture) {
-      t->twiddled = cube || sgx_tex_twiddled(view->texture, w, h);
+      t->twiddled = cube || twiddled;
+      if (chain) {
+         t->va = sgx_tex_ht_chain(ctx, res, base);
+         return t->va && t->t1_format;
+      }
       t->va = res->bo.va + sgx_tex_offset(view->texture, base, 0);
       /* a cube with levels sampled without mipmaps: its faces are a chain
        * apart, a single level's sampler steps from one face to the next as
@@ -1183,7 +1331,10 @@ ht_use_texture(struct sgx_context *ctx, unsigned unit)
 {
    struct sgx_resource *tex = sgx_resource(ctx->views[unit]->texture);
 
-   tex->use_seq = sgxws_next_seq(ctx->hw);
+   if (sgx_tex_ht_chain_needed(&tex->base))
+      tex->shadow544_seq = sgxws_next_seq(ctx->hw);
+   else
+      tex->use_seq = sgxws_next_seq(ctx->hw);
    if (tex->shared)
       sgxws_use_bo(ctx->hw, &tex->bo, false);
 }
@@ -1319,6 +1470,12 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             ht_cant_sample(ctx);
             return;
          }
+         /* 1/8 less for the level it comes early, and as it is cut to a
+          * level, half a level more to round it to the nearest. That moves
+          * the turn from mag to min as well, so not when those filters
+          * differ. */
+         if (fs->dep_explicit_lod[k] && screen->core->ht_explicit_lod_cut)
+            t.lod_bias += t.mips && !t.mip_linear && t.linear == t.min_linear ? 3 : -1;
          sgxws_ht_tex_words(&t, st->sa + fs->dep_sa[k] - SGXWS_HT_SA_BASE);
       }
       break;
@@ -1448,6 +1605,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    }
    st->indexed = info->index_size != 0;
 
+   sgx_frame_rows_need(ctx);
    simple_mtx_lock(&screen->lock);
    if (sgx_draw_begin_frame(ctx)) {
       st->pos = draw_current_shader_position_output(draw);

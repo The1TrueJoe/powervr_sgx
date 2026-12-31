@@ -152,14 +152,14 @@
       ],
       "platforms": "An MT8377 tablet (rev 1.1.0); MT6513, MT6573, MT6575 and MT6577 untried",
       "kernel": "Powers, identifies and runs the core; one memory context, so clients aren't isolated",
-      "microkernel": "Boots and runs 3D transfers from the open image",
-      "mesa": "None yet",
-      "gating": "`DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1` and `powervr_sgx.sgx531=1`",
-      "tests": "`ukernel/golden/sgx531.sha256`; `ukernel/test_sgx531.py`; `drm/tests/powervr_sgx_blit.c`",
+      "microkernel": "Runs 3D transfers and native TA and 3D jobs with the open image",
+      "mesa": "OpenGL ES 2.0 with CPU vertex processing. Host tiling by default. Opt-in hardware tiling on MT8377 rev 1.1.0",
+      "gating": "`DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1` and `powervr_sgx.sgx531=1`. Mesa `SGX_DEBUG=bringup,ta531` for hardware tiling",
+      "tests": "`ukernel/golden/sgx531.sha256`, `ukernel/test_sgx531.py`, `mesa/tests/sgx_hwt530.c`, host-tiled dEQP-GLES2, [native pixel readback](https://github.com/The1TrueJoe/powervr_sgx/pull/893) and [glmark2](porting/cores/sgx531.md#bringing-the-same-stream-to-mesa)",
       "readme": [
         {
           "hardware": "MediaTek MT8377, MT6513, MT6573, MT6575, MT6577",
-          "note": "off by default; 3D transfers on an MT8377 tablet ([notes](docs/porting/cores/sgx531.md))"
+          "note": "off by default; host-tiled OpenGL ES 2.0 in part on an MT8377 tablet ([notes](docs/porting/cores/sgx531.md))"
         }
       ]
     },
@@ -415,7 +415,7 @@
     },
     {
       "name": "MediaTek MT8377",
-      "devices": "A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel and 3D transfers",
+      "devices": "A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel, 3D transfers and host-tiled rendering",
       "core": "sgx531",
       "family": null,
       "tested": true
