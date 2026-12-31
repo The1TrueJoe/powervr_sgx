@@ -1709,11 +1709,13 @@ blit_dst_ok(struct pipe_screen *pscreen, const struct sgx_resource *dst,
    if (sgx_drv_debug & SGX_DEBUG_NO_TEX_BLITS)
       return false;
    /* (a host-tiled core's PBE writes rows only: a mipmapped texture's
-    * twiddled level 0 is written on the CPU; and an X8 texture's X byte
+    * twiddled level 0 is written on the CPU, as is one whose rows nothing
+    * rendered into yet, which a sample would read back; and an X8 texture's X byte
     * stays 1 only through a compiled program's epilogue, which u_blitter's
     * noperspective one isn't) */
    if (sgx_screen(pscreen)->core->host_tiled &&
        (sgx_tex_twiddled(&dst->base, dst->base.width0, dst->base.height0) ||
+        (sgx_tex_ht_chain_needed(&dst->base) && !sgxws_bo_valid(&dst->bo)) ||
         !util_format_has_alpha(format)))
       return false;
    return dst->base.target == PIPE_TEXTURE_2D && dst->base.array_size == 1 &&
@@ -1768,6 +1770,17 @@ blitter_save(struct sgx_context *ctx, struct pipe_scissor_state *scissor)
                                       ctx->cond_cond, ctx->cond_mode);
 }
 
+/* a destination the blitter's draw renders: a word a texel, or on a USSE1 core
+ * RG16F / RGBA16F's planes of F16 pairs, a pass a plane as any draw into them
+ * (ioquake3's opengl2 renderer blits the frame into its RGBA16F target) */
+static bool
+blit_dst_size_ok(const struct sgx_context *ctx, enum pipe_format format)
+{
+   return util_format_get_blocksize(format) == 4 ||
+          (sgx_tex_half_pairs(format) &&
+           sgx_screen(ctx->base.screen)->core->usse != SGX_USSE2);
+}
+
 static bool
 sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
 {
@@ -1787,7 +1800,7 @@ sgx_blit_gpu(struct pipe_context *pctx, const struct pipe_blit_info *info)
        info->dst.box.depth != 1 || info->dst.level || info->src.level ||
        !sgx_resource_sampleable(src) || src == dst ||
        !blit_dst_ok(pctx->screen, dst, info->dst.format) ||
-       util_format_get_blocksize(info->dst.format) != 4 ||
+       !blit_dst_size_ok(ctx, info->dst.format) ||
        util_format_is_pure_integer(info->src.format) ||
        util_format_is_depth_or_stencil(info->src.format))
       return false;

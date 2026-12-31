@@ -42,6 +42,7 @@
 | 0029 | gallivm: a sampler bit for c = 0.5, the min/mag switch-over GL ES 2.0 requires (the SGX530's vertex textures) |
 | 0030 | gallivm: a non-seamless cube map keeps its wrap modes |
 | 0031 | mesa: GL_EXT_separate_depth_stencil where st combines a depth-only and a stencil-only attachment (depth_stencil_combine) |
+| 0032 | vbo: the index min/max of a client-array draw in SSE2 (32-bit indices without SSE4.1, and 16-bit) |
 
 ## Why 0013 is core and not the driver's
 

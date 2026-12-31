@@ -22,7 +22,7 @@ struct sgx_backend {
                   const struct sgx_varyings *vary, struct sgx_shader *out);
 };
 
-extern const struct sgx_backend sgx_usse1_backend; /* SGX530, SGX535, SGX545 */
+extern const struct sgx_backend sgx_usse1_backend; /* SGX530, SGX531, SGX535, SGX545 */
 extern const struct sgx_backend sgx_usse2_backend; /* SGX543, SGX544, SGX554 */
 
 #endif
