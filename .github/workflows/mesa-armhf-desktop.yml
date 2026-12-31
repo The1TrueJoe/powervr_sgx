@@ -90,7 +90,7 @@ jobs:
         run: |
           set -eux
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends mmdebstrap zstd qemu-user-static binfmt-support
+          sudo apt-get install -y --no-install-recommends mmdebstrap zstd qemu-user-static binfmt-support arch-test
           d=$(curl -sfL https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/ |
               grep -o 'debian-archive-keyring_[0-9.]*_all\.deb' | sort -V | tail -1)
           curl -sfLO "https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/$d"
