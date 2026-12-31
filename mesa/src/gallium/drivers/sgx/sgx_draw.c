@@ -666,50 +666,19 @@ zs_writes(const struct sgx_context *ctx)
 }
 
 /* A frame of plane 0 that starts now (its target t, ZLS chosen): can its
- * lanes start beside it?  Their depth and stencil buffers, made here (before
- * the frame begins: a bigger one flushes); a frame that loads its depth needs
- * each lane's copy of it. */
+ * lanes start beside it?  Each loads the frame's depth and stencil buffer
+ * and stores none: they render before the frame, which stores it. */
 static bool
-lane_zls_ready(struct sgx_context *ctx, struct sgx_resource *zs,
-               const struct sgxws_target *t, uint32_t rw, uint32_t rh,
-               uint32_t zls_prev)
+lane_zls_ok(const struct sgx_resource *zs, const struct sgxws_target *t)
 {
-   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
-   uint32_t bytes = align(sgxws_zls_pixels(rw, rh, false) * 5, 4096);
-   unsigned planes = planar_planes(ctx);
-
-   if (!t->zls_va)
-      return true;
-   if (!zs || t->zls_va != zs->zls.va)
-      return false;
-   for (unsigned p = 1; p < planes; p++) {
-      struct sgxws_bo *bo = &ctx->lane[p - 1].zls;
-
-      if (t->zls_load &&
-          (ctx->lane[p - 1].zs != zs || ctx->lane[p - 1].zs_seq != zls_prev ||
-           ctx->lane[p - 1].zls_bytes < bytes))
-         return false;
-      if (sgxws_bo_valid(bo) && ctx->lane[p - 1].zls_bytes < bytes) {
-         sgxws_flush(ctx->hw, 0);
-         ctx->recording = NULL;
-         sgxws_wait_idle(ctx->hw, 2000);
-         sgxws_bo_free(screen->dev, bo);
-      }
-      if (!sgxws_bo_valid(bo)) {
-         if (sgxws_bo_alloc(screen->dev, bo, SGXWS_MEM_ZLS, bytes, 0x1000))
-            return false;
-         ctx->lane[p - 1].zls_bytes = bytes;
-         ctx->lane[p - 1].zs = NULL;
-      }
-   }
-   return true;
+   return !t->zls_va || (zs && t->zls_va == zs->zls.va);
 }
 
 /* plane 0's frame began (target t): its lanes begin; a plane whose lane
  * doesn't is a pass of its own, and so are the ones after it */
 static void
-begin_lanes(struct sgx_context *ctx, struct sgx_resource *zs,
-            const struct sgxws_target *t, uint32_t rw, uint32_t rh)
+begin_lanes(struct sgx_context *ctx, const struct sgxws_target *t, uint32_t rw,
+            uint32_t rh)
 {
    struct sgx_resource *res = sgx_resource(sgx_cbuf(ctx)->texture);
    uint32_t stride = sgx_tex_plane_stride(&res->base);
@@ -722,14 +691,9 @@ begin_lanes(struct sgx_context *ctx, struct sgx_resource *zs,
       lt.va = t->va + p * stride;
       lt.scanout = lt.partial = false;
       lt.zls_flat = NULL;
-      lt.zls_nostore = false;
-      if (t->zls_va)
-         lt.zls_va = ctx->lane[p - 1].zls.va;
       rt = get_rt(ctx, rw, rh, lt.va, 1);
       if (!rt || sgxws_lane_begin(ctx->hw, p, rt, &lt))
          return;
-      ctx->lane[p - 1].zs = t->zls_va ? zs : NULL;
-      ctx->lane[p - 1].zs_seq = t->zls_va ? zs->zls_seq : 0;
    }
 }
 
@@ -931,14 +895,12 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       ctx->stats.fl_switch_clear += clears_only;
    }
    bool lanes = false;
-   uint32_t zls_prev = zs ? zs->zls_seq : 0;
 
    if (!sgx_recording(ctx)) {
       if (!zls_target(ctx, zs, rw, rh, zs_cleared, t.samples, &t))
          return false;
       ctx->frame_clears = 0;
-      lanes = !ctx->rt_plane && lanes_for(ctx) &&
-              lane_zls_ready(ctx, zs, &t, rw, rh, zls_prev);
+      lanes = !ctx->rt_plane && lanes_for(ctx) && lane_zls_ok(zs, &t);
    }
    if (sgxws_begin(ctx->hw, rt, &t))
       return false;
@@ -969,7 +931,7 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       zs->zls_newest = true;
    }
    if (lanes)
-      begin_lanes(ctx, zs, &t, rw, rh);
+      begin_lanes(ctx, &t, rw, rh);
    /* a write to the texture waits for this render, as for one that samples it
     * (and its lanes) */
    if (target_res->texture)
