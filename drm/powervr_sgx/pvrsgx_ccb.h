@@ -27,6 +27,12 @@ enum pvrsgx_kcmd {
 	PVRSGX_KCMD_TRANSFER = 1,
 	PVRSGX_KCMD_POWER = 3,
 	PVRSGX_KCMD_PROCESS_QUEUES = 7,
+	/*
+	 * A render job's 3D on an SGX544, in the render form: a transfer's command
+	 * and context, the 3D kicked in a render's order and completed on both the
+	 * end of render and the DPM's memory free (PVRSGX_UKFW_FEATURES_RENDER_3D).
+	 */
+	PVRSGX_KCMD_RENDER_3D = 8,
 	PVRSGX_KCMD_MAX = 11
 };
 
@@ -39,6 +45,12 @@ enum pvrsgx_kcmd {
 /* A kernel CCB command: entry, cache control, six data words. */
 #define PVRSGX_CCB_SLOTS	256
 #define PVRSGX_CCB_CMD_WORDS	8
+/*
+ * The kicker word: the host adds 1 to its low byte, and the microkernel sees
+ * a new kick when that count changes without passing 0.
+ */
+#define PVRSGX_CCB_KICKER_COUNT_SHIFT	0	/* the count's byte */
+#define PVRSGX_CCB_KICKER_COUNT_MASK	GENMASK(7, 0)
 
 int pvrsgx_ccb_send(struct pvrsgx_device *sdev, enum pvrsgx_kcmd type,
 		    const u32 data[6], u64 *seq);

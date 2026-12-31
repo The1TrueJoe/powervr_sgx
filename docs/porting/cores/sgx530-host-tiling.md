@@ -62,8 +62,9 @@ own pixel program over the background object, and the render completes
   7. three vertices: X and Y as 12.4 fixed point plus a 0x4000 bias (x in the high half, C
      2026-12-01), then Z as a float.
 
-  The stream entry points at word A. Word A's fields are img-sgx's (L): depth compare, depth
-  write, tag write, pass type.
+  The stream entry points at word A. Its depth compare, depth write and pass type are the
+  SGX545's ISPA fields (STATE.md) and work here (dEQP-GLES2's depth, stencil and blend cases pass
+  on the board); its tag-write bit is untested on this core and open.
 - **The PDS control word** (an object's middle PDS word, and the background's) needs a
   nonzero `PDSTASK` (b25-29). 8 blocks works over the whole target; 16 stalls after a few
   tiles.
@@ -242,7 +243,9 @@ else has to run the vertex shader, clip, and do the viewport transform.
 
 **A. On the CPU, with Gallium's draw module (recommended to start).** That's how i915g runs
 on hardware with no vertex shading. The draw module:
-- runs the vertex shader (gallivm/LLVM where available, otherwise the interpreter);
+
+- runs the vertex shader (gallivm/LLVM where available, otherwise the interpreter; the armhf
+  kit has LLVM, `mesa/cross/llvm.sh`, and `DRAW_USE_LLVM=0` picks the interpreter);
 - clips and culls;
 - hands post-transform vertices to a `vbuf_render` backend.
 
@@ -250,10 +253,25 @@ Our backend bins each triangle and writes its object block. The TSP data per ver
 texture coordinates) are the vertex shader's outputs, written as the block's per-vertex TSP
 words.
 
+As built (`sgx_draw530.c`), a draw of filled triangles with no clipped vertex goes through
+the `vbuf_render` (`ht_render`): each vertex's position and color words are made once
+(`sgxws_ht_vert`) for all the triangles that share it, and the triangles are culled and
+binned in the pipeline's order, so the parameter buffer is the same. Points, lines, clipped
+vertices' triangles, unfilled polygons, polygon offset, two-sided color and a scissor cut
+still go through the pipeline to its last stage (`ht_stage`). `SGX_DEBUG=novbuf` sends every
+draw through the pipeline.
+
 - Cost: the CPU runs every vertex shader. On a Cortex-A8 that limits geometry-heavy scenes,
   but the fill work, the 530's real job, stays on the GPU.
 - It needs no new GPU knowledge beyond the object block. That makes it the shortest path to
   correct images.
+- Vertex texture fetch is the draw module's too: gallivm samples each vertex unit from the
+  texture's linear CPU copy, or a render target's rows, after any render into it has landed
+  (`ht_vs_textures`). So the vertex units are advertised only with LLVM's draw module
+  (`sgx_draw530_vtf`); with `DRAW_USE_LLVM=0` or `SGX_DEBUG=novtf` there are none.
+  dEQP-GLES2's vertex texture cases all pass. Two carried Mesa patches make gallivm
+  sample as GL ES 2.0 says: 0029, the min/mag switch at lod 0.5 for a LINEAR mag
+  and a NEAREST_MIPMAP_* min, and 0030, a non-seamless cube's wrap modes.
 
 **B. On the USSE, as a pass of its own (later, if A is too slow).** Run the vertex shader as a
 pixel program over a target of one pixel per vertex. The attributes come in as textures or

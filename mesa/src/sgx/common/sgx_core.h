@@ -112,9 +112,35 @@ struct sgx_core {
                           textures are kept swapped (sgx_frame530.c) */
    bool pbe_rows_only; /* the PBE writes rows only, never twiddled
                           (sgx_frame530.c) */
+   unsigned linear_row_align; /* a linear level's rows: its width rounded up to
+                                 this many texels, a power of two (0: 8) */
    bool zls_morton;    /* the ZLS buffer holds depth in 16x16 Morton tiles, so
                           a draw samples it in place; else 32x32 blocks of
                           rows (sgx_resource.c zls_index) */
+   /* a host-tiled frame's words (sgx_frame530.c); unread on other cores */
+   bool pbe_words_545;      /* the PBE words in the SGX545's form (16-bit
+                               extents, the pitch in word 2); else the
+                               SGX530's (12-bit extents, the pitch in a
+                               fifth word) [HW] */
+   unsigned ht_bg_pdstask;  /* the background object's PDS task size (its
+                               pixel control word, b25-29): other sizes
+                               stall the 3D [HW] */
+   unsigned ht_obj_pdstask; /* an object's, at most: a program's pixel size
+                               may lower it */
+   uint32_t ht_pbe_side;    /* the end-of-tile emit's PBE sideband for
+                               BGRA8888 [HW] */
+   uint32_t ht_tile_mask;   /* the end-of-tile tile word's mask of
+                               in0 << 11, the tile's x and y [HW] */
+   bool ht_one_tile_ends;   /* the last-tile bit (in1 b2) isn't set on a
+                               frame's only tile, so a one-tile frame's tile
+                               word ends the render itself [HW] */
+   bool ht_doutu1_temps;    /* a pixel task's temporaries are granted by
+                               its DOUTU words, the count's b0-4 in word 1
+                               b27-31 and b5 in word 2 b0 [HW]; else (the
+                               SGX530's) by the object's pixel size */
+   unsigned ht_lod_down;    /* eighths of a level each sample's LOD is
+                               lowered by (T0 b21-26 below 32): the TPU's
+                               level boundaries come that much early [HW] */
 
    /* ---- textures ---- */
    bool twiddle_square_morton; /* a twiddled level's tiles are in Morton order

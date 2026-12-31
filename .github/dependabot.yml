@@ -1,0 +1,13 @@
+# Updates to the actions the workflows use. Every action is pinned to a commit SHA
+# (tools/lint/pincheck.py); Dependabot proposes the new SHA with its tag. The pull
+# request changes .github/, so a maintainer reviews and merges it by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci:"

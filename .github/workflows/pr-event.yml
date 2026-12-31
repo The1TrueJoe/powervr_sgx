@@ -1,0 +1,25 @@
+# Does nothing: it turns pull request events into workflow_run events, which
+# run from the default branch with a token that can write (a pull_request run
+# from a fork gets a read-only one). required-gates and automerge follow it.
+# Labels added by a workflow's own token start no run, so nothing loops.
+name: pr-event
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+jobs:
+  event:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: The event
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number }}
+        run: echo "$EVENT $ACTION on pull request $PR"

@@ -1,0 +1,70 @@
+# GitHub's auto-merge, on for a pull request that may merge itself and off for
+# one that may not (tools/ci/automerge.py has the rules: a maintainer's pull
+# request into dev, a maintainer's own one labeled "automerge", or a
+# maintainer's approval of the head commit; never with "do-not-merge" or
+# "design", never one that changes .github/, tools/ci/ or tools/lint/).
+# GitHub then merges it, as a merge
+# commit, once every check the ruleset requires passes: pr-gate, lint and
+# required-gates. Nobody waits on a pull request to press the button.
+#
+# Runs when a pull request changes, is labeled or reviewed (pr-event) and when
+# pr-gate finishes, from the default branch's copy of this file; it checks out
+# no code from the pull request. Like every workflow_run workflow, it takes
+# effect once it is on main.
+#
+# AUTOMERGE_TOKEN, if set, is a maintainer's fine-grained token for this
+# repository (contents and pull requests: write). A merge that Actions' own
+# token turned on starts no push workflows on dev (close-fixed-issues and the
+# post-merge builds); post-merge-catchup starts them later. One from a
+# person's token starts them at once.
+name: automerge
+
+on:
+  workflow_run:
+    workflows: [pr-event, pr-gate]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: pull request number
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: automerge-${{ github.event.workflow_run.head_sha || inputs.pr }}
+
+jobs:
+  automerge:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(fromJSON('["pull_request", "pull_request_review"]'), github.event.workflow_run.event)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write       # merge
+      pull-requests: write  # auto-merge
+    steps:
+      # the script from the default branch, the same commit as this file;
+      # never the pull request's code
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ci
+      - name: Auto-merge on or off
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN || github.token }}
+          HAS_TOKEN: ${{ secrets.AUTOMERGE_TOKEN != '' }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          PR: ${{ inputs.pr }}
+        run: |
+          set -eu
+          python3 -I tools/ci/automerge.py --selftest
+          if [ "$HAS_TOKEN" = true ]; then
+            AUTOMERGE_ACTOR=$(gh api user --jq .login) && export AUTOMERGE_ACTOR
+          fi
+          if [ -n "$PR" ]; then
+            python3 -I tools/ci/automerge.py --pr "$PR"
+          else
+            python3 -I tools/ci/automerge.py --sha "$SHA"
+          fi

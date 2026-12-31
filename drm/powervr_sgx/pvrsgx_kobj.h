@@ -31,6 +31,8 @@ struct pvrsgx_kobj {
 	struct drm_mm *mm;
 	/** @range: The range it was allocated in. */
 	enum pvrsgx_krange range;
+	/** @caller: Where pvrsgx_kobj_new() was called from, for debugfs fwmap. */
+	unsigned long caller;
 	/** @vm: Also mapped in this VM's directory, or NULL. */
 	struct pvrsgx_vm *vm;
 	/** @until_restart: Once released, kept until the next microkernel start. */
@@ -54,6 +56,25 @@ struct pvrsgx_kobj {
 	u32 off;
 	/** @creator: Who made it, for a fault's dump. */
 	unsigned long creator;
+	/** @cached: In a &struct pvrsgx_kobj_cache while idle (under @kobj_lock). */
+	struct list_head cached;
+};
+
+/**
+ * struct pvrsgx_kobj_cache - A context's idle per-job kernel objects, for reuse
+ *
+ * The objects a job makes for itself (a TA pass's state, tails, scene areas
+ * and background block) are kept here when the job is freed, still mapped,
+ * instead of going through the graveyard, its unmap, invalidate and free. The
+ * next job of the context takes one of the same range, size and VM once every
+ * job submitted before the drop has finished, so no unit can still use it.
+ * The lists are under &pvrsgx_device.kobj_lock.
+ */
+struct pvrsgx_kobj_cache {
+	/** @idle: The objects, oldest drop first. */
+	struct list_head idle;
+	/** @count: How many. */
+	u32 count;
 };
 
 static inline u32 *kobj_cpu(struct pvrsgx_kobj *o)
@@ -77,6 +98,7 @@ struct pvrsgx_kobj *pvrsgx_kobj_create(struct pvrsgx_device *sdev, enum pvrsgx_k
 void pvrsgx_kobj_release(struct pvrsgx_device *sdev, struct pvrsgx_kobj *o);
 void pvrsgx_kobj_free_unused(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o);
 void pvrsgx_kobj_reap(struct pvrsgx_device *sdev, u64 renders_done, u64 transfers_done);
+bool pvrsgx_kobj_reap_pending(struct pvrsgx_device *sdev);
 
 /* Objects and pages waiting in the graveyard, and unmapped ones waiting for the invalidate. */
 struct pvrsgx_kobj_counts {
@@ -85,6 +107,7 @@ struct pvrsgx_kobj_counts {
 };
 
 bool pvrsgx_kobj_pending(struct pvrsgx_device *sdev, struct pvrsgx_kobj_counts *c);
+void pvrsgx_kobj_report(struct pvrsgx_device *sdev);
 
 struct seq_buf;
 struct pvrsgx_vm;
@@ -93,6 +116,15 @@ int pvrsgx_kobj_new(struct pvrsgx_device *sdev, struct pvrsgx_kobj **dst,
 		    enum pvrsgx_krange range, u32 size, u32 min, struct pvrsgx_vm *vm);
 void pvrsgx_kobj_drop(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o);
 void pvrsgx_kobj_drop_sent(struct pvrsgx_device *sdev, struct pvrsgx_kobj **o, bool sent);
+void pvrsgx_kobj_cache_init(struct pvrsgx_kobj_cache *c);
+void pvrsgx_kobj_cache_fini(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *c);
+int pvrsgx_kobj_new_cached(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *c,
+			   struct pvrsgx_kobj **dst, enum pvrsgx_krange range, u32 size,
+			   struct pvrsgx_vm *vm, bool transfer);
+void pvrsgx_kobj_drop_cached(struct pvrsgx_device *sdev, struct pvrsgx_kobj_cache *c,
+			     struct pvrsgx_kobj **o, bool sent);
+struct seq_file;
+void pvrsgx_kobj_show(struct pvrsgx_device *sdev, struct seq_file *m);
 void pvrsgx_kobj_dump(struct seq_buf *sb, const char *name, struct pvrsgx_kobj *o, u32 off,
 		      u32 bytes);
 void pvrsgx_kobj_dump_owner(struct seq_buf *sb, struct pvrsgx_device *sdev, u32 addr);

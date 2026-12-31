@@ -430,13 +430,14 @@ slice_tile(nir_builder *b, nir_def *const st[2], nir_def *k, const struct sgx_sl
 {
    nir_def *tile_w = nir_fadd_imm(b, l->size[0], 2 * SGX_SLICE_GUTTER);
    nir_def *tile_h = nir_fadd_imm(b, l->size[1], 2 * SGX_SLICE_GUTTER);
-   const unsigned w = s->cols * (s->size[0] + 2 * SGX_SLICE_GUTTER);
-   const unsigned h = sgx_slices_level_y(s, MAX2(s->levels, 1));
+   const unsigned w = sgx_slices_image_w(s), h = sgx_slices_image_h(s);
    /* (the half keeps the quotient off the whole numbers a rounded reciprocal would miss) */
    nir_def *row = nir_ffloor(b, nir_fmul_imm(b, nir_fadd_imm(b, k, 0.5), 1.0 / s->cols));
    nir_def *col = nir_fsub(b, k, nir_fmul_imm(b, row, s->cols));
-   nir_def *x = nir_fadd(b, nir_fmul(b, col, tile_w), nir_fadd_imm(b, st[0], SGX_SLICE_GUTTER));
-   nir_def *y = nir_fadd(b, nir_fmul(b, row, tile_h), nir_fadd_imm(b, st[1], SGX_SLICE_GUTTER));
+   nir_def *x = nir_fadd(b, nir_fmul(b, col, tile_w),
+                         nir_fadd_imm(b, st[0], SGX_SLICE_GUTTER + SGX_SLICE_READ_BIAS));
+   nir_def *y = nir_fadd(b, nir_fmul(b, row, tile_h),
+                         nir_fadd_imm(b, st[1], SGX_SLICE_GUTTER + SGX_SLICE_READ_BIAS));
 
    return nir_vec2(b, nir_fmul_imm(b, x, 1.0 / w), nir_fmul_imm(b, nir_fadd(b, y, l->y), 1.0 / h));
 }
@@ -6551,6 +6552,78 @@ int_varying_halves(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/* USSE2's two-lane dot is its three-lane fdp with the third A select zero, whose product is
+ * still 0 times a B lane: with that lane infinite the sum is NaN (a tablet run, 2026-12-24:
+ * dot(vec2(inf, 1.5)) is NaN on the tablet, and normalize() of it NaN where GL wants a y). A
+ * multiply and a fused add cost what the fdp and its B movi do. */
+static bool
+split_dot2_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if (alu->op != nir_op_fdot2 || alu->def.bit_size != 32)
+      return false;
+
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *x = nir_ssa_for_alu_src(b, alu, 0), *y = nir_ssa_for_alu_src(b, alu, 1);
+   nir_def *r = nir_ffma(b, nir_channel(b, x, 1), nir_channel(b, y, 1),
+                         nir_fmul(b, nir_channel(b, x, 0), nir_channel(b, y, 0)));
+
+   nir_def_replace(&alu->def, r);
+   return true;
+}
+
+/* A lower bound of a list's instructions a run: a loop's body times its
+ * exact trip count (once when unknown), an if its cheaper side, a texture
+ * read four */
+static double
+cf_cost(struct exec_list *list)
+{
+   double n = 0;
+
+   foreach_list_typed (nir_cf_node, node, node, list) {
+      switch (node->type) {
+      case nir_cf_node_block:
+         nir_foreach_instr (instr, nir_cf_node_as_block(node)) {
+            if (instr->type == nir_instr_type_alu ||
+                instr->type == nir_instr_type_intrinsic)
+               n += 1;
+            else if (instr->type == nir_instr_type_tex)
+               n += 4;
+         }
+         break;
+      case nir_cf_node_if: {
+         nir_if *nif = nir_cf_node_as_if(node);
+
+         n += MIN2(cf_cost(&nif->then_list), cf_cost(&nif->else_list));
+         break;
+      }
+      case nir_cf_node_loop: {
+         nir_loop *loop = nir_cf_node_as_loop(node);
+         double body = cf_cost(&loop->body);
+
+         n += loop->info && loop->info->exact_trip_count_known
+                 ? body * MAX2(loop->info->max_trip_count, 1)
+                 : body;
+         break;
+      }
+      default:
+         break;
+      }
+   }
+   return n;
+}
+
+/* At least this many instructions a pixel (sgx_shader.px_cost) */
+static uint32_t
+px_cost(nir_shader *s)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(s);
+
+   nir_metadata_require(impl, nir_metadata_loop_analysis,
+                        s->options->force_indirect_unrolling,
+                        (int)s->options->force_indirect_unrolling_sampler);
+   return (uint32_t)MIN2(cf_cost(&impl->body), (double)UINT32_MAX);
+}
+
 void
 sgx_lower(struct sgx_ctx *c)
 {
@@ -6654,6 +6727,8 @@ sgx_lower(struct sgx_ctx *c)
     * driver adds after it (a filter in the shader) would reach the backend */
    s->info.flrp_lowered = false;
    NIR_PASS(_, s, nir_lower_flrp, 32, false);
+   if (c->opts->usse2)
+      NIR_PASS(_, s, nir_shader_alu_pass, split_dot2_instr, nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, lower_tex_derefs, c);
    if (c->opts->tex_f32)
       NIR_PASS(_, s, nir_shader_instructions_pass, lower_f32_texel,
@@ -6753,6 +6828,9 @@ sgx_lower(struct sgx_ctx *c)
    NIR_PASS(_, s, nir_lower_bit_size, int16_to_32, NULL);
    NIR_PASS(_, s, nir_opt_constant_folding);
    NIR_PASS(_, s, nir_opt_dce);
+   /* before the bool lowering: loop analysis needs a boolean break */
+   if (s->info.stage == MESA_SHADER_FRAGMENT)
+      c->px_cost = px_cost(s);
    if (c->opts->native_integers) {
       NIR_PASS(_, s, nir_shader_alu_pass, inf_cmp_instr,
                nir_metadata_control_flow, NULL);

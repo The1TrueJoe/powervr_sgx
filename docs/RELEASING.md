@@ -58,11 +58,43 @@ GitHub doesn't keep a `~` in a file name, so the release files carry a `.`
 there (`powervr-sgx-firmware_0.2.0.rc1_all.deb`). `SHA256SUMS` lists those names,
 and the package inside still says `0.2.0~rc1`.
 
+## What each version means
+
+- **Minor versions (0.4.0, 0.5.0)** mark big milestones or architectural changes.
+  0.4.0 is OpenGL 3.2 on the SGX545 and the `.usse` toolchain. A new minor version
+  needs a change of that size: a new firmware or uAPI architecture, or a milestone such
+  as a new GL version on a supported core.
+- **Patch versions (0.4.1, 0.4.2)** carry fixes, speedups, and new cores. A core that
+  reaches experimental (the SGX535's first frames, the SGX544's OpenGL ES 2.0) ships in
+  the next patch release, and the notes say so.
+- **1.0.0** comes once the `.usse` format and the uAPI are settled.
+
+## One command
+
+Once the notes are on the branch (step 0 below), `cut-release` does steps 1 and 2 and, for a patch
+release, publishes:
+
+```bash
+gh workflow run cut-release.yml -f version=0.3.2 -f branch=release/v0.3
+```
+
+It checks `docs/releases/v<version>.md` (no TODO) and the `docs/data/releases.json` row, rehearses
+with `release.yml` as `<version>~rc0`, tags the rehearsed commit, waits for the `release` run and for
+`release-status` to confirm the draft against `SHA256SUMS`, then publishes a patch release (x.y.Z),
+which starts `apt-repo`. A minor or major release (x.y.0) stays a draft: step 3 is a person's. The tag
+and the publish use the `AUTOMERGE_TOKEN` secret, because a tag or release made with Actions' own token
+starts no workflows. If it stops, the run's summary says where; a rehearsal that fails tags nothing.
+
 ## Steps
 
 0. Put the notes in `docs/releases/v<version>.md` on `dev`; the tag's draft takes them.
    A draft of the notes carries a "Draft" note and **TODO** lines while work is still
    landing: none may be left when you tag.
+   Add the release's row to `docs/data/releases.json` (its API level and, after a whole
+   sweep, the tests each suite passed), and move `next` on; the site's checks fail while a
+   published note has no row. The website's charts read it; a feature that lands changes
+   its row in `docs/data/features.json`, the board lab's captures fill the gallery on their
+   own, and nothing under `site/` needs editing ([site/README.md](../site/README.md)).
    Then merge `dev` into `main` with a merge commit, so `main`'s tree is `dev`'s. Releases
    are cut on `main`. Open the pull request from a branch cut from `dev`, such as
    `release-merge/v<version>`, never from `dev` itself: the repository deletes a pull
@@ -96,23 +128,29 @@ and the package inside still says `0.2.0~rc1`.
    fix for an older series can still go that way: start `release/vX.Y` from the series'
    last tag, merge or cherry-pick the fix, rehearse and tag there.
 
-2. Wait for the `release` run to finish. The kernel build takes several hours.
-3. On the Releases page, check the draft: its fourteen files (the kernel image and headers
-   for amd64 and i386, `powervr-sgx-firmware` and the transitional `sgx545-firmware`,
-   Mesa and the `powervr-sgx` metapackage for amd64 and i386, `powervr-sgx-dkms`,
-   `powervr-sgx-video` for amd64 and i386, and `SHA256SUMS`), and that
-   `SHA256SUMS` checks against a plain download:
+2. The `release` run takes several hours (the kernel build). Don't watch it: when it
+   finishes, `release-status` downloads the draft as a user would, checks every file against
+   `SHA256SUMS`, and posts the result as the `release/draft` status on the tag's commit.
+   Read the statuses once:
 
    ```bash
-   gh release download v0.1.0 --repo The1TrueJoe/powervr_sgx --dir /tmp/v0.1.0 && (cd /tmp/v0.1.0 && sha256sum -c SHA256SUMS)
+   gh api repos/The1TrueJoe/powervr_sgx/commits/v0.1.0/status --jq '.statuses[] | select(.context | startswith("release/")) | "\(.context) \(.state): \(.description)"'
    ```
+
+3. With `release/draft` green, check on the Releases page that the draft has its fourteen
+   files (the kernel image and headers for amd64 and i386, `powervr-sgx-firmware` and the
+   transitional `sgx545-firmware`, Mesa and the `powervr-sgx` metapackage for amd64 and i386,
+   `powervr-sgx-dkms`, `powervr-sgx-video` for amd64 and i386, and `SHA256SUMS`).
 
    The workflow writes short generic notes. Replace them with the release's own notes
    (what changed, what was tested, the known issues), then publish it. Name contributors by
    their GitHub login with an `@` (`@andrewd207`), so the release links and credits them.
 4. Publishing starts `apt-repo`. When it finishes, the repository is live, and
    `sudo apt update` on a machine set up as in `docs/INSTALL.md` sees the new versions.
-   Check that the served index has them:
+   `apt-smoke` then runs on its own: it installs the release from the live repository on
+   amd64 and i386, checks every `SHA256SUMS` entry against the served files, and posts
+   `release/apt-smoke` on the tag's commit (the same command as above reads it). To check
+   the served index by hand:
 
    ```bash
    curl -fsS https://telaak.dev/powervr_sgx/dists/trixie/main/binary-amd64/Packages | grep ^Version:

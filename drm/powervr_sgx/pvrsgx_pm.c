@@ -3,6 +3,8 @@
 
 #include <drm/drm_print.h>
 
+#include <linux/module.h>
+#include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 
 #include "pvrsgx_ccb.h"
@@ -19,6 +21,27 @@
  * run_job until it leaves the active list.
  */
 #define AUTOSUSPEND_MS	500
+
+/*
+ * A device tree SGX544's idle time before it powers off: the microkernel stops,
+ * the glue gates the clocks and the power domain goes off; the next job powers
+ * it up again with a full start. Negative keeps it awake from probe to remove.
+ */
+#define IDLE_SUSPEND_MS_DEFAULT	100
+#define IDLE_SUSPEND_NEVER(ms)	((ms) < 0)
+static int idle_suspend_ms = IDLE_SUSPEND_MS_DEFAULT;
+module_param(idle_suspend_ms, int, 0444);
+MODULE_PARM_DESC(idle_suspend_ms, "SGX544 on device tree SoCs: idle milliseconds before the GPU powers off (microkernel stopped, clocks gated, domain off); negative keeps it on (default 100)");
+
+/*
+ * The SGX544 on a device tree SoC (a platform device). The other device tree
+ * cores, PCI and auxiliary ones keep AUTOSUSPEND_MS: the shorter delay has run
+ * on the SGX544 alone.
+ */
+static bool idle_suspend_applies(const struct pvrsgx_device *sdev)
+{
+	return dev_is_platform(sdev->base.dev) && sdev->family->core == PVRSGX_CORE_SGX544;
+}
 
 /*
  * Parts whose graphics island nothing can power back once it is gated
@@ -53,7 +76,9 @@ void pvrsgx_power_init(struct pvrsgx_device *sdev)
 {
 	struct device *dev = sdev->base.dev;
 
-	pm_runtime_set_autosuspend_delay(dev, AUTOSUSPEND_MS);
+	pm_runtime_set_autosuspend_delay(dev, idle_suspend_applies(sdev) &&
+					 !IDLE_SUSPEND_NEVER(idle_suspend_ms) ?
+					 idle_suspend_ms : AUTOSUSPEND_MS);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_mark_last_busy(dev);
 	if (sdev->pdev) {
@@ -63,21 +88,30 @@ void pvrsgx_power_init(struct pvrsgx_device *sdev)
 		 * so on these parts runtime PM stays forbidden, as the PCI core
 		 * left it: no idle stop, no microkernel stop, and power/control
 		 * reads "on" for userspace to see. pvrsgx_runtime_suspend()
-		 * still refuses if it is allowed by hand.
+		 * still refuses if it is allowed by hand. The SGX535 stays
+		 * awake too: its power-off and resume are untried.
 		 */
-		if (!island_always_on(sdev))
+		if (!island_always_on(sdev) && sdev->family->core != PVRSGX_CORE_SGX535)
 			pm_runtime_allow(dev);
 	} else {
 		pm_runtime_set_active(dev);
 		pm_runtime_enable(dev);
 		/*
 		 * A single-context core is still in bring-up: its power-off and
-		 * the state loss of a suspend are untested, so it stays awake.
+		 * the state loss of a suspend are untested, so it stays awake. So
+		 * does a device tree SGX544 when idle_suspend_ms is negative.
 		 */
-		if (pvrsgx_core_single_context(sdev->family)) {
+		if (pvrsgx_core_single_context(sdev->family) ||
+		    (idle_suspend_applies(sdev) && IDLE_SUSPEND_NEVER(idle_suspend_ms))) {
 			pm_runtime_get_noresume(dev);
 			sdev->pm_pinned = true;
 		}
+		/*
+		 * Nothing has asked for an idle check yet: without this the GPU
+		 * stays up from the load until the first job ends.
+		 */
+		if (!sdev->pm_pinned)
+			pm_request_autosuspend(dev);
 	}
 }
 
@@ -108,13 +142,21 @@ static int pvrsgx_runtime_suspend(struct device *dev)
 {
 	struct pvrsgx_device *sdev = dev_get_drvdata(dev);
 
+	/* None while a device is only being identified (pvrsgx_of.c). */
+	if (!sdev)
+		return 0;
 	/* Forbidden in pvrsgx_power_init(); allowed by hand, a stop would gate the island. */
 	if (island_always_on(sdev))
 		return -EBUSY;
 	/* Lost too: after a failed start the clocks are still on (fw_stop's second branch). */
 	mutex_lock(&sdev->reset_lock);
-	pvrsgx_fw_stop(sdev);
+	if (sdev->hw_only)
+		pvrsgx_hw_stop(sdev);
+	else
+		pvrsgx_fw_stop(sdev);
 	mutex_unlock(&sdev->reset_lock);
+	/* A device tree SoC's own GPU clocks and reset, if it has them; the domain follows. */
+	pvrsgx_of_power_off(sdev);
 	/*
 	 * Power-off resets the BIF: no cached walk can reach retired mappings.
 	 * Drain waiters here rather than waiting for unrelated future GPU work.
@@ -128,10 +170,20 @@ static int pvrsgx_runtime_suspend(struct device *dev)
 static int pvrsgx_runtime_resume(struct device *dev)
 {
 	struct pvrsgx_device *sdev = dev_get_drvdata(dev);
+	int err;
 
+	if (!sdev)
+		return 0;
+	err = pvrsgx_of_power_on(sdev);
+	if (err)
+		return err;
 	/* A failed start loses the device: run_job then fails every job with -EIO. */
 	mutex_lock(&sdev->reset_lock);
-	if (!sdev->lost && pvrsgx_fw_restart(sdev)) {
+	if (sdev->hw_only) {
+		/* The whole power-up order again: nothing survives a power-off. */
+		if (!sdev->lost)
+			pvrsgx_hw_start(sdev);
+	} else if (!sdev->lost && pvrsgx_fw_restart(sdev)) {
 		drm_err(&sdev->base, "microkernel did not start on resume: device lost\n");
 		pvrsgx_fw_stop(sdev);
 		sdev->lost = true;
@@ -164,12 +216,14 @@ static int pvrsgx_suspend(struct device *dev)
 		return -EBUSY;
 	}
 
-	err = pvrsgx_job_quiesce(sdev);
-
-	if (err)
-		return err;
+	/* A bring-up core runs no jobs. */
+	if (!sdev->hw_only) {
+		err = pvrsgx_job_quiesce(sdev);
+		if (err)
+			return err;
+	}
 	err = pm_runtime_force_suspend(dev);
-	if (err)
+	if (err && !sdev->hw_only)
 		pvrsgx_job_unquiesce(sdev);
 	return err;
 }
@@ -184,7 +238,8 @@ static int pvrsgx_resume(struct device *dev)
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	sdev->renders_at_power_up = sdev->renders_done;
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
-	pvrsgx_job_unquiesce(sdev);
+	if (!sdev->hw_only)
+		pvrsgx_job_unquiesce(sdev);
 	return err;
 }
 

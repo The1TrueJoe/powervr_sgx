@@ -10,6 +10,8 @@
 #include <linux/list.h>
 #include <linux/types.h>
 
+#include "pvrsgx_gputime.h"
+#include "pvrsgx_kobj.h"
 #include "pvrsgx_render.h"
 #include "pvrsgx_transfer.h"
 
@@ -66,6 +68,8 @@ struct pvrsgx_context {
 	struct pvrsgx_render_ctx *render;
 	/** @transfer: The firmware half of a transfer context, else NULL. */
 	struct pvrsgx_transfer_ctx *transfer;
+	/** @kobjs: Its jobs' idle kernel objects, for its next jobs. */
+	struct pvrsgx_kobj_cache kobjs;
 };
 
 struct pvrsgx_signal {
@@ -105,6 +109,8 @@ struct pvrsgx_job {
 	struct dma_fence *hw_fence_mem;
 	/** @start_ns: When run_job sent it to the microkernel. */
 	u64 start_ns;
+	/** @gputime: The job's GPU timing sample state while it runs. */
+	struct pvrsgx_gputime_job gputime;
 	/** @ccb_seq: Kernel CCB command that carries the job. */
 	u64 ccb_seq;
 	/** @noops_before: pvrsgx_device.noops_sent once the job was sent. */
@@ -116,6 +122,11 @@ struct pvrsgx_job {
 	u32 progress[PVRSGX_JOB_PROGRESS_WORDS];
 	/** @sent_in_part: Some of its kicks never reached the microkernel. */
 	bool sent_in_part;
+	/**
+	 * @ta_failed: Its TA pass never finished, so nothing of it reached the
+	 * microkernel and the reset that follows fails it (pvrsgx_run_job).
+	 */
+	bool ta_failed;
 	/** @node: In pvrsgx_device.active while on the GPU. */
 	struct list_head node;
 	/**
@@ -151,5 +162,8 @@ int pvrsgx_ioctl_create_context(struct drm_device *drm, void *data, struct drm_f
 int pvrsgx_ioctl_destroy_context(struct drm_device *drm, void *data, struct drm_file *file);
 int pvrsgx_ioctl_get_context_state(struct drm_device *drm, void *data, struct drm_file *file);
 int pvrsgx_ioctl_submit_jobs(struct drm_device *drm, void *data, struct drm_file *file);
+
+/* Whether a job is on the GPU now. */
+bool pvrsgx_job_gpu_busy(struct pvrsgx_device *sdev);
 
 #endif /* PVRSGX_JOB_H */

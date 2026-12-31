@@ -1,7 +1,8 @@
 # docs
 
-What the SGX545 does, as learned by tracing the DDK and proving each finding on a CE5300 board.
-Each document tags its claims by evidence: encoder or DDK code, capture diffs, or hardware.
+What the SGX545 does, as learned from the stock driver running as a black box and proving each finding on a CE5300 board.
+Each document tags its claims by evidence: the stock compiler's output, capture diffs, or hardware.
+Where the code and the facts came from: [PROVENANCE.md](PROVENANCE.md).
 The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 
 ## Using it
@@ -48,6 +49,7 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 | Document | Covers |
 |---|---|
 | [DRM-DRIVER.md](DRM-DRIVER.md) | `powervr_sgx`, the DRM render driver: how it boots the GPU and runs submitted jobs |
+| [KERNELS.md](KERNELS.md) | The kernels the driver runs on (Linux 6.8 or newer), the API changes the out-of-tree build bridges, and why Cedarview needs our kernel |
 | [WINSYS.md](WINSYS.md) | The Mesa winsys: one frame recorder over two kernel drivers |
 | [UKERNEL.md](UKERNEL.md) | The open USSE microkernel: what it does on the GPU and how the host talks to it |
 | [USSE-FORMAT.md](USSE-FORMAT.md) | The `.usse` firmware file the driver loads: format 1, its header, tables, checks and versioning |
@@ -62,6 +64,7 @@ The project site renders these same files: https://telaak.dev/powervr_sgx/docs/
 
 | Document | Covers |
 |---|---|
+| [PROVENANCE.md](PROVENANCE.md) | Who wrote what, where the hardware facts came from, and what is not here |
 | [UPSTREAM-READINESS.md](UPSTREAM-READINESS.md) | What has to be true before the stack goes to upstream review |
 | [COMPILER-UPSTREAM.md](COMPILER-UPSTREAM.md) | The shader compiler checked against Mesa's expectations |
 | [DRIVER-UPSTREAM.md](DRIVER-UPSTREAM.md) | The gallium driver and winsys checked the same way |

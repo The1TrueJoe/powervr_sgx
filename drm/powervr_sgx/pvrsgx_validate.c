@@ -139,9 +139,9 @@ int pvrsgx_validate_job(struct pvrsgx_device *sdev, struct pvrsgx_job *job)
  * zero. A 32-bit CPU stores halves: the low halves go first, so a fetch in
  * between sees a word with its high half zero, which the scan checked too.
  */
-static void code_write(struct iosys_map *map, u64 offset, const u64 *src, u32 n)
+static void code_write(void *at, const u64 *src, u32 n)
 {
-	u64 *dst = map->vaddr + offset;
+	u64 *dst = at;
 
 	if (IS_ENABLED(CONFIG_64BIT)) {
 		for (u32 i = 0; i < n; i++)
@@ -187,7 +187,7 @@ int pvrsgx_ioctl_upload_code(struct drm_device *drm, void *data, struct drm_file
 	struct pvrsgx_device *sdev = to_pvrsgx_device(drm);
 	struct drm_gem_object *obj;
 	struct pvrsgx_bo *bo;
-	struct iosys_map map;
+	struct pvrsgx_gem_range range;
 	u64 end, *buf;
 	enum pvrsgx_usse_refusal why;
 	s64 bad, place;
@@ -228,12 +228,21 @@ int pvrsgx_ioctl_upload_code(struct drm_device *drm, void *data, struct drm_file
 		goto out_unlock;
 	}
 	place = code_place_mapped(obj);
-	bad = pvrsgx_usse_scan(sdev->family->isa, buf, args->size / 8, args->offset / 8,
-			       obj->size / 8, place, BIT(pvrsgx_heaps(sdev)->usse_window_log2 - 3),
-			       &abs, &why);
-	if (bad < 0)
-		bad = scan_halves(sdev, buf, args->size / 8, args->offset / 8, obj->size / 8,
-				  place, &why);
+	if (sdev->family->isa == PVRSGX_ISA_USSE2 && sdev->family->unisolated) {
+		/*
+		 * Bring-up: no USSE2 form table exists, so the code goes in
+		 * unchecked and the client can reach anything the GPU can.
+		 */
+		drm_warn_once(drm, "USSE2 code is not validated\n");
+		bad = -1;
+	} else {
+		bad = pvrsgx_usse_scan(sdev->family->isa, buf, args->size / 8, args->offset / 8,
+				       obj->size / 8, place,
+				       BIT(pvrsgx_heaps(sdev)->usse_window_log2 - 3), &abs, &why);
+		if (bad < 0)
+			bad = scan_halves(sdev, buf, args->size / 8, args->offset / 8,
+					  obj->size / 8, place, &why);
+	}
 	if (bad == -ENOMEM) {
 		err = -ENOMEM;
 		goto out_unlock;
@@ -250,11 +259,12 @@ int pvrsgx_ioctl_upload_code(struct drm_device *drm, void *data, struct drm_file
 		err = -EINVAL;
 		goto out_unlock;
 	}
-	err = pvrsgx_gem_vmap_locked(&bo->base.base, &map);
+	/* through a mapping of only the pages written: a whole one costs per page of the object */
+	err = pvrsgx_gem_vmap_range_locked(obj, args->offset, args->size, &range);
 	if (err)
 		goto out_unlock;
-	code_write(&map, args->offset, buf, args->size / 8);
-	pvrsgx_gem_vunmap_locked(&bo->base.base, &map);
+	code_write(range.cpu, buf, args->size / 8);
+	pvrsgx_gem_vunmap_range_locked(obj, &range);
 	bo->code_end = max(bo->code_end, end);
 	if (abs) {
 		bo->code_abs = true;

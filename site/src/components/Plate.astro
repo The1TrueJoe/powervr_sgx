@@ -1,0 +1,35 @@
+---
+// SPDX-License-Identifier: MIT
+// A figure as a plate: an inked frame with a title bar, the figure, its
+// caption, and (for a chart) the numbers behind it under "Show the numbers".
+interface Props {
+	n?: number | string;
+	title: string;
+	meta?: string;
+	flush?: boolean;
+	class?: string;
+}
+const { n, title, meta, flush = false, class: cls = '' } = Astro.props;
+const withTable = Astro.slots.has('table');
+const hasCaption = Astro.slots.has('caption');
+---
+
+<figure class={`plate ${cls}`}>
+	<div class="plate-bar">
+		{n !== undefined && <span class="plate-num">Fig. {n}</span>}
+		<span class="plate-title">{title}</span>
+		{meta && <span class="plate-meta">{meta}</span>}
+	</div>
+	<div class={`plate-body${flush ? ' flush' : ''}`}><slot /></div>
+	{hasCaption && <figcaption><slot name="caption" /></figcaption>}
+	{
+		withTable && (
+			<details class="plate-data">
+				<summary>Show the numbers</summary>
+				<div class="table-scroll">
+					<slot name="table" />
+				</div>
+			</details>
+		)
+	}
+</figure>

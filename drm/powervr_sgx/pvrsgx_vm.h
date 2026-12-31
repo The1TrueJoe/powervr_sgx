@@ -52,6 +52,10 @@ struct pvrsgx_vm {
 	struct work_struct put_work;
 	/** @probe_va0: Bring-up probe (SGX530, probe_va0): a page at device address 0. */
 	struct pvrsgx_kmem *probe_va0;
+	/** @kobjs: Kernel objects holding a reference (pvrsgx_kobj.vm), for the unload's report. */
+	atomic_t kobjs;
+	/** @live_node: In &pvrsgx_device.vm_list until the VM is freed. */
+	struct list_head live_node;
 };
 
 struct pvrsgx_vm *pvrsgx_vm_create(struct pvrsgx_device *sdev);
@@ -62,6 +66,7 @@ void pvrsgx_vm_user_put(struct pvrsgx_vm *vm);
 struct dma_resv *pvrsgx_vm_resv(struct pvrsgx_vm *vm);
 struct pvrsgx_vm *pvrsgx_vm_lookup_user(struct pvrsgx_file *sfile, u32 handle);
 void pvrsgx_vm_destroy_all(struct pvrsgx_file *sfile);
+void pvrsgx_vm_report(struct pvrsgx_device *sdev);
 int pvrsgx_heap_find(const struct pvrsgx_device *sdev, u64 addr, u64 size);
 
 int pvrsgx_ioctl_create_vm_context(struct drm_device *drm, void *data, struct drm_file *file);

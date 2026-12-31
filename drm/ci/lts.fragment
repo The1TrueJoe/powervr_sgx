@@ -1,0 +1,18 @@
+# The longterm kernels powervr-sgx-lts.yml builds powervr_sgx against: on top
+# of tinyconfig, what the driver needs and the code it builds with, and the
+# helpers it selects in tree as modules, as distribution kernels have them
+# (PVRSGX_LTS_HELPERS, which drm/ci/lts-kernel.sh adds to this tree only).
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+CONFIG_PCI=y
+CONFIG_PM=y
+CONFIG_DEBUG_FS=y
+CONFIG_SHMEM=y
+CONFIG_DRM=y
+# built in, as distribution kernels have them (the guest loads only the driver)
+CONFIG_FW_LOADER=y
+CONFIG_CRC32=y
+CONFIG_PVRSGX_LTS_HELPERS=m
+# the driver's tracepoints
+CONFIG_FTRACE=y
+CONFIG_ENABLE_DEFAULT_TRACERS=y

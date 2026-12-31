@@ -18,7 +18,7 @@ D=$(cd "$1" && pwd)
 . "$R/mesa/VERSION"
 T=${SGX_MESA_TREE:-}
 if [ -z "$T" ]; then
-	[ -f "$D/mesa-src.tar.xz" ] || curl -sfL -o "$D/mesa-src.tar.xz" "$MESA_URL"
+	[ -f "$D/mesa-src.tar.xz" ] || curl -sfL --retry 5 --retry-all-errors --connect-timeout 30 -o "$D/mesa-src.tar.xz" "$MESA_URL"
 	echo "$MESA_SHA256  $D/mesa-src.tar.xz" | sha256sum -c >/dev/null
 	[ -d "$D/mesa-$MESA_VERSION" ] || tar -C "$D" -xf "$D/mesa-src.tar.xz"
 	T=$D/mesa-$MESA_VERSION

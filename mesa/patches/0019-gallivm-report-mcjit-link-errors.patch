@@ -1,0 +1,62 @@
+gallivm: report a JIT module MCJIT couldn't link
+
+When MCJIT can't resolve one of a module's external symbols, it doesn't
+fail: it records the error, applies none of the module's external
+relocations (the resolved ones included) and returns the code.  The
+first call the code makes into a helper or into libm then jumps to a
+stub that was never filled in.  gallivm never looked at the error, so all
+anyone saw was a segfault in JIT code.  On 32-bit ARM with a statically
+linked compiler runtime, for one, __aeabi_uidiv and the EHABI personality
+routines aren't exported, and every draw module vertex shader crashed
+that way.
+
+Print the error when the function's address is taken.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_init.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_init.c
+@@ -522,6 +522,7 @@
+ 
+    code = LLVMGetPointerToGlobal(gallivm->engine, func);
+    assert(code);
++   lp_report_jit_error(gallivm->engine, func_name);
+    jit_func = pointer_to_func(code);
+ 
+    if (gallivm_debug & GALLIVM_DEBUG_PERF) {
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -703,6 +703,23 @@
+ #endif
+ }
+ 
++/*
++ * MCJIT doesn't fail a module it can't link (an external symbol not found):
++ * it records the error, leaves every external relocation unapplied and
++ * hands out the code.  Report the error, as the code will crash.
++ */
++extern "C" void
++lp_report_jit_error(LLVMExecutionEngineRef EE, const char *func_name)
++{
++   llvm::ExecutionEngine *E = llvm::unwrap(EE);
++
++   if (E->hasError()) {
++      _debug_printf("gallivm: %s: %s\n", func_name,
++                    E->getErrorMessage().c_str());
++      E->clearErrorMessage();
++   }
++}
++
+ using namespace llvm;
+ 
+ class GallivmRunAtExitForStaticDestructors : public SDNode
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.h
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.h
+@@ -96,6 +96,9 @@
+ 
+ void
+ lp_set_module_stack_alignment_override(LLVMModuleRef M, unsigned align);
++
++void
++lp_report_jit_error(LLVMExecutionEngineRef EE, const char *func_name);
+ #ifdef __cplusplus
+ 
+ void

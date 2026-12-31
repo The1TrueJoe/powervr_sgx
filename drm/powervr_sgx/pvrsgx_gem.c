@@ -1,25 +1,158 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright © 2026 Joseph Telaak */
 
+#include <drm/drm_device.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_prime.h>
 #include <drm/drm_print.h>
 #include <drm/drm_vma_manager.h>
 
 #include <linux/dma-buf.h>
+#include <linux/dma-mapping.h>
+#include <linux/dma-resv.h>
 #include <linux/pagemap.h>
+#include <linux/scatterlist.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 
 #include <uapi/drm/powervr_sgx_drm.h>
 
+#include "pvrsgx_cache.h"
 #include "pvrsgx_device.h"
 #include "pvrsgx_drv.h"
 #include "pvrsgx_gem.h"
 
 /* The GPU has 32-bit physical addresses and a 4 GiB address space. */
 #define PVRSGX_BO_MAX_SIZE	SZ_1G
+
+/* The scatterlist hands out one page at a time, so one page is cleaned at a time. */
+#define PVRSGX_BO_ZERO_BATCH	1
+
+/*
+ * Clear an object's pages before a client gets it.
+ *
+ * A code object's contents arrive only through UPLOAD_CODE, one range at a
+ * time (pvrsgx_validate.c), and it cannot be mmap'd, so a client has no way to
+ * write the rest of it: every byte past the ranges it uploaded is whatever the
+ * pages held from the object that had them before. A job whose program or task
+ * reaches past what the client wrote then reads that (sgx544-a31.md, "Stale
+ * state across jobs"). shmem zeroes its pages too; this is the clear the driver
+ * owns, next to the allocation that made them.
+ *
+ * The clear goes through the pages' linear map, which stays cacheable on ARM
+ * (pvrsgx_cache.h), so every page's lines are dirty when the clear ends and the
+ * GPU, which does not snoop the CPU caches, would read the page's old contents.
+ * Each page is written back and invalidated once after the clear, as
+ * pvrsgx_kmem_alloc() does for the pages it allocates. Without that the zeros
+ * never reach memory, and the lines' write-back lands whenever the page is
+ * reclaimed, after the client has written its own code and data through the
+ * write-combined mapping, which it then puts the zeros over.
+ */
+static int pvrsgx_bo_zero(struct device *dev, struct sg_table *sgt)
+{
+	struct sg_page_iter piter;
+	struct page *page;
+	int err;
+
+	for_each_sg_page(sgt->sgl, &piter, sgt->orig_nents, 0) {
+		page = sg_page_iter_page(&piter);
+		memset(page_address(page), 0, PAGE_SIZE);
+		err = pvrsgx_pages_wc(dev, &page, PVRSGX_BO_ZERO_BATCH);
+		if (err)
+			return err;
+	}
+	return 0;
+}
+
+/*
+ * A contiguous object (%DRM_POWERVR_SGX_BO_CONTIGUOUS): its memory from the
+ * contiguous memory area through the DMA API, zeroed there, with its caches
+ * written back by the allocation. The shmem object gets that memory's pages and
+ * sg table now and holds them until the free (pvrsgx_bo_contiguous_free()): the
+ * pages' use count starts at one that no unpin or unmap drops, so the shmem
+ * helpers never ask the object's shmem file for pages. Everything else, the
+ * GPU's mapping (the sg table), the CPU's write-combined mappings and PRIME,
+ * goes through the helpers as for any object. A display controller importing
+ * the dma-buf sees one contiguous range.
+ */
+static int pvrsgx_bo_contiguous(struct drm_device *drm, struct drm_gem_shmem_object *shmem)
+{
+	struct pvrsgx_bo *bo = to_pvrsgx_bo(&shmem->base);
+	size_t size = shmem->base.size;
+	unsigned int n = size >> PAGE_SHIFT;
+	struct sg_table one, *sgt;
+	struct page **pages, *first;
+	int err;
+
+	bo->contig_cpu = dma_alloc_wc(drm->dev, size, &bo->contig_dma, GFP_KERNEL | __GFP_NOWARN);
+	if (!bo->contig_cpu)
+		return -ENOMEM;
+	/* The memory's first page: one entry of the allocation's own sg table. */
+	err = dma_get_sgtable(drm->dev, &one, bo->contig_cpu, bo->contig_dma, size);
+	if (err)
+		goto err_free;
+	first = sg_page(one.sgl);
+	sg_free_table(&one);
+
+	pages = kvmalloc_array(n, sizeof(*pages), GFP_KERNEL);
+	if (!pages) {
+		err = -ENOMEM;
+		goto err_free;
+	}
+	for (unsigned int i = 0; i < n; i++)
+		pages[i] = first + i;
+
+	sgt = drm_prime_pages_to_sg(drm, pages, n);
+	if (IS_ERR(sgt)) {
+		err = PTR_ERR(sgt);
+		goto err_pages;
+	}
+	err = dma_map_sgtable(drm->dev, sgt, DMA_BIDIRECTIONAL, 0);
+	if (err)
+		goto err_sgt;
+
+	dma_resv_lock(shmem->base.resv, NULL);
+	shmem->pages = pages;
+	refcount_set(&shmem->pages_use_count, 1);
+	shmem->sgt = sgt;
+	dma_resv_unlock(shmem->base.resv);
+	return 0;
+
+err_sgt:
+	sg_free_table(sgt);
+	kfree(sgt);
+err_pages:
+	kvfree(pages);
+err_free:
+	dma_free_wc(drm->dev, size, bo->contig_cpu, bo->contig_dma);
+	bo->contig_cpu = NULL;
+	return err;
+}
+
+/*
+ * A contiguous object's memory goes back before the shmem helpers' free, which
+ * then finds no pages or sg table of its own to release.
+ */
+static void pvrsgx_bo_contiguous_free(struct drm_gem_object *obj)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	struct pvrsgx_bo *bo = to_pvrsgx_bo(obj);
+
+	dma_resv_lock(obj->resv, NULL);
+	/* Only the creation's use is left: every pin, vmap and mmap has gone. */
+	drm_WARN_ON(obj->dev, refcount_read(&shmem->pages_use_count) != 1);
+	dma_unmap_sgtable(obj->dev->dev, shmem->sgt, DMA_BIDIRECTIONAL, 0);
+	sg_free_table(shmem->sgt);
+	kfree(shmem->sgt);
+	shmem->sgt = NULL;
+	kvfree(shmem->pages);
+	shmem->pages = NULL;
+	refcount_set(&shmem->pages_use_count, 0);
+	dma_resv_unlock(obj->resv);
+	dma_free_wc(obj->dev->dev, obj->size, bo->contig_cpu, bo->contig_dma);
+	bo->contig_cpu = NULL;
+}
 
 /* A code object's contents are validated: no other way to reach them. */
 static struct dma_buf *pvrsgx_gem_export(struct drm_gem_object *obj, int flags)
@@ -116,6 +249,8 @@ static void pvrsgx_gem_free(struct drm_gem_object *obj)
 
 	if (drm_gem_is_imported(obj) && !iosys_map_is_null(&bo->import_map))
 		dma_buf_vunmap_unlocked(obj->import_attach->dmabuf, &bo->import_map);
+	if (bo->contig_cpu)
+		pvrsgx_bo_contiguous_free(obj);
 	drm_gem_shmem_object_free(obj);
 }
 
@@ -351,6 +486,87 @@ void pvrsgx_gem_vunmap_locked(struct drm_gem_object *obj, struct iosys_map *map)
 		drm_gem_shmem_vunmap_locked(to_drm_gem_shmem_obj(obj), map);
 }
 
+/*
+ * A write-combined kernel mapping of only the pages of an object that hold
+ * [off, off + bytes), with the object's reservation held: r->cpu is where off
+ * is. A mapping of the whole object for a small access costs one page-table
+ * entry per page of the object and, at the unmap, its share of the lazy vmap
+ * purges, which broadcast a TLB flush: for a 7 MiB object, 0.15 to 0.6 ms on
+ * the A31, S4 and Fire. An object that already has a
+ * kernel mapping is reached through it, and one whose pages are not in yet
+ * through a mapping of all of it. pvrsgx_gem_vunmap_range_locked() undoes it.
+ */
+int pvrsgx_gem_vmap_range_locked(struct drm_gem_object *obj, u64 off, size_t bytes,
+				 struct pvrsgx_gem_range *r)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	pgoff_t first = off >> PAGE_SHIFT;
+	unsigned int n;
+	int err;
+
+	dma_resv_assert_held(obj->resv);
+	memset(r, 0, sizeof(*r));
+	if (!bytes || off > obj->size || bytes > obj->size - off)
+		return -EINVAL;
+	if (shmem->vaddr) {
+		r->cpu = shmem->vaddr + off;
+		return 0;
+	}
+	if (!shmem->pages) {
+		err = pvrsgx_gem_vmap_locked(obj, &r->whole);
+		if (err)
+			return err;
+		r->cpu = r->whole.vaddr + off;
+		return 0;
+	}
+	n = ((off + bytes - 1) >> PAGE_SHIFT) - first + 1;
+	r->own = vmap(&shmem->pages[first], n, VM_MAP, pgprot_writecombine(PAGE_KERNEL));
+	if (!r->own)
+		return -ENOMEM;
+	r->cpu = r->own + offset_in_page(off);
+	return 0;
+}
+
+void pvrsgx_gem_vunmap_range_locked(struct drm_gem_object *obj, struct pvrsgx_gem_range *r)
+{
+	if (r->own)
+		vunmap(r->own);
+	else if (!iosys_map_is_null(&r->whole))
+		pvrsgx_gem_vunmap_locked(obj, &r->whole);
+	memset(r, 0, sizeof(*r));
+}
+
+/*
+ * Copy [off, off + bytes) of an object to @dst, through a mapping of only the
+ * pages that hold it (pvrsgx_gem_vmap_range_locked()); an import through its
+ * exporter's mapping.
+ */
+int pvrsgx_gem_read(struct drm_gem_object *obj, u64 off, void *dst, size_t bytes)
+{
+	struct pvrsgx_gem_range r;
+	struct iosys_map map;
+	int err;
+
+	if (!bytes || off > obj->size || bytes > obj->size - off)
+		return -EINVAL;
+	if (drm_gem_is_imported(obj)) {
+		err = drm_gem_vmap(obj, &map);
+		if (err)
+			return err;
+		iosys_map_memcpy_from(dst, &map, off, bytes);
+		drm_gem_vunmap(obj, &map);
+		return 0;
+	}
+	dma_resv_lock(obj->resv, NULL);
+	err = pvrsgx_gem_vmap_range_locked(obj, off, bytes, &r);
+	if (!err) {
+		memcpy(dst, r.cpu, bytes);
+		pvrsgx_gem_vunmap_range_locked(obj, &r);
+	}
+	dma_resv_unlock(obj->resv);
+	return err;
+}
+
 /* The pages' sg table, mapped for the GPU; it stays with the object. */
 struct sg_table *pvrsgx_gem_get_pages_sgt(struct drm_gem_object *obj)
 {
@@ -410,6 +626,9 @@ int pvrsgx_ioctl_create_bo(struct drm_device *drm, void *data, struct drm_file *
 	if ((args->flags & DRM_POWERVR_SGX_BO_CODE) &&
 	    (args->flags & DRM_POWERVR_SGX_BO_ALLOW_CPU_ACCESS))
 		return -EINVAL;
+	if ((args->flags & DRM_POWERVR_SGX_BO_CODE) &&
+	    (args->flags & DRM_POWERVR_SGX_BO_CONTIGUOUS))
+		return -EINVAL;
 
 	if (pvrsgx_bo_pooled()) {
 		struct drm_gem_object *obj = pool_create(drm, args->size);
@@ -426,6 +645,15 @@ int pvrsgx_ioctl_create_bo(struct drm_device *drm, void *data, struct drm_file *
 	if (IS_ERR(shmem))
 		return PTR_ERR(shmem);
 	to_pvrsgx_bo(&shmem->base)->flags = args->flags;
+	if (args->flags & DRM_POWERVR_SGX_BO_CONTIGUOUS) {
+		err = pvrsgx_bo_contiguous(drm, shmem);
+		if (!err)
+			goto handle;
+		/* A request, not a reason to fail: the object is shmem, not scanned out. */
+		dev_warn_ratelimited(drm->dev, "no contiguous memory for a %zu KiB buffer (%d): shmem, which the display can't scan out\n",
+				     shmem->base.size / SZ_1K, err);
+		to_pvrsgx_bo(&shmem->base)->flags &= ~DRM_POWERVR_SGX_BO_CONTIGUOUS;
+	}
 	/* Pages the GPU can address; shmem's RETRY_MAYFAIL and NOWARN stay. */
 	m = shmem->base.filp->f_mapping;
 	mapping_set_gfp_mask(m, (mapping_gfp_mask(m) & ~__GFP_HIGHMEM) | __GFP_DMA32);
@@ -440,8 +668,15 @@ int pvrsgx_ioctl_create_bo(struct drm_device *drm, void *data, struct drm_file *
 			drm_gem_object_put(&shmem->base);
 			return PTR_ERR(sgt);
 		}
+		/* The pages exist now: clear them before any job can read them. */
+		err = pvrsgx_bo_zero(drm->dev, sgt);
+		if (err) {
+			drm_gem_object_put(&shmem->base);
+			return err;
+		}
 	}
 
+handle:
 	err = drm_gem_handle_create(file, &shmem->base, &args->handle);
 	drm_gem_object_put(&shmem->base);
 	return err;
