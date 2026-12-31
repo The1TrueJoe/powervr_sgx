@@ -5096,8 +5096,10 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    struct sgxws_blend epi = {0};
    const struct sgxws_blend *blend = NULL;
    uint32_t query_va = 0;
-   uint32_t fsc[SGXWS_FS_UNIFORM_DWORDS] = {0}, vsc[SGX_MAX_CONSTS] = {0};
-   uint32_t fsk[9 + SGX_MAX_CONSTS] = {0}, tex[PIPE_MAX_SAMPLERS][4];
+   /* (vsc and fsk zeroed only as far as the winsys reads them: 2 KB a draw
+    * otherwise) */
+   uint32_t fsc[SGXWS_FS_UNIFORM_DWORDS] = {0}, vsc[SGX_MAX_CONSTS];
+   uint32_t fsk[9 + SGX_MAX_CONSTS], tex[PIPE_MAX_SAMPLERS][4];
    const void *indices = NULL;
    struct fetch f[PIPE_MAX_ATTRIBS];
    unsigned n_fetch = 1, vertex_dwords = 0;
@@ -5344,6 +5346,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             ctx->xfb_base[b] = ctx->xfb_scratch.va;
          xfb_idle = true;
       }
+      memset(vsc, 0, MIN2(vs->prog.const_dwords, ARRAY_SIZE(vsc)) * 4);
       if (vs->mem_dwords)
          mem_consts(ctx, MESA_SHADER_VERTEX, vs, vsc, 0, &d.vs_mem);
       else
@@ -5435,6 +5438,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          ctx->n_draw_tbos = 0;
          ctx->tbo_failed = false;
       }
+      /* (the words the winsys reads: sec_dwords, 9 at least below) */
+      memset(fsk, 0, MIN2(MAX2(fsp.sec_dwords, 9), ARRAY_SIZE(fsk)) * 4);
       if (fs->mem_dwords)
          mem_consts(ctx, MESA_SHADER_FRAGMENT, fs, fsk, 9, &d.fs_mem);
       else
