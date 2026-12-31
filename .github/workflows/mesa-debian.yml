@@ -49,6 +49,11 @@ on:
 permissions:
   contents: read
 
+# a PR's newer commit cancels its older run; every other run keeps its own group
+concurrency:
+  group: mesa-debian-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   mesa:
     runs-on: ubuntu-24.04
