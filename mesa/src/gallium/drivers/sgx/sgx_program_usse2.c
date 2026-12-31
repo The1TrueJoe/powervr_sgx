@@ -2865,8 +2865,10 @@ sgx544_slices(const struct sgx_context *ctx, const struct sgx_pipe_shader *so,
 /* SGX_DEBUG=specpatch: compile the program twice with probe values of t->sig, its words
  * captured, and keep the template they agree on (sgx_spec_patch.h); the shader is left as it
  * was.  The signature's classes and equality groups decide the probes, so every value set
- * with that signature has the same shape with its literals in the same words. */
-static void
+ * with that signature has the same shape with its literals in the same words. Never inlined: its
+ * ~55 KB frame, in usse2_specialize's, passed the i386 build's 64 KiB -Wframe-larger-than once gcc
+ * chose to inline it, for a path SGX_DEBUG=specpatch alone takes. */
+static ATTRIBUTE_NOINLINE void
 spec_patch_build_for(struct sgx_context *ctx, struct sgx_pipe_shader *so,
                      const struct sgx_usse2_spec *spec, const struct sgx_varyings *fs_vary,
                      struct sgx_spec_patch *t)
