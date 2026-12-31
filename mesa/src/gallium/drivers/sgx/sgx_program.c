@@ -2142,15 +2142,19 @@ cmp_varying(const void *a, const void *b)
  * well; otherwise it keeps one F32 row, as before. */
 #define SGX_GLSL_ES3_VERSION 300 /* GLSL ES 3.00's nir info.glsl_version */
 
+/* flat_floats: a highp flat float splits too (sgx_split_flat_float); not
+ * on a host-tiled core, whose draw gives each corner the provoking vertex's
+ * value and runs no split set (ht_finish_fs) */
 static bool
-split_integer(const nir_shader *nir, const nir_variable *var, bool narrow, bool usse2)
+split_integer(const nir_shader *nir, const nir_variable *var, bool narrow, bool usse2,
+              bool flat_floats)
 {
    const bool ints = !usse2 || (sgx_drv_debug & SGX_DEBUG_NATIVE_INTS) ||
                      (nir->info.glsl_es && nir->info.glsl_version >= SGX_GLSL_ES3_VERSION);
 
    return (narrow ? sgx_split_integer_varying_narrowing(var)
                   : sgx_split_integer_varying(var)) ||
-          (ints && sgx_split_flat_float(var));
+          (ints && flat_floats && sgx_split_flat_float(var));
 }
 
 /* The varyings' sets.  sprite: a fragment shader that reads gl_PointCoord
@@ -2287,7 +2291,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
    for (unsigned i = 0; i < n; i++) {
       unsigned slot = vars[i]->data.location - VARYING_SLOT_VAR0;
 
-      if (!split_integer(nir, vars[i], narrow, pack_shared))
+      if (!split_integer(nir, vars[i], narrow, pack_shared, legacy_flat))
          continue;
       for (unsigned r = 0;
            r < glsl_count_vec4_slots(vars[i]->type, false, false); r++)
@@ -2336,7 +2340,7 @@ assign_varyings_pass(nir_shader *nir, struct sgx_varyings *vary, bool sprite,
       /* highp integers travel as two exact 16-bit rows; lowp/mediump ones
        * are converted to a single F32 dword by the compiler (emit_i2f /
        * emit_f2i) and keep their declared precision */
-      bool split = split_integer(nir, var, narrow, pack_shared);
+      bool split = split_integer(nir, var, narrow, pack_shared, legacy_flat);
       /* a float sharing an integer's slot (another location_frac) is in the
        * slot's first set; one over several such slots would need every
        * other set, which a varying can't say */
@@ -2763,6 +2767,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    memset(p, 0, sizeof(*p));
    memset(slot_of_set, 0xff, sizeof(slot_of_set));
    memset(so->ht_slot, 0xff, sizeof(so->ht_slot));
+   so->ht_flat = 0;
    if (out->stage != MESA_SHADER_FRAGMENT)
       why = "a vertex program";
    else if (out->writes_depth || out->n_code1)
@@ -2777,8 +2782,18 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       const struct sgx_varying *v = &vary->v[i];
       unsigned slot;
 
-      if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
+      unsigned b;
+
+      /* a built-in one (gl_Color, gl_TexCoord[]): the draw finds it by its
+       * own location in the vertex shader's outputs */
+      if (!v->split && sscanf(v->name, SGX_LEGACY_NAME "%u", &b) == 1 &&
+          b < SGX_LEGACY_CLIP) {
+         slot = SGX_HT_SLOT_BUILTIN | legacy_slots[b];
+      } else if (sscanf(v->name, "sgx_v%u", &slot) != 1 || v->split) {
          why = "a built-in varying";
+         if (sgx_drv_debug & SGX_DEBUG_NIR)
+            fprintf(stderr, "sgx: host-tiled program: varying %s%s not run\n", v->name,
+                    v->split ? " (split)" : "");
          break;
       }
       for (unsigned r = 0; r < v->rows && v->set + r < SGX_MAX_SETS; r++)
@@ -2808,7 +2823,7 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          slot_of_set[0] = SGX_HT_SLOT_PNTC;
       if (fragcoord && set < ARRAY_SIZE(set_used))
          slot_of_set[set] = SGX_HT_SLOT_FRAGCOORD;
-      if (it->f16 || it->flat || it->pa != pa ||
+      if (it->f16 || (it->flat && it->sample) || it->pa != pa ||
           (it->sample ? it->proj || it->regs != 1 : it->regs != it->comps)) {
          why = it->sample ? "a projected texture sample" : "an iteration not plain F32";
          break;
@@ -2818,6 +2833,10 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
          why = "more varyings than five sets";
          break;
       }
+      /* flat (a flat-shaded gl_Color): iterated as the others, each corner
+       * given the provoking vertex's values (sgx_draw530.c) */
+      if (it->flat)
+         so->ht_flat |= 1u << set;
       if (it->sample) {
          /* a sample of the set's x and y (the TSP's set 2k): the raw texel
           * into one pa register.  DOUTI b0-3 the sample's set, b8 set, b12-15
@@ -2851,6 +2870,15 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
    int plane = -1;
 
    if (!why && out->discards) {
+      /* with no input, an unread gl_FragCoord set goes first, so the plane
+       * isn't in pa0 */
+      if (!pa && fc_set < ARRAY_SIZE(set_used) && n + 2 <= ARRAY_SIZE(p->douti)) {
+         slot_of_set[fc_set] = SGX_HT_SLOT_FRAGCOORD;
+         last_iter = n;
+         p->douti[n++] = 0x0c00000fu | (2 * fc_set) << 12 | 1u << 22;
+         pa = 2;
+         p->n_sets = MAX2(p->n_sets, 2 * (fc_set + 1));
+      }
       if (!pa)
          why = "a discard with no iterated input";
       else if (n + 1 > ARRAY_SIZE(p->douti))
@@ -2900,6 +2928,8 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       so->dep_sa[k] = SGXWS_HT_SA_BASE + so->ht_n_sa + 4 * k;
    for (unsigned j = 0; j < info->n_deps; j++) {
       so->dep_sampler[info->deps[j].state] = info->deps[j].sampler;
+      /* (smp's LOD mode, b40-41) */
+      so->dep_explicit_lod[info->deps[j].state] = (info->deps[j].smp >> 40 & 3) == 2;
       sa[j] = so->dep_sa[info->deps[j].state];
    }
    so->n_deps = info->n_states;
@@ -8400,10 +8430,11 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
    if (vertex && !screen->core->host_tiled)
       sgx_nir_sanitize_nan_varyings(nir);
    /* (names the variables the way the list does) */
+   /* (no color set on a host-tiled core: its draw makes a set flat) */
    assign_varyings(nir, &vary, false, !screen->core->host_tiled,
                    screen->core->host_tiled || nir->info.separate_shader,
                    screen->core->usse == SGX_USSE2,
-                   screen->core->usse != SGX_USSE2);
+                   screen->core->usse != SGX_USSE2 && !screen->core->host_tiled);
    vary.n_sum = n_sum;
    memcpy(vary.sum, sums, n_sum * sizeof(sums[0]));
    bool sprite = fs_vary && fs_vary->point_size;
@@ -9624,17 +9655,14 @@ sgx_create_shader_state(struct pipe_context *pctx,
       if (!fixed && so->ht_why)
          fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n",
                  so->ht_why);
-      /* (kept for an NPOT cube's variant, sgx_fs_for_ht) */
-      bool cube = false;
-
-      nir_foreach_uniform_variable (var, ht_fs)
-         cube |= glsl_type_is_sampler(glsl_without_array(var->type)) &&
-                 glsl_get_sampler_dim(glsl_without_array(var->type)) ==
-                    GLSL_SAMPLER_DIM_CUBE;
-      if (cube)
+      /* The views and mip filters decide the program for depth and
+       * cube reads at draw time (sgx_fs_for_ht). */
+      if (!BITSET_IS_EMPTY(ht_fs->info.textures_used)) {
+         so->dep_lod_units = dep_lod_units(ht_fs, false);
          so->ht_nir = ht_fs;
-      else
+      } else {
          ralloc_free(ht_fs);
+      }
    }
 
    if ((sgx_drv_debug & SGX_DEBUG_NIR) || (!so->kind && !ctx->warned_shader)) {
@@ -9845,455 +9873,460 @@ sgx_es2_mag_unit(const struct pipe_sampler_state *s)
           s->min_img_filter == PIPE_TEX_FILTER_NEAREST && s->min_mip_filter != PIPE_TEX_MIPFILTER_NONE;
 }
 
-/* false when every unit reads as a variant-free program does; dep_lod the
- * units an implicit-LOD dependent sample reads (dep_lod_units) */
-static bool
-tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool ints,
-           struct pipe_sampler_view *const *views,
-           struct pipe_sampler_state *const *samplers, struct tex_key *k)
+/* the flags one unit sets for the key's end (tex_key_finish) */
+struct tex_flags {
+   bool any_swz, any_buf, any_cmp, any_compare, host_tiled;
+};
+
+/* what view v and its sampler add to a key at unit: that unit's bits and
+ * entries only, which no other unit's reads (tex_key_of) */
+static void
+tex_unit_key(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units,
+             bool ints, const struct pipe_sampler_view *v,
+             struct pipe_sampler_state *const *samplers, unsigned unit,
+             struct tex_key *k, struct tex_flags *f)
 {
-   bool any_swz = false, any_buf = false, any_cmp = false, host_tiled = false;
-   unsigned unit;
+   /* a buffer texture: its format, which texelFetch unpacks (lower_tbo) */
+   if (v->target == PIPE_BUFFER) {
+      if (sgx_tbo_format(v->format))
+         k->buf_fmt[unit] = v->format;
+      f->any_buf = true;
+      return;
+   }
+   /* dev never took a volume through the plane paths on the host-tiled
+    * core; read it directly (the local host_tiled is only assigned in
+    * the depth block) as bgr565_swap does */
+   bool host = sgx_screen(v->texture->screen)->core->host_tiled;
+   /* an sRGB unit the TPU filters from its decoded copy: no decode in
+    * the program, two planes read dependently (tex_srgb16) */
+   bool s16 = nir->info.stage == MESA_SHADER_FRAGMENT &&
+              sgx_tex_srgb16(v, samplers[unit]);
+   if (s16)
+      k->srgb16 |= 1u << unit;
+   /* a 16-bit norm texture's copy: the TPU filters it, so none of the F32
+    * planes' paths (one plane for R16 and RG16; snorm16 halves) */
+   bool n16 = s16 && sgx_tex_n16_planes(v->texture->format);
+   if (n16 && sgx_tex_n16_planes(v->texture->format) == 1)
+      k->n16_one |= 1u << unit;
+   if (n16 && util_format_is_snorm(v->texture->format))
+      k->n16_snorm |= 1u << unit;
+   /* its planes the PDS's when a varying is the coordinate (tex_n16_pds;
+    * SGX_NO_N16_PDS=1: the program's, dependent) */
+   if (n16 && !host && unit < SGX_N16_PLANE1_UNIT - 1 &&
+       !debug_get_option_sgx_no_n16_pds())
+      k->n16_pds |= 1u << unit;
+   /* mipmapped: lower_dep_lod's units, and an RG32 / RGBA32 one, whose
+    * planes are read dependently (tex_r32x2 / x4), or a decoded copy's.
+    * A 2D array's without a mip filter too when MIN and MAG differ: the
+    * LOD still picks the filter, and the TPU's from a partly covered
+    * quad picks MAG where the pixel is minified (dEQP-GLES3
+    * 2d_array.combinations linear_nearest_* and nearest_linear_*).  Only
+    * a 2D array's: the cases measured */
+   const struct pipe_sampler_state *ds = samplers[unit];
+   bool half = sgx_tex_half_pairs(v->texture->format);
+   if (((dep_lod >> unit & 1) || sgx_tex_raw32(v->format) > 1 || s16 ||
+        half) &&
+       ds &&
+       ((ds->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+         v->u.tex.last_level > v->u.tex.first_level) ||
+        (v->target == PIPE_TEXTURE_2D_ARRAY &&
+         ds->min_img_filter != ds->mag_img_filter)))
+      k->dep_mip |= 1u << unit;
+   /* a LOD bias or clamp: lower_lod_ctl's units */
+   if (unit < SGX_K_LOD_UNITS && lod_ctl_unit(v, samplers[unit]))
+      k->lod_ctl |= 1u << unit;
+   /* a texel offset in a mipmapped view: in texels of the level read,
+    * which the program picks from lower_lod_ctl's LOD (lower_offset_level) */
+   if (ints && (ofs_units >> unit & 1) && unit < SGX_K_LOD_UNITS &&
+       samplers[unit] &&
+       samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+       v->u.tex.last_level > v->u.tex.first_level) {
+      k->lod_ctl |= 1u << unit;
+      k->ofs |= 1u << unit;
+      if (samplers[unit]->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
+         k->ofs_lin |= 1u << unit;
+   }
+   /* a LINEAR magnifier with a NEAREST in-level minifier and a mipmap
+    * mode: a level-0 explicit LOD magnifies (lower_es2_mag).  ES 2.0 only:
+    * ES 3.0 takes the minification filter at that LOD (GLES 3.0 section
+    * 3.8.10), and dEQP's reference uses lodThreshold = 0 there rather
+    * than 0.5.  st copies ctx->Texture.CubeMapSeamless, which Mesa sets
+    * from _mesa_is_gles3(), into every pipe sampler's seamless_cube_map,
+    * so the driver has the context's API without a core-Mesa change (a
+    * desktop context with GL_TEXTURE_CUBE_MAP_SEAMLESS on reads as
+    * ES 3.0 here). */
+   if (nir->info.stage == MESA_SHADER_VERTEX && sgx_es2_mag_unit(samplers[unit]))
+      k->es2_mag |= 1u << unit;
+   /* a seamless cube sampled LINEAR: filtered across the faces in the
+    * program (lower_seamless_cube); a view of a texel format the TPU
+    * samples (the planar, sRGB and depth ones have their own paths).
+    * One from a later BASE_LEVEL works out its base level from the
+    * state words (integers) */
+   const struct pipe_sampler_state *seam = samplers[unit];
+   if (seam && seam->seamless_cube_map && v->target == PIPE_TEXTURE_CUBE &&
+       unit < SGX_K_TEXSIZE_UNITS &&
+       (!v->u.tex.first_level || (ints && unit < SGX_K_SIZE_UNITS)) &&
+       (seam->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
+        seam->min_img_filter == PIPE_TEX_FILTER_LINEAR) &&
+       !sgx_tex_raw32(v->format) && !util_format_is_srgb(v->format) &&
+       !util_format_is_depth_or_stencil(v->format)) {
+      k->seamless |= 1u << unit;
+      k->seam_filt[unit] = seam_filt_of(v, seam);
+      if (v->u.tex.first_level)
+         k->seam_base |= 1u << unit;
+   }
+   /* an NPOT cube (sgx_tex_npot_cube), any filter: the seamless filter's
+    * taps at lower_lod_ctl's LOD, each then a read of its level's atlas
+    * (sgx_lower_npot_cube).  The fragment program only (the draw skips the
+    * rest), a level-0 view.  sRGB decoded after the read (nir_lower_tex's
+    * lower_srgb), but not one filtered in four taps (lower_srgb_filter) */
+   if (ints && nir->info.stage == MESA_SHADER_FRAGMENT && seam &&
+       v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture) &&
+       !v->u.tex.first_level && !sgx_tex_srgb_taps(v, seam) &&
+       unit < SGX_K_NPOT_UNITS && unit < SGX_K_LOD_UNITS &&
+       unit < SGX_K_TEXSIZE_UNITS && unit < SGX_K_SIZE_UNITS) {
+      k->npot_cube |= 1u << unit;
+      if (sgx_tex_word32(v->format) && !sgx_tex_word_chain(v->texture))
+         k->cube_strided |= 1u << unit;
+      k->lod_ctl |= 1u << unit;
+      k->seamless |= 1u << unit;
+      k->seam_filt[unit] = seam_filt_of(v, seam);
+   }
+   /* levels the program picks (npot_levels, after lower_lod_ctl's LOD;
+    * its state in temporaries needs the native integers).  An array's
+    * layer state lives in the fragment program only: a vertex sample
+    * keeps the old path (a mipmapped array sampled there already fails,
+    * and building its state here crashes the compiler). */
+   if (ints && unit < SGX_K_NPOT_UNITS && unit < SGX_K_LOD_UNITS &&
+       !(v->texture->target == PIPE_TEXTURE_2D_ARRAY &&
+         nir->info.stage != MESA_SHADER_FRAGMENT) &&
+       sgx_tex_level_select(v, samplers[unit])) {
+      k->lod_ctl |= 1u << unit;
+      k->npot |= 1u << unit;
+      if (samplers[unit]->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
+         k->npot_lin |= 1u << unit;
+   }
+   if (util_format_is_srgb(v->format) && !s16) {
+      const struct pipe_sampler_state *ss = samplers[unit];
 
-   memset(k, 0, sizeof(*k));
-   BITSET_FOREACH_SET (unit, nir->info.textures_used, PIPE_MAX_SAMPLERS) {
-      const struct pipe_sampler_view *v = views[unit];
-
-      if (!v)
-         continue;
-      /* a buffer texture: its format, which texelFetch unpacks (lower_tbo) */
-      if (v->target == PIPE_BUFFER) {
-         if (sgx_tbo_format(v->format))
-            k->buf_fmt[unit] = v->format;
-         any_buf = true;
-         continue;
-      }
-      /* dev never took a volume through the plane paths on the host-tiled
-       * core; read it directly (the local host_tiled is only assigned in
-       * the depth block) as bgr565_swap does */
-      bool host = sgx_screen(v->texture->screen)->core->host_tiled;
-      /* an sRGB unit the TPU filters from its decoded copy: no decode in
-       * the program, two planes read dependently (tex_srgb16) */
-      bool s16 = nir->info.stage == MESA_SHADER_FRAGMENT &&
-                 sgx_tex_srgb16(v, samplers[unit]);
-      if (s16)
-         k->srgb16 |= 1u << unit;
-      /* a 16-bit norm texture's copy: the TPU filters it, so none of the F32
-       * planes' paths (one plane for R16 and RG16; snorm16 halves) */
-      bool n16 = s16 && sgx_tex_n16_planes(v->texture->format);
-      if (n16 && sgx_tex_n16_planes(v->texture->format) == 1)
-         k->n16_one |= 1u << unit;
-      if (n16 && util_format_is_snorm(v->texture->format))
-         k->n16_snorm |= 1u << unit;
-      /* its planes the PDS's when a varying is the coordinate (tex_n16_pds;
-       * SGX_NO_N16_PDS=1: the program's, dependent) */
-      if (n16 && !host && unit < SGX_N16_PLANE1_UNIT - 1 &&
-          !debug_get_option_sgx_no_n16_pds())
-         k->n16_pds |= 1u << unit;
-      /* mipmapped: lower_dep_lod's units, and an RG32 / RGBA32 one, whose
-       * planes are read dependently (tex_r32x2 / x4), or a decoded copy's.
-       * A 2D array's without a mip filter too when MIN and MAG differ: the
-       * LOD still picks the filter, and the TPU's from a partly covered
-       * quad picks MAG where the pixel is minified (dEQP-GLES3
-       * 2d_array.combinations linear_nearest_* and nearest_linear_*).  Only
-       * a 2D array's: the cases measured */
-      const struct pipe_sampler_state *ds = samplers[unit];
-      bool half = sgx_tex_half_pairs(v->texture->format);
-      if (((dep_lod >> unit & 1) || sgx_tex_raw32(v->format) > 1 || s16 ||
-           half) &&
-          ds &&
-          ((ds->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
-            v->u.tex.last_level > v->u.tex.first_level) ||
-           (v->target == PIPE_TEXTURE_2D_ARRAY &&
-            ds->min_img_filter != ds->mag_img_filter)))
-         k->dep_mip |= 1u << unit;
-      /* a LOD bias or clamp: lower_lod_ctl's units */
-      if (unit < SGX_K_LOD_UNITS && lod_ctl_unit(v, samplers[unit]))
-         k->lod_ctl |= 1u << unit;
-      /* a texel offset in a mipmapped view: in texels of the level read,
-       * which the program picks from lower_lod_ctl's LOD (lower_offset_level) */
-      if (ints && (ofs_units >> unit & 1) && unit < SGX_K_LOD_UNITS &&
-          samplers[unit] &&
-          samplers[unit]->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
-          v->u.tex.last_level > v->u.tex.first_level) {
-         k->lod_ctl |= 1u << unit;
-         k->ofs |= 1u << unit;
-         if (samplers[unit]->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
-            k->ofs_lin |= 1u << unit;
-      }
-      /* a LINEAR magnifier with a NEAREST in-level minifier and a mipmap
-       * mode: a level-0 explicit LOD magnifies (lower_es2_mag).  ES 2.0 only:
-       * ES 3.0 takes the minification filter at that LOD (GLES 3.0 section
-       * 3.8.10), and dEQP's reference uses lodThreshold = 0 there rather
-       * than 0.5.  st copies ctx->Texture.CubeMapSeamless, which Mesa sets
-       * from _mesa_is_gles3(), into every pipe sampler's seamless_cube_map,
-       * so the driver has the context's API without a core-Mesa change (a
-       * desktop context with GL_TEXTURE_CUBE_MAP_SEAMLESS on reads as
-       * ES 3.0 here). */
-      if (nir->info.stage == MESA_SHADER_VERTEX && sgx_es2_mag_unit(samplers[unit]))
-         k->es2_mag |= 1u << unit;
-      /* a seamless cube sampled LINEAR: filtered across the faces in the
-       * program (lower_seamless_cube); a view of a texel format the TPU
-       * samples (the planar, sRGB and depth ones have their own paths).
-       * One from a later BASE_LEVEL works out its base level from the
-       * state words (integers) */
-      const struct pipe_sampler_state *seam = samplers[unit];
-      if (seam && seam->seamless_cube_map && v->target == PIPE_TEXTURE_CUBE &&
-          unit < SGX_K_TEXSIZE_UNITS &&
-          (!v->u.tex.first_level || (ints && unit < SGX_K_SIZE_UNITS)) &&
-          (seam->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
-           seam->min_img_filter == PIPE_TEX_FILTER_LINEAR) &&
-          !sgx_tex_raw32(v->format) && !util_format_is_srgb(v->format) &&
-          !util_format_is_depth_or_stencil(v->format)) {
-         k->seamless |= 1u << unit;
-         k->seam_filt[unit] = seam_filt_of(v, seam);
-         if (v->u.tex.first_level)
-            k->seam_base |= 1u << unit;
-      }
-      /* an NPOT cube (sgx_tex_npot_cube), any filter: the seamless filter's
-       * taps at lower_lod_ctl's LOD, each then a read of its level's atlas
-       * (sgx_lower_npot_cube).  The fragment program only (the draw skips the
-       * rest), a level-0 view.  sRGB decoded after the read (nir_lower_tex's
-       * lower_srgb), but not one filtered in four taps (lower_srgb_filter) */
-      if (ints && nir->info.stage == MESA_SHADER_FRAGMENT && seam &&
-          v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture) &&
-          !v->u.tex.first_level && !sgx_tex_srgb_taps(v, seam) &&
-          unit < SGX_K_NPOT_UNITS && unit < SGX_K_LOD_UNITS &&
-          unit < SGX_K_TEXSIZE_UNITS && unit < SGX_K_SIZE_UNITS) {
-         k->npot_cube |= 1u << unit;
-         if (sgx_tex_word32(v->format) && !sgx_tex_word_chain(v->texture))
-            k->cube_strided |= 1u << unit;
-         k->lod_ctl |= 1u << unit;
-         k->seamless |= 1u << unit;
-         k->seam_filt[unit] = seam_filt_of(v, seam);
-      }
-      /* levels the program picks (npot_levels, after lower_lod_ctl's LOD;
-       * its state in temporaries needs the native integers).  An array's
-       * layer state lives in the fragment program only: a vertex sample
-       * keeps the old path (a mipmapped array sampled there already fails,
-       * and building its state here crashes the compiler). */
-      if (ints && unit < SGX_K_NPOT_UNITS && unit < SGX_K_LOD_UNITS &&
-          !(v->texture->target == PIPE_TEXTURE_2D_ARRAY &&
-            nir->info.stage != MESA_SHADER_FRAGMENT) &&
-          sgx_tex_level_select(v, samplers[unit])) {
-         k->lod_ctl |= 1u << unit;
-         k->npot |= 1u << unit;
-         if (samplers[unit]->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
-            k->npot_lin |= 1u << unit;
-      }
-      if (util_format_is_srgb(v->format) && !s16) {
-         const struct pipe_sampler_state *ss = samplers[unit];
-
-         k->srgb |= 1u << unit;
-         /* filtered at one level: decoded before it's filtered */
-         if (sgx_tex_srgb_taps(v, ss))
-            k->srgb_filter |= 1u << unit;
-         /* a volume, or a mipmapped array or cube: the float planes' taps
-          * at the program's LOD (lower_plane_filter), each decoded before
-          * the mix (lower_srgb, after it); an array's levels from its
-          * level table (npot, lower_tex_array) */
-         if (nir->info.stage == MESA_SHADER_FRAGMENT &&
-             unit < SGX_K_TEXSIZE_UNITS && sgx_tex_srgb_levels(v, ss) &&
-             (v->target != PIPE_TEXTURE_2D_ARRAY || (k->npot >> unit & 1))) {
-            bool mipped = ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
-                          v->u.tex.last_level > v->u.tex.first_level;
-            bool mag = ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
-
-            k->plane |= 1u << unit;
-            if (mag)
-               k->plane_mag |= 1u << unit;
-            if (ss->min_img_filter == PIPE_TEX_FILTER_LINEAR)
-               k->plane_min |= 1u << unit;
-            if (mipped) {
-               k->plane_mipped |= 1u << unit;
-               if (ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
-                  k->plane_mip |= 1u << unit;
-               if (mag && ss->min_img_filter != PIPE_TEX_FILTER_LINEAR &&
-                   !ss->seamless_cube_map)
-                  k->plane_half |= 1u << unit;
-            }
-         }
-      }
-      unsigned plane = sgx_tex_plane_format(v->texture);
-
-      /* F32 words the TPU doesn't filter: a LINEAR sample's texels are
-       * taken in the shader (lower_plane_filter), on 2D, rectangle, cube,
-       * 2D array and 3D volumes.  A volume with one level took the
-       * one-level path before (lower_srgb_filter), which has no 3D taps;
-       * it takes the same exponent now.  A texture sampled at a single
-       * level with no mipmap mode keeps the one-level path: a mipped one
-       * needs the LOD worked out to pick its levels. */
-
-      /* T1 0x05 hands the compiler's unpack B, G, R, A: on the SGX545 every
-       * 565 sample needs its even channels swapped, plain 2D ones too, not
-       * only layered, cube or npot_levels samples.  Clearing not_bgra sets
-       * the compiler's tex_bgra bit, whose TEXEL_LANE maps lanes 0 and 2 to
-       * each other.  A host-tiled core reads a plain 2D 565 sample right,
-       * so it keeps the old key: only its layered, volume and NPOT samples
-       * swap, not its cubes (the cube's swap is measured on the SGX545
-       * only). */
-      bool bgr565_swap =
-         v->format == PIPE_FORMAT_B5G6R5_UNORM &&
-         (!sgx_screen(v->texture->screen)->core->host_tiled ||
-          v->texture->target == PIPE_TEXTURE_2D_ARRAY ||
-          v->texture->target == PIPE_TEXTURE_3D ||
-          (k->npot & (1u << unit)));
-
-      if (sgx_screen(v->texture->screen)->core->usse == SGX_USSE2) {
-         /* the SGX544: channel 0 of the unit's texel is blue for the color formats
-          * (sgx544_tex_bgr_order), and the compiler reads channels by that. The bit is set
-          * for luminance and alpha too, whose channels 0 and 2 are equal, so a plain read
-          * of them is still the one move; a unit in the other order is converted and packed */
-         if (!sgx544_tex_raw_is_color(sgx544_tex_view_stored(v->texture, v->format)))
-            k->not_bgra |= 1u << unit;
-      } else if ((!sgx_tex_bgra(v->format) && !bgr565_swap) || plane) {
-         k->not_bgra |= 1u << unit;
-      }
-      if (sgx_tex_snorm(v->format))
-         k->snorm |= 1u << unit;
-      /* a strided F32 texture's REPEAT / MIRRORED_REPEAT axes
-       * (lower_word32_wrap) */
-      if (sgx_tex_word32(v->texture->format) && !n16 &&
-          !sgx_tex_word_chain(v->texture) && samplers[unit] && unit < 16) {
-         const struct pipe_sampler_state *ss = samplers[unit];
-         unsigned w[2] = {ss->wrap_s, ss->wrap_t};
-
-         for (unsigned i = 0; i < 2; i++) {
-            if (w[i] == PIPE_TEX_WRAP_REPEAT)
-               k->wrap_rep |= 1u << (2 * unit + i);
-            else if (w[i] == PIPE_TEX_WRAP_MIRROR_REPEAT)
-               k->wrap_mir |= 1u << (2 * unit + i);
-         }
-         if (v->texture->target == PIPE_TEXTURE_3D && !host) {
-            if (ss->wrap_r == PIPE_TEX_WRAP_REPEAT)
-               k->wrap_r_rep |= 1u << unit;
-            else if (ss->wrap_r == PIPE_TEX_WRAP_MIRROR_REPEAT)
-               k->wrap_r_mir |= 1u << unit;
-         }
-      }
-      /* CLAMP_TO_BORDER, and GL_CLAMP under LINEAR: the border color in
-       * the program (lower_border), LINEAR at one level mixed in by weight
-       * or as four taps (lower_srgb_filter).  A depth unit's is its depth
-       * (sgx_draw.c): a plain sample's LINEAR mixes it in by weight (the
-       * TPU's texel there is the edge's), or else takes the edge texel up
-       * to the edge; a compare's is lower_shadow_border's, which needs the
-       * function (compare[], kept below).  Not for a cube (no border), a
-       * stencil view, or a view decoded after the sample (sRGB, snorm), nor
-       * with SGX_DEBUG=noborder (the TPU's edge clamp) */
-      const struct pipe_sampler_state *bs = samplers[unit];
-      bool zs = util_format_is_depth_or_stencil(v->format);
-      bool zb = zs && util_format_has_depth(util_format_description(v->format));
-
-      if (bs && unit < SGX_K_BORDER_UNITS &&
-          !(sgx_drv_debug & SGX_DEBUG_NO_BORDER) &&
-          v->target != PIPE_TEXTURE_CUBE &&
-          v->target != PIPE_TEXTURE_CUBE_ARRAY &&
-          !util_format_is_srgb(v->format) && !sgx_tex_snorm(v->format) &&
-          (!zs || zb)) {
-         bool cmp = zb && bs->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE;
-         bool lin = !util_format_is_pure_integer(v->format) && !cmp &&
-                    (bs->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
-                     bs->min_img_filter == PIPE_TEX_FILTER_LINEAR);
-         unsigned w[3] = {bs->wrap_s, bs->wrap_t, bs->wrap_r};
-         /* the texture's own axes: a 2D texture's r wrap (GL_CLAMP sets all
-          * three) would keep it off the weights (border_lin) and on the
-          * taps, which don't take GL_CLAMP's saturated sample (a txd) */
-         unsigned dims = v->target == PIPE_TEXTURE_3D ? 3
-                         : v->target == PIPE_TEXTURE_1D ||
-                                 v->target == PIPE_TEXTURE_1D_ARRAY
-                            ? 1
-                            : 2;
-
-         /* GL_CLAMP (Gallium's default gl_clamp: st passes it on) under
-          * LINEAR at one level: the weights, from the clamped coordinate.
-          * NEAREST, and the rest, keep the TPU's edge clamp, which is
-          * GL_CLAMP's there */
-         bool one_lin = lin && unit < SGX_K_TEXSIZE_UNITS && dims < 3 &&
-                        bs->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
-                        bs->min_img_filter == PIPE_TEX_FILTER_LINEAR &&
-                        (bs->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
-                         v->u.tex.first_level == v->u.tex.last_level);
-
-         for (unsigned i = 0; i < dims; i++) {
-            if (w[i] == PIPE_TEX_WRAP_CLAMP_TO_BORDER)
-               k->border |= 1ull << (3 * unit + i);
-            if (w[i] == PIPE_TEX_WRAP_CLAMP && one_lin) {
-               k->border |= 1ull << (3 * unit + i);
-               k->gl_clamp |= 1ull << (3 * unit + i);
-            }
-         }
-         /* (a depth view's 0 border is the swizzle's 0 and 1: a constant) */
-         if ((k->border >> (3 * unit) & 7) && !zb && !bs->border_color.ui[0] &&
-             !bs->border_color.ui[1] && !bs->border_color.ui[2] &&
-             !bs->border_color.ui[3])
-            k->border_zero |= 1u << unit;
-         if ((k->border >> (3 * unit) & 7) && lin &&
-             (bs->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
-              v->u.tex.first_level == v->u.tex.last_level)) {
-            /* s and t only, LINEAR both ways: the TPU's own filter */
-            if (bs->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
-                bs->min_img_filter == PIPE_TEX_FILTER_LINEAR &&
-                !(k->border >> (3 * unit + 2) & 1) &&
-                v->target != PIPE_TEXTURE_3D && unit < SGX_K_TEXSIZE_UNITS)
-               k->border_lin |= 1u << unit;
-            else if (!zb)
-               k->srgb_filter |= 1u << unit;
-         }
-      }
-      /* float planes, which the TPU doesn't filter: a LINEAR filter's texels
-       * are taken in the shader.  The LOD-aware path (lower_plane_filter)
-       * needs levels to choose between; on a texture sampled at a single
-       * level it moves the taps to txl's at a shader-worked LOD and filters
-       * the wrong texels (dEQP-GLES3 filtering.2d.formats.*_linear: 900-1900
-       * invalid pixels).  Those units keep the one-level path
-       * (lower_srgb_filter), which was correct before LOD lowering; a volume
-       * has no one-level taps there, so it takes lower_plane_filter (one
-       * level, LOD 0) even when its view has a single level. */
-      if (sgx_tex_float_planes(v->format) && !n16) {
-         const struct pipe_sampler_state *ss = samplers[unit];
-         bool mag = ss && ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
-         bool min = ss && ss->min_img_filter == PIPE_TEX_FILTER_LINEAR;
-         bool mip = ss && ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
-         bool mipped = ss && ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+      k->srgb |= 1u << unit;
+      /* filtered at one level: decoded before it's filtered */
+      if (sgx_tex_srgb_taps(v, ss))
+         k->srgb_filter |= 1u << unit;
+      /* a volume, or a mipmapped array or cube: the float planes' taps
+       * at the program's LOD (lower_plane_filter), each decoded before
+       * the mix (lower_srgb, after it); an array's levels from its
+       * level table (npot, lower_tex_array) */
+      if (nir->info.stage == MESA_SHADER_FRAGMENT &&
+          unit < SGX_K_TEXSIZE_UNITS && sgx_tex_srgb_levels(v, ss) &&
+          (v->target != PIPE_TEXTURE_2D_ARRAY || (k->npot >> unit & 1))) {
+         bool mipped = ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
                        v->u.tex.last_level > v->u.tex.first_level;
-         bool vol = v->texture->target == PIPE_TEXTURE_3D;
-         bool vol_ok = vol && !host;
+         bool mag = ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
 
-         if (((mipped && !vol) || vol_ok) && (mag || min || mip)) {
-            k->plane |= 1u << unit;
-            if (mag)
-               k->plane_mag |= 1u << unit;
-            if (min)
-               k->plane_min |= 1u << unit;
-            if (mipped) {
-               k->plane_mipped |= 1u << unit;
-               if (mip)
-                  k->plane_mip |= 1u << unit;
-               /* GLES 2.0's reference cuts magnification at half a level;
-                * GLES 3.0's at 0 (the sampler's seamless flag, as for
-                * lower_es2_mag) */
-               if (mag && !min && !ss->seamless_cube_map)
-                  k->plane_half |= 1u << unit;
-            }
-         } else if (!mipped && (mag || min) && (!vol || host)) {
-            k->srgb_filter |= 1u << unit;
+         k->plane |= 1u << unit;
+         if (mag)
+            k->plane_mag |= 1u << unit;
+         if (ss->min_img_filter == PIPE_TEX_FILTER_LINEAR)
+            k->plane_min |= 1u << unit;
+         if (mipped) {
+            k->plane_mipped |= 1u << unit;
+            if (ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
+               k->plane_mip |= 1u << unit;
+            if (mag && ss->min_img_filter != PIPE_TEX_FILTER_LINEAR &&
+                !ss->seamless_cube_map)
+               k->plane_half |= 1u << unit;
          }
-      }
-      /* one F32 word a texel (tex_f32): depth, and R32 (raw); RG32 and
-       * RGBA32 a read a plane (tex_r32x2 / x4) */
-      /* F16 pairs: a read a plane, two channels each (tex_f16) */
-      if (half) {
-         k->f16x2 |= 1u << unit;
-         if (sgx_tex_raw32(v->texture->format) == 1)
-            k->f16_one |= 1u << unit;
-      } else if (sgx_tex_raw32(v->format) == 1 && !n16) {
-         k->depth |= 1u << unit;
-      }
-      if (sgx_tex_raw32(v->format) == 4 && !n16 && !half)
-         k->r32x4 |= 1u << unit;
-      else if (sgx_tex_raw32(v->format) == 2 && !n16 && !half)
-         k->r32x2 |= 1u << unit;
-      if (sgx_tex_depth(v->format)) {
-         const struct pipe_sampler_state *ss = samplers[unit];
-
-         k->depth |= 1u << unit;
-         host_tiled = sgx_screen(v->texture->screen)->core->host_tiled;
-         /* the compare function, for a program that keeps its compares in
-          * the shader (a cube's shadow sample, or any on the SGX530:
-          * lower_shadow_in_shader): PIPE_FUNC + 1, 0 LEQUAL.  Every shadow
-          * unit's, as that program compares its 2D samples there too;
-          * cleared below where the compares are the sampler's */
-         if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE)
-            k->compare[unit] = ss->compare_func + 1;
-         /* a shadow sample: a fixed-point depth's reference is clamped (an
-          * F32 one's isn't), and a LINEAR sampler's four comparisons are the
-          * shader's (lower_shadow_sample, lower_shadow_filter) */
-         if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE) {
-            /* (a cube's compare stays in the shader: compare[] is what
-             * that program compiles with) */
-            if (v->target == PIPE_TEXTURE_CUBE)
-               any_cmp = true;
-            if (!util_format_is_float(v->format))
-               k->ref_clamp |= 1u << unit;
-            /* The TPU does not filter the F32 depth nor the compare's
-             * result: a LINEAR sampler's four comparisons and their mix
-             * are the shader's (lower_shadow_filter).  With a NEAREST
-             * in-level minifier and a LINEAR magnifier the four taps are
-             * only for magnification; a minified sample keeps one compare
-             * (lower_shadow_filter decides it from the LOD).  SGX530 keeps
-             * every compare in the shader (host_tiled) and never takes
-             * either path.  The taps cost about 4x one compare, so they
-             * are opt-in (SGX_DEBUG=shadowpcf, driconf sgx_shadow_pcf):
-             * by default a LINEAR compare is the nearest texel's. */
-            if (!host_tiled && (sgx_drv_debug & SGX_DEBUG_SHADOW_PCF) &&
-                ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR) {
-               if (ss->min_img_filter == PIPE_TEX_FILTER_LINEAR)
-                  k->shadow_lin |= 1u << unit;
-               else
-                  k->shadow_lin_mag |= 1u << unit;
-               /* The TPU walks neither a depth chain nor the four compares
-                * of two levels: the program picks the level from the LOD
-                * and blends the compares of the two levels a LINEAR mip
-                * filter uses.  An explicit LOD makes that possible on a full
-                * chain too, where lod_ctl_unit() alone would leave it to the
-                * TPU.  Only along with the four taps: without them the
-                * single compare stays the sampler's, as dev. */
-               if (!host_tiled && unit < SGX_K_LOD_UNITS &&
-                   unit < SGX_K_TEXSIZE_UNITS &&
-                   ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
-                   v->u.tex.last_level > v->u.tex.first_level) {
-                  k->shadow_mip |= 1u << unit;
-                  if (ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
-                     k->shadow_mip_lin |= 1u << unit;
-                  k->lod_ctl |= 1u << unit;
-               }
-            }
-         }
-      }
-      /* An X8 color format is sampled as its alpha twin (sgx_tex_format), so
-       * the X byte would come back as alpha: GL reads it as 1.  The state
-       * tracker's views say so in their swizzle, u_blitter's source views
-       * don't (a CopyTexSubImage from an XRGB window drawn on the GPU took
-       * the X byte, 0, as alpha: Minecraft's title-screen panorama) */
-      unsigned sw[4] = {v->swizzle_r, v->swizzle_g, v->swizzle_b, v->swizzle_a};
-
-      if (util_format_get_blocksize(v->format) == 4 &&
-          !util_format_has_alpha(v->format) &&
-          !util_format_is_depth_or_stencil(v->format) &&
-          util_format_description(v->format)->channel[3].type ==
-             UTIL_FORMAT_TYPE_VOID) {
-         for (unsigned c = 0; c < 4; c++)
-            if (sw[c] == PIPE_SWIZZLE_W)
-               sw[c] = PIPE_SWIZZLE_1;
-      }
-      /* An imported video plane comes back as L8 (L, L, L, 1) or LA88
-       * (L, L, L, A): GL's R8 is (r, 0, 0, 1) and RG8 (r, g, 0, 1), g being
-       * the second byte, A */
-      if (plane) {
-         static const uint8_t r8[4] = {PIPE_SWIZZLE_X, PIPE_SWIZZLE_0,
-                                       PIPE_SWIZZLE_0, PIPE_SWIZZLE_1};
-         static const uint8_t rg8[4] = {PIPE_SWIZZLE_X, PIPE_SWIZZLE_W,
-                                        PIPE_SWIZZLE_0, PIPE_SWIZZLE_1};
-         const uint8_t *m =
-            plane == SGX_TEXSTATE_FORMAT_L8 ? r8 : rg8;
-
-         for (unsigned c = 0; c < 4; c++)
-            if (sw[c] <= PIPE_SWIZZLE_W)
-               sw[c] = m[sw[c]];
-      }
-      /* XYZW: none, 0 */
-      if (sw[0] != PIPE_SWIZZLE_X || sw[1] != PIPE_SWIZZLE_Y ||
-          sw[2] != PIPE_SWIZZLE_Z || sw[3] != PIPE_SWIZZLE_W) {
-         /* b15 marks one: XXXX packs to 0 */
-         k->swz[unit] = 0x8000 | sw[0] | sw[1] << 3 | sw[2] << 6 | sw[3] << 9;
-         any_swz = true;
       }
    }
+   unsigned plane = sgx_tex_plane_format(v->texture);
+
+   /* F32 words the TPU doesn't filter: a LINEAR sample's texels are
+    * taken in the shader (lower_plane_filter), on 2D, rectangle, cube,
+    * 2D array and 3D volumes.  A volume with one level took the
+    * one-level path before (lower_srgb_filter), which has no 3D taps;
+    * it takes the same exponent now.  A texture sampled at a single
+    * level with no mipmap mode keeps the one-level path: a mipped one
+    * needs the LOD worked out to pick its levels. */
+
+   /* T1 0x05 hands the compiler's unpack B, G, R, A: on the SGX545 every
+    * 565 sample needs its even channels swapped, plain 2D ones too, not
+    * only layered, cube or npot_levels samples.  Clearing not_bgra sets
+    * the compiler's tex_bgra bit, whose TEXEL_LANE maps lanes 0 and 2 to
+    * each other.  A host-tiled core reads a plain 2D 565 sample right,
+    * so it keeps the old key: only its layered, volume and NPOT samples
+    * swap, not its cubes (the cube's swap is measured on the SGX545
+    * only). */
+   bool bgr565_swap =
+      v->format == PIPE_FORMAT_B5G6R5_UNORM &&
+      (!sgx_screen(v->texture->screen)->core->host_tiled ||
+       v->texture->target == PIPE_TEXTURE_2D_ARRAY ||
+       v->texture->target == PIPE_TEXTURE_3D ||
+       (k->npot & (1u << unit)));
+
+   if (sgx_screen(v->texture->screen)->core->usse == SGX_USSE2) {
+      /* the SGX544: channel 0 of the unit's texel is blue for the color formats
+       * (sgx544_tex_bgr_order), and the compiler reads channels by that. The bit is set
+       * for luminance and alpha too, whose channels 0 and 2 are equal, so a plain read
+       * of them is still the one move; a unit in the other order is converted and packed */
+      if (!sgx544_tex_raw_is_color(sgx544_tex_view_stored(v->texture, v->format)))
+         k->not_bgra |= 1u << unit;
+   } else if ((!sgx_tex_bgra(v->format) && !bgr565_swap) || plane) {
+      k->not_bgra |= 1u << unit;
+   }
+   if (sgx_tex_snorm(v->format))
+      k->snorm |= 1u << unit;
+   /* a strided F32 texture's REPEAT / MIRRORED_REPEAT axes
+    * (lower_word32_wrap) */
+   if (sgx_tex_word32(v->texture->format) && !n16 &&
+       !sgx_tex_word_chain(v->texture) && samplers[unit] && unit < 16) {
+      const struct pipe_sampler_state *ss = samplers[unit];
+      unsigned w[2] = {ss->wrap_s, ss->wrap_t};
+
+      for (unsigned i = 0; i < 2; i++) {
+         if (w[i] == PIPE_TEX_WRAP_REPEAT)
+            k->wrap_rep |= 1u << (2 * unit + i);
+         else if (w[i] == PIPE_TEX_WRAP_MIRROR_REPEAT)
+            k->wrap_mir |= 1u << (2 * unit + i);
+      }
+      if (v->texture->target == PIPE_TEXTURE_3D && !host) {
+         if (ss->wrap_r == PIPE_TEX_WRAP_REPEAT)
+            k->wrap_r_rep |= 1u << unit;
+         else if (ss->wrap_r == PIPE_TEX_WRAP_MIRROR_REPEAT)
+            k->wrap_r_mir |= 1u << unit;
+      }
+   }
+   /* CLAMP_TO_BORDER, and GL_CLAMP under LINEAR: the border color in
+    * the program (lower_border), LINEAR at one level mixed in by weight
+    * or as four taps (lower_srgb_filter).  A depth unit's is its depth
+    * (sgx_draw.c): a plain sample's LINEAR mixes it in by weight (the
+    * TPU's texel there is the edge's), or else takes the edge texel up
+    * to the edge; a compare's is lower_shadow_border's, which needs the
+    * function (compare[], kept below).  Not for a cube (no border), a
+    * stencil view, or a view decoded after the sample (sRGB, snorm), nor
+    * with SGX_DEBUG=noborder (the TPU's edge clamp) */
+   const struct pipe_sampler_state *bs = samplers[unit];
+   bool zs = util_format_is_depth_or_stencil(v->format);
+   bool zb = zs && util_format_has_depth(util_format_description(v->format));
+
+   if (bs && unit < SGX_K_BORDER_UNITS &&
+       !(sgx_drv_debug & SGX_DEBUG_NO_BORDER) &&
+       v->target != PIPE_TEXTURE_CUBE &&
+       v->target != PIPE_TEXTURE_CUBE_ARRAY &&
+       !util_format_is_srgb(v->format) && !sgx_tex_snorm(v->format) &&
+       (!zs || zb)) {
+      bool cmp = zb && bs->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE;
+      bool lin = !util_format_is_pure_integer(v->format) && !cmp &&
+                 (bs->mag_img_filter == PIPE_TEX_FILTER_LINEAR ||
+                  bs->min_img_filter == PIPE_TEX_FILTER_LINEAR);
+      unsigned w[3] = {bs->wrap_s, bs->wrap_t, bs->wrap_r};
+      /* the texture's own axes: a 2D texture's r wrap (GL_CLAMP sets all
+       * three) would keep it off the weights (border_lin) and on the
+       * taps, which don't take GL_CLAMP's saturated sample (a txd) */
+      unsigned dims = v->target == PIPE_TEXTURE_3D ? 3
+                      : v->target == PIPE_TEXTURE_1D ||
+                              v->target == PIPE_TEXTURE_1D_ARRAY
+                         ? 1
+                         : 2;
+
+      /* GL_CLAMP (Gallium's default gl_clamp: st passes it on) under
+       * LINEAR at one level: the weights, from the clamped coordinate.
+       * NEAREST, and the rest, keep the TPU's edge clamp, which is
+       * GL_CLAMP's there */
+      bool one_lin = lin && unit < SGX_K_TEXSIZE_UNITS && dims < 3 &&
+                     bs->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
+                     bs->min_img_filter == PIPE_TEX_FILTER_LINEAR &&
+                     (bs->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
+                      v->u.tex.first_level == v->u.tex.last_level);
+
+      for (unsigned i = 0; i < dims; i++) {
+         if (w[i] == PIPE_TEX_WRAP_CLAMP_TO_BORDER)
+            k->border |= 1ull << (3 * unit + i);
+         if (w[i] == PIPE_TEX_WRAP_CLAMP && one_lin) {
+            k->border |= 1ull << (3 * unit + i);
+            k->gl_clamp |= 1ull << (3 * unit + i);
+         }
+      }
+      /* (a depth view's 0 border is the swizzle's 0 and 1: a constant) */
+      if ((k->border >> (3 * unit) & 7) && !zb && !bs->border_color.ui[0] &&
+          !bs->border_color.ui[1] && !bs->border_color.ui[2] &&
+          !bs->border_color.ui[3])
+         k->border_zero |= 1u << unit;
+      if ((k->border >> (3 * unit) & 7) && lin &&
+          (bs->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ||
+           v->u.tex.first_level == v->u.tex.last_level)) {
+         /* s and t only, LINEAR both ways: the TPU's own filter */
+         if (bs->mag_img_filter == PIPE_TEX_FILTER_LINEAR &&
+             bs->min_img_filter == PIPE_TEX_FILTER_LINEAR &&
+             !(k->border >> (3 * unit + 2) & 1) &&
+             v->target != PIPE_TEXTURE_3D && unit < SGX_K_TEXSIZE_UNITS)
+            k->border_lin |= 1u << unit;
+         else if (!zb)
+            k->srgb_filter |= 1u << unit;
+      }
+   }
+   /* float planes, which the TPU doesn't filter: a LINEAR filter's texels
+    * are taken in the shader.  The LOD-aware path (lower_plane_filter)
+    * needs levels to choose between; on a texture sampled at a single
+    * level it moves the taps to txl's at a shader-worked LOD and filters
+    * the wrong texels (dEQP-GLES3 filtering.2d.formats.*_linear: 900-1900
+    * invalid pixels).  Those units keep the one-level path
+    * (lower_srgb_filter), which was correct before LOD lowering; a volume
+    * has no one-level taps there, so it takes lower_plane_filter (one
+    * level, LOD 0) even when its view has a single level. */
+   if (sgx_tex_float_planes(v->format) && !n16) {
+      const struct pipe_sampler_state *ss = samplers[unit];
+      bool mag = ss && ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
+      bool min = ss && ss->min_img_filter == PIPE_TEX_FILTER_LINEAR;
+      bool mip = ss && ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
+      bool mipped = ss && ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+                    v->u.tex.last_level > v->u.tex.first_level;
+      bool vol = v->texture->target == PIPE_TEXTURE_3D;
+      bool vol_ok = vol && !host;
+
+      if (((mipped && !vol) || vol_ok) && (mag || min || mip)) {
+         k->plane |= 1u << unit;
+         if (mag)
+            k->plane_mag |= 1u << unit;
+         if (min)
+            k->plane_min |= 1u << unit;
+         if (mipped) {
+            k->plane_mipped |= 1u << unit;
+            if (mip)
+               k->plane_mip |= 1u << unit;
+            /* GLES 2.0's reference cuts magnification at half a level;
+             * GLES 3.0's at 0 (the sampler's seamless flag, as for
+             * lower_es2_mag) */
+            if (mag && !min && !ss->seamless_cube_map)
+               k->plane_half |= 1u << unit;
+         }
+      } else if (!mipped && (mag || min) && (!vol || host)) {
+         k->srgb_filter |= 1u << unit;
+      }
+   }
+   /* one F32 word a texel (tex_f32): depth, and R32 (raw); RG32 and
+    * RGBA32 a read a plane (tex_r32x2 / x4) */
+   /* F16 pairs: a read a plane, two channels each (tex_f16) */
+   if (half) {
+      k->f16x2 |= 1u << unit;
+      if (sgx_tex_raw32(v->texture->format) == 1)
+         k->f16_one |= 1u << unit;
+   } else if (sgx_tex_raw32(v->format) == 1 && !n16) {
+      k->depth |= 1u << unit;
+   }
+   if (sgx_tex_raw32(v->format) == 4 && !n16 && !half)
+      k->r32x4 |= 1u << unit;
+   else if (sgx_tex_raw32(v->format) == 2 && !n16 && !half)
+      k->r32x2 |= 1u << unit;
+   if (sgx_tex_depth(v->format)) {
+      const struct pipe_sampler_state *ss = samplers[unit];
+
+      k->depth |= 1u << unit;
+      f->host_tiled = sgx_screen(v->texture->screen)->core->host_tiled;
+      /* the compare function, for a program that keeps its compares in
+       * the shader (a cube's shadow sample, or any on the SGX530:
+       * lower_shadow_in_shader): PIPE_FUNC + 1, 0 LEQUAL.  Every shadow
+       * unit's, as that program compares its 2D samples there too;
+       * cleared below where the compares are the sampler's */
+      if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE) {
+         k->compare[unit] = ss->compare_func + 1;
+         f->any_compare = true;
+      }
+      /* a shadow sample: a fixed-point depth's reference is clamped (an
+       * F32 one's isn't), and a LINEAR sampler's four comparisons are the
+       * shader's (lower_shadow_sample, lower_shadow_filter) */
+      if (ss && ss->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE) {
+         /* (a cube's compare stays in the shader: compare[] is what
+          * that program compiles with) */
+         if (v->target == PIPE_TEXTURE_CUBE)
+            f->any_cmp = true;
+         if (!util_format_is_float(v->format))
+            k->ref_clamp |= 1u << unit;
+         /* The TPU does not filter the F32 depth nor the compare's
+          * result: a LINEAR sampler's four comparisons and their mix
+          * are the shader's (lower_shadow_filter).  With a NEAREST
+          * in-level minifier and a LINEAR magnifier the four taps are
+          * only for magnification; a minified sample keeps one compare
+          * (lower_shadow_filter decides it from the LOD).  SGX530 keeps
+          * every compare in the shader (host_tiled) and never takes
+          * either path.  The taps cost about 4x one compare, so they
+          * are opt-in (SGX_DEBUG=shadowpcf, driconf sgx_shadow_pcf):
+          * by default a LINEAR compare is the nearest texel's. */
+         if (!f->host_tiled && (sgx_drv_debug & SGX_DEBUG_SHADOW_PCF) &&
+             ss->mag_img_filter == PIPE_TEX_FILTER_LINEAR) {
+            if (ss->min_img_filter == PIPE_TEX_FILTER_LINEAR)
+               k->shadow_lin |= 1u << unit;
+            else
+               k->shadow_lin_mag |= 1u << unit;
+            /* The TPU walks neither a depth chain nor the four compares
+             * of two levels: the program picks the level from the LOD
+             * and blends the compares of the two levels a LINEAR mip
+             * filter uses.  An explicit LOD makes that possible on a full
+             * chain too, where lod_ctl_unit() alone would leave it to the
+             * TPU.  Only along with the four taps: without them the
+             * single compare stays the sampler's, as dev. */
+            if (!f->host_tiled && unit < SGX_K_LOD_UNITS &&
+                unit < SGX_K_TEXSIZE_UNITS &&
+                ss->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+                v->u.tex.last_level > v->u.tex.first_level) {
+               k->shadow_mip |= 1u << unit;
+               if (ss->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)
+                  k->shadow_mip_lin |= 1u << unit;
+               k->lod_ctl |= 1u << unit;
+            }
+         }
+      }
+   }
+   /* An X8 color format is sampled as its alpha twin (sgx_tex_format), so
+    * the X byte would come back as alpha: GL reads it as 1.  The state
+    * tracker's views say so in their swizzle, u_blitter's source views
+    * don't (a CopyTexSubImage from an XRGB window drawn on the GPU took
+    * the X byte, 0, as alpha: Minecraft's title-screen panorama) */
+   unsigned sw[4] = {v->swizzle_r, v->swizzle_g, v->swizzle_b, v->swizzle_a};
+
+   if (util_format_get_blocksize(v->format) == 4 &&
+       !util_format_has_alpha(v->format) &&
+       !util_format_is_depth_or_stencil(v->format) &&
+       util_format_description(v->format)->channel[3].type ==
+          UTIL_FORMAT_TYPE_VOID) {
+      for (unsigned c = 0; c < 4; c++)
+         if (sw[c] == PIPE_SWIZZLE_W)
+            sw[c] = PIPE_SWIZZLE_1;
+   }
+   /* An imported video plane comes back as L8 (L, L, L, 1) or LA88
+    * (L, L, L, A): GL's R8 is (r, 0, 0, 1) and RG8 (r, g, 0, 1), g being
+    * the second byte, A */
+   if (plane) {
+      static const uint8_t r8[4] = {PIPE_SWIZZLE_X, PIPE_SWIZZLE_0,
+                                    PIPE_SWIZZLE_0, PIPE_SWIZZLE_1};
+      static const uint8_t rg8[4] = {PIPE_SWIZZLE_X, PIPE_SWIZZLE_W,
+                                     PIPE_SWIZZLE_0, PIPE_SWIZZLE_1};
+      const uint8_t *m =
+         plane == SGX_TEXSTATE_FORMAT_L8 ? r8 : rg8;
+
+      for (unsigned c = 0; c < 4; c++)
+         if (sw[c] <= PIPE_SWIZZLE_W)
+            sw[c] = m[sw[c]];
+   }
+   /* XYZW: none, 0 */
+   if (sw[0] != PIPE_SWIZZLE_X || sw[1] != PIPE_SWIZZLE_Y ||
+       sw[2] != PIPE_SWIZZLE_Z || sw[3] != PIPE_SWIZZLE_W) {
+      /* b15 marks one: XXXX packs to 0 */
+      k->swz[unit] = 0x8000 | sw[0] | sw[1] << 3 | sw[2] << 6 | sw[3] << 9;
+      f->any_swz = true;
+   }
+}
+
+/* the passes over every unit's bits, and whether the key asks for a variant */
+static bool
+tex_key_finish(struct tex_key *k, const struct tex_flags *f)
+{
    /* a unit filtered in the program (float planes) takes the border a tap;
     * its GL_CLAMP axes keep the edge clamp (the taps would put the border
     * in past the edge) */
    k->border_lin &= ~k->srgb_filter;
-   for (unsigned u = 0; u < SGX_K_BORDER_UNITS; u++) {
+   /* (each pass below only clears: with nothing to clear it is skipped) */
+   for (unsigned u = 0; k->gl_clamp && u < SGX_K_BORDER_UNITS; u++) {
       if (!(k->border_lin >> u & 1)) {
          k->border &= ~(k->gl_clamp & (7ull << (3 * u)));
          k->gl_clamp &= ~(7ull << (3 * u));
@@ -10302,19 +10335,38 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
    /* (depth alone, as before: a depth unit is not B, G, R, A either) */
    /* (a .pcf compare's function is T3's: no variant a function, but where
     * the program compares with the border, lower_shadow_border) */
-   if (!any_cmp && !host_tiled) {
+   if (f->any_compare && !f->any_cmp && !f->host_tiled) {
       for (unsigned u = 0; u < PIPE_MAX_SAMPLERS; u++) {
          if (u >= SGX_K_BORDER_UNITS || !(k->border >> (3 * u) & 7))
             k->compare[u] = 0;
       }
    }
-   return k->srgb || k->srgb_filter || k->plane || any_swz || k->not_bgra ||
+   return k->srgb || k->srgb_filter || k->plane || f->any_swz || k->not_bgra ||
           k->r32x4 || k->r32x2 || k->srgb16 || k->snorm || k->wrap_rep ||
           k->wrap_mir || k->wrap_r_rep || k->wrap_r_mir || k->border ||
-          k->dep_mip || k->lod_ctl || k->es2_mag || k->seamless || any_buf ||
+          k->dep_mip || k->lod_ctl || k->es2_mag || k->seamless || f->any_buf ||
           k->f16x2 ||
-          (!host_tiled && (any_cmp || k->ref_clamp ||
+          (!f->host_tiled && (f->any_cmp || k->ref_clamp ||
                            k->shadow_lin || k->shadow_lin_mag));
+}
+
+/* false when every unit reads as a variant-free program does; dep_lod the
+ * units an implicit-LOD dependent sample reads (dep_lod_units) */
+static bool
+tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool ints,
+           struct pipe_sampler_view *const *views,
+           struct pipe_sampler_state *const *samplers, struct tex_key *k)
+{
+   struct tex_flags f = {0};
+   unsigned unit;
+
+   memset(k, 0, sizeof(*k));
+   BITSET_FOREACH_SET (unit, nir->info.textures_used, PIPE_MAX_SAMPLERS) {
+      if (views[unit])
+         tex_unit_key(nir, dep_lod, ofs_units, ints, views[unit], samplers,
+                      unit, k, &f);
+   }
+   return tex_key_finish(k, &f);
 }
 
 static bool
@@ -10804,39 +10856,59 @@ sgx_fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 struct sgx_pipe_shader *
 sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
 {
+   const struct sgx_core *core = sgx_screen(ctx->base.screen)->core;
    struct sgx_pipe_shader **slot;
-   uint32_t m = 0;
+   uint32_t m = 0, depth = 0, dep_mip = 0;
    unsigned unit;
 
    if (!fs->ht_nir)
       return fs;
    BITSET_FOREACH_SET (unit, fs->ht_nir->info.textures_used, SGX_K_TEXSIZE_UNITS) {
       const struct pipe_sampler_view *v = ctx->views[unit];
+      const struct pipe_sampler_state *s = ctx->samplers[unit];
 
-      if (v && v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture))
+      if (!v || !v->texture)
+         continue;
+      if (sgx_tex_depth(v->texture->format))
+         depth |= 1u << unit;
+      if (v->target != PIPE_TEXTURE_CUBE)
+         continue;
+      /* A mipmapped cube's LOD comes from the program: the sampler's own is
+       * about 0.06 high. Not with a nearest mip filter and differing min and
+       * mag filters, whose turn an explicit LOD would move or whose level it
+       * would cut (sgx_draw530.c). */
+      if (sgx_tex_npot_cube(v->texture))
          m |= 1u << unit;
+      else if (core->ht_explicit_lod_cut && (fs->dep_lod_units >> unit & 1) && s &&
+               s->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+               (s->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR ||
+                s->min_img_filter == s->mag_img_filter) &&
+               v->u.tex.last_level > v->u.tex.first_level)
+         dep_mip |= 1u << unit;
    }
-   if (!m)
+   if (!m && !depth && !dep_mip)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
-      if (fs->variants_srgb[i] && !fs->variants_srgb[i]->failed &&
-          fs->variants_srgb[i]->npot_cube == m)
-         return fs->variants_srgb[i];
+      struct sgx_pipe_shader *v = fs->variants_srgb[i];
+
+      if (v && v->npot_cube == m && v->depth == depth && v->dep_mip == dep_mip)
+         return v->failed ? NULL : v;
    }
    slot = &fs->variants_srgb[fs->next_variant_srgb++ % ARRAY_SIZE(fs->variants_srgb)];
    destroy_variant(ctx, *slot);
-   if (!(*slot = CALLOC_STRUCT(sgx_pipe_shader)))
+   struct sgx_pipe_shader *v = *slot = CALLOC_STRUCT(sgx_pipe_shader);
+   if (!v)
       return NULL;
-   (*slot)->discard_pa = -1;
-   (*slot)->depth_pa = -1;
-   (*slot)->npot_cube = m;
-   (*slot)->ht_compiled = compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL,
-                                         false, 0, NULL, 0, 0, 0, 0, false, false);
-   if (!(*slot)->ht_compiled) {
-      destroy_variant(ctx, *slot);
-      *slot = NULL;
-   }
-   return *slot;
+   v->discard_pa = -1;
+   v->depth_pa = -1;
+   v->npot_cube = m;
+   v->depth = depth;
+   v->dep_mip = dep_mip;
+   v->ht_compiled = compile_shader(ctx, v, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL, false, depth,
+                                   NULL, 0, 0, dep_mip, 0, false, false);
+   /* kept when it failed: the next draw doesn't compile it again */
+   v->failed = !v->ht_compiled;
+   return v->failed ? NULL : v;
 }
 
 /* the compiled fragment shader's program with its color blended (b), or

@@ -4960,6 +4960,22 @@ TEST_F(sgx_compile_test, sgx530_sin_cos)
    }
 }
 
+/* Both operands of a repeated dot must advance on an all-stepping core. */
+TEST_F(sgx_compile_test, sgx530_dot_splat)
+{
+   start(MESA_SHADER_FRAGMENT);
+   nir_variable *in = var(nir_var_shader_in, glsl_vec4_type(), "v", VARYING_SLOT_VAR0);
+   nir_variable *col = var(nir_var_shader_out, glsl_vec4_type(), "gl_FragColor",
+                           FRAG_RESULT_COLOR);
+   nir_def *v = nir_load_var(&b, in);
+   nir_def *splat = nir_replicate(&b, nir_channel(&b, v, 0), 4);
+
+   nir_store_var(&b, col, nir_replicate(&b, nir_fdot4(&b, v, splat), 4), 0xf);
+   sgx530 = true;
+   ASSERT_TRUE(compile()) << out.log;
+   expect_decodes();
+}
+
 /* v * v.x + v: a repeat over v that doesn't step v.x. The SGX530 steps every
  * operand of a repeat, so its program has an instruction a lane there; the
  * SGX545 keeps one repeat */

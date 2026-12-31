@@ -85,15 +85,4 @@
 ; are ISP_ZLSCTL, the depth load and store bases, the stencil load and store bases, and
 ; BIF_ZLS_REQ_BASE, which the kernel fills (0: no ZLS). The SGX545's constant 0x480 = 0
 ; would turn it off again.
-        .table T3_CMD, append
-            0x480, 17
-            0x484, 18
-            0x488, 19
-            0x48c, 20
-            0x490, 21
-            0xcb0, 22
-        .endtable
-        .table T3_CONST
-            0x63c, 0
-            0x43c, 1
-        .endtable
+        .include "../../host_zls.usasm"

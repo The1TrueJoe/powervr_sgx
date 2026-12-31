@@ -411,7 +411,8 @@ sgx_resource_create(struct pipe_screen *pscreen,
         (templ->bind & PIPE_BIND_SAMPLER_VIEW))) {
       res->texture = true;
       res->tail_from = templ->last_level;
-      if (((sgx_drv_debug2 & SGX_DEBUG2_NO_LAZY_ROWS) || !sgx_tex544_shadowed(prsc)) &&
+      if (((sgx_drv_debug2 & SGX_DEBUG2_NO_LAZY_ROWS) ||
+           !(sgx_tex544_shadowed(prsc) || sgx_tex_ht_chain_needed(prsc))) &&
           !tex_bo_make(screen, res)) {
          cpu_copy_free(res->data);
          goto fail;
@@ -1128,15 +1129,22 @@ sgx_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
       doomed_reap(screen, false);
 }
 
+/* rendered into: its contents are the GPU's (or still the importer's) */
+void
+sgx_resource_target_mark(struct sgx_resource *res)
+{
+   res->targeted = true;
+   res->content_fprint = res->shared || res->wrapped ? SGX_FPRINT_TEX_IMPORTED
+                                                     : SGX_FPRINT_TEX_GPU_WRITTEN;
+   res->cube0_fprint = res->content_fprint;
+}
+
 bool
 sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
                     unsigned level, unsigned layer, struct sgxws_target *t)
 {
    memset(t, 0, sizeof(*t));
-   res->targeted = true;
-   res->content_fprint = res->shared || res->wrapped ? SGX_FPRINT_TEX_IMPORTED
-                                                     : SGX_FPRINT_TEX_GPU_WRITTEN;
-   res->cube0_fprint = res->content_fprint;
+   sgx_resource_target_mark(res);
    t->tex_fprint = res->content_fprint;
    t->bo = &res->bo;
    /* an imported video plane is sampled only: a render would store at the
@@ -1290,6 +1298,7 @@ sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
       sgxws_bo_prepare_target(screen->dev,
                               &res->bo); /* (the caller holds the lock) */
       res->rendered |= 1u << level;
+      res->write_gen544++;
       sgx_tex544_rows_used(res);
       spares_stale(res); /* the render isn't in the spares */
       if (level == res->cube0_level)
@@ -1453,6 +1462,7 @@ static void
 zls_read(struct sgx_resource *res)
 {
    bool ht = zls_ht(res);
+   bool negative = sgx_screen(res->base.screen)->core->zls_negative;
    enum pipe_format f = res->base.format;
    const struct util_format_description *d = util_format_description(f);
    /* the layout the render stored with, which is the surface's: a 4x render
@@ -1496,7 +1506,7 @@ zls_read(struct sgx_resource *res)
          uint32_t i = zls_index(ht, res->zls_w, res->zls_h, samples, x, y, 0);
 
          if (hz)
-            zr[x] = depth[i];
+            zr[x] = negative ? -depth[i] : depth[i];
          if (hs)
             sr[x] = st[i];
       }
@@ -1532,6 +1542,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
    const uint8_t *rows =
       zls_rows(res, res->zls_level, res->zls_layer, &stride);
    bool ht = zls_ht(res);
+   bool negative = sgx_screen(res->base.screen)->core->zls_negative;
    uint32_t bytes = align(zls_plane_pixels(res, w, h) * 5 * samples, 4096);
    bool fresh = false;
 
@@ -1544,8 +1555,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
    if (sgxws_bo_valid(&res->zls) && res->zls_bytes < bytes)
       sgxws_bo_free(screen->dev, &res->zls);
    if (!sgxws_bo_valid(&res->zls)) {
-      if (sgxws_bo_alloc(screen->dev, &res->zls, SGXWS_MEM_ZLS, bytes,
-                         0x1000)) {
+      if (sgxws_bo_alloc(screen->dev, &res->zls, SGXWS_MEM_ZLS, bytes, 0x1000)) {
          simple_mtx_unlock(&screen->lock);
          return -ENOMEM;
       }
@@ -1588,7 +1598,7 @@ zls_write(struct sgx_context *ctx, struct sgx_resource *res,
          for (uint32_t x = 0; x < n; x++) {
             uint32_t i = zls_index(ht, w, h, samples, x0 + x, y, s);
 
-            depth[i] = zr[x];
+            depth[i] = negative ? -zr[x] : zr[x];
             st[i] = sr[x];
          }
    }

@@ -1432,7 +1432,8 @@ Runs 4 and 5 (the second CE5300 board, 2026-11-12; `docs/log/entries/2026-11-12-
   that buffer, with a fragment variant whose output 0 is `FRAG_RESULT_DATA0
   + t` (`remap_outputs`, `gl_FragData` split into a variable an element
   first); the first pass tests and writes depth and stencil, later ones test
-  depth EQUAL and write neither, stencil off unless its test writes nothing
+  depth EQUAL (a draw that writes no depth: its own test again) and write
+  neither, stencil off unless its test writes nothing
   (as the planes: an approximation). Clears go a buffer at a time. On a CE5300 board (run 18,
   2026-11-12): `sgx_mrt` exact in all four buffers with the near quad kept
   where the two overlap; piglit's draw-buffers list goes from 19 skip to 13

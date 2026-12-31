@@ -234,8 +234,8 @@ module_param(probe_edm_info, uint, 0444);
 MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, edm_init): event PDS info word instead of 0x13d01 (default 0, off)");
 
 /*
- * Bring-up probe (SGX530, SGX544): extra init writes, reg,value pairs, after the
- * core's script.
+ * Bring-up probe (SGX530, SGX531, SGX544): extra init writes, reg,value pairs,
+ * after the core's script.
  */
 /* A reg,value pair is two words; the parameter takes 256 of them, 128 pairs. */
 #define PROBE_INIT_PAIR_WORDS		2
@@ -248,7 +248,7 @@ MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, edm_init): event PDS info wo
 static unsigned int probe_init[PROBE_INIT_REGS_WORDS];
 static int probe_init_n;
 module_param_array(probe_init, uint, &probe_init_n, 0444);
-MODULE_PARM_DESC(probe_init, "Bring-up (SGX530, SGX544): reg,value pairs (up to 128) written after the init script, at every start (default none)");
+MODULE_PARM_DESC(probe_init, "Bring-up (SGX530, SGX531, SGX544): reg,value pairs (up to 128) written after the init script, at every start (default none)");
 
 /*
  * The SGX544's cache units (docs/porting/cores/sgx544-a31.md, "Cache units";
@@ -303,7 +303,7 @@ MODULE_PARM_DESC(probe_init_late, "Bring-up: write probe_init when the first job
 static const bool probe_init_late;
 #endif
 
-/* The bring-up init writes: probe_init's pairs (SGX530, SGX544). */
+/* The bring-up init writes: probe_init's pairs (SGX530, SGX531, SGX544). */
 static void probe_init_write(struct pvrsgx_device *sdev, const char *when)
 {
 	u32 core = sdev->family->core;
@@ -312,9 +312,11 @@ static void probe_init_write(struct pvrsgx_device *sdev, const char *when)
 	if (core == PVRSGX_CORE_SGX544)
 		limit = PROBE_INIT_REG_MAX_SGX544;
 
-	for (int i = 0;
-	     (core == PVRSGX_CORE_SGX530 || core == PVRSGX_CORE_SGX544) &&
-	     i + PROBE_INIT_PAIR_WORDS <= probe_init_n; i += PROBE_INIT_PAIR_WORDS) {
+	if (core != PVRSGX_CORE_SGX530 && core != PVRSGX_CORE_SGX531 &&
+	    core != PVRSGX_CORE_SGX544)
+		return;
+
+	for (int i = 0; i + PROBE_INIT_PAIR_WORDS <= probe_init_n; i += PROBE_INIT_PAIR_WORDS) {
 		if (probe_init[i] >= limit || probe_init[i] & PROBE_INIT_REG_ALIGN_MASK)
 			continue;
 		drm_warn(&sdev->base, "probe: init 0x%04x = 0x%08x%s\n",
@@ -465,8 +467,7 @@ static_assert(MP_EMIT_PDS_OFF + 4 * MP_EMIT_PDS_WORDS <= PDS_BYTES);
 static void fw_build_mp(struct pvrsgx_device *sdev, u32 event, s64 worker)
 {
 	const struct pvrsgx_core_edm_task *et = sdev->family->edm_task;
-	unsigned int ndata = ALIGN(max(pvrsgx_pds_ds_word(PDS_D0(1), false),
-				       pvrsgx_pds_ds_word(PDS_D1(0), false)) + 1, 4);
+	unsigned int ndata = pvrsgx_pds_doutu_data(sdev);
 	struct pvrsgx_pds p = pvrsgx_pds_prog(sdev, PVRSGX_FW_PDS0, ndata);
 	struct pvrsgx_fw *f = &sdev->fw;
 	u32 *emit;
@@ -998,6 +999,16 @@ static int check_event_pds(struct pvrsgx_device *sdev)
 	return 0;
 }
 
+/* EVENT_STATUS b18, the end of a render, as an event that starts the event program. */
+#define SGX544SC_EVENT_PDS_RENDER_END_FLAG	BIT(18)
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES)
+static bool sgx544sc_render_event = true;
+module_param(sgx544sc_render_event, bool, 0444);
+MODULE_PARM_DESC(sgx544sc_render_event, "Bring-up (one-core SGX544): a render's end starts the microkernel at once, not at its next timer tick (default 1)");
+#else
+static const bool sgx544sc_render_event = true;
+#endif
+
 /* Init script part 2: the core's script, then the bases. */
 static int init_script_part2(struct pvrsgx_device *sdev)
 {
@@ -1077,10 +1088,10 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 		/* §9 event-control words for the EDM launch (edm-path.md §2). */
 		sgx_wr(sdev, cr->event_pds_data0,
 		       probe_530(sdev,
-				 probe_edm_data) ? probe_edm_data : SGX530_CR_EVENT_PDS_DATA0_INIT);
+				 probe_edm_data) ? probe_edm_data : fam->event_pds_data[0]);
 		sgx_wr(sdev, cr->event_pds_data1,
 		       probe_530(sdev,
-				 probe_edm_info) ? probe_edm_info : SGX530_CR_EVENT_PDS_DATA1_INIT);
+				 probe_edm_info) ? probe_edm_info : fam->event_pds_data[1]);
 	} else if (et) {
 		/* The SGX544's, in core 0's bank: the values the stage-4 task ran with. */
 		sgx_wr(sdev, ev + cr->event_pds_data0, et->event_pds_data0);
@@ -1093,8 +1104,14 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	err = check_event_pds(sdev);
 	if (err)
 		return err;
+	/*
+	 * One core has no master to start the event program at a render's end:
+	 * its own enable takes b18, or the end waits for the next timer task.
+	 */
 	sgx_wr(sdev, ev + cr->event_pds_enable,
-	       et ? et->event_pds_enable :
+	       et ? et->event_pds_enable |
+		    (fam->core == PVRSGX_CORE_SGX544 && !fam->mp && sgx544sc_render_event ?
+		     SGX544SC_EVENT_PDS_RENDER_END_FLAG : 0) :
 	       probe_530(sdev, probe_a58) ? probe_a58 : cr->event_pds_enable_all);
 	if (fam->core == PVRSGX_CORE_SGX544 && fam->mp)
 		sgx_wr(sdev, SGX544_CR_MASTER_EVENT_PDS_ENABLE,
@@ -1251,6 +1268,14 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
 		WRITE_ONCE(sdev->restarts, sdev->restarts + 1);
 		queue_work(sdev->free_wq, &sdev->reap_work);
 	}
+	/*
+	 * Fresh from a power-up (the load, or a runtime resume after the domain
+	 * was off): the master has lost the cores' clocks, and the clock gating
+	 * writes below go through bank 0 to every core, which hangs the bus
+	 * until the master has switched them on. The load did this in identify().
+	 */
+	if (!was_powered)
+		pvrsgx_mp_power_up(sdev);
 	memset(hc, 0, layout[PVRSGX_FW_HOSTCTL].size);
 	/* The rate now, not at probe: it may have changed while the GPU was off. */
 	pvrsgx_clock_read(sdev);

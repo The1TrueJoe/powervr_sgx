@@ -150,7 +150,9 @@ struct sgx_resource {
     * and is sampled from this twiddled one (sgx_tex544_shadow), made again when
     * write_gen544 has moved on from shadow544_gen.  A shared/imported buffer
     * has no CPU copy: its twiddled sampled copy (sgx_tex544_shared_shadow) is
-    * made here from the mapped BO when the linear layout can't serve the sampler. */
+    * made here from the mapped BO when the linear layout can't serve the sampler.
+    * A host-tiled core's mipmapped render target keeps its sampled chain here
+    * too (sgx_tex_ht_chain). */
    struct sgxws_bo shadow544;
    uint32_t shadow544_gen, write_gen544;
    uint32_t shadow544_seq; /* the last kick that sampled shadow544 */
@@ -281,6 +283,7 @@ void sgx_resource_context_init(struct sgx_context *ctx);
 
 /* the target a render into this level and layer of the resource writes; with
  * the screen lock held */
+void sgx_resource_target_mark(struct sgx_resource *res);
 bool sgx_resource_target(struct sgx_screen *screen, struct sgx_resource *res,
                          unsigned level, unsigned layer,
                          struct sgxws_target *t);

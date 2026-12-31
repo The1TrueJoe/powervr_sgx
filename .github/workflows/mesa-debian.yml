@@ -138,6 +138,8 @@ jobs:
             -Dgallium-drivers=sgx -Dvulkan-drivers= -Dplatforms= -Dglx=disabled \
             -Degl=disabled -Dgbm=disabled -Dllvm=disabled -Dopengl=true -Dgles2=enabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled
+          # the tskip test, where its source is
+          T=; [ ! -e mesa/src/gallium/winsys/sgx/drm/sgx_tskip.c ] || T=src/gallium/winsys/sgx/drm/sgx_tskip_test
           ninja -C build/mesa/debian/check src/sgx/isa/tests/sgx_isa_test \
             src/sgx/pds/tests/sgx_pds_test src/sgx/csbgen/tests/sgx_csb_test \
             src/sgx/compiler/sgx_compiler_test src/sgx/isa/sgx-asm src/sgx/isa/sgx-disasm \
@@ -148,7 +150,7 @@ jobs:
             src/gallium/winsys/sgx/drm/sgx_frame544_test src/gallium/winsys/sgx/drm/sgx_fprint_test \
             src/gallium/drivers/sgx/sgx_prim_test src/gallium/drivers/sgx/sgx_tex544_test \
             src/gallium/drivers/sgx/sgx_damage_test src/gallium/drivers/sgx/sgx_native_loops \
-            src/gallium/drivers/sgx/sgx_disk_cache_test src/gallium/drivers/sgx/sgx_drawbench
+            src/gallium/drivers/sgx/sgx_disk_cache_test src/gallium/drivers/sgx/sgx_drawbench $T
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
           # the texture layout rules' native test (mesa/tests/sgx_depth_cube_layout.c), no GPU
           M="$PWD/build/mesa/mesa-$MESA_VERSION"
@@ -419,12 +421,29 @@ jobs:
           zig c++ -target arm-linux-musleabihf -mcpu=cortex_a8 -O2 -g0 -s -std=c++17 -fno-exceptions \
             -I build/llvm-armhf/include -o $K/llvm_jitcheck mesa/cross/llvm_jitcheck.cpp \
             build/llvm-armhf/lib/libLLVM.a -L $I -ldrm
+          # The kit sits in a 478 MB board's tmpfs (two tarballs and one unpacked
+          # kit), where dEQP's 2048x2048 textures have 50 MB to spare: strip the
+          # driver's symbols out of it, 17 MB unpacked.  They stay in the symbols
+          # artifact, for a backtrace.
+          mkdir -p symbols
+          apt-get install -y --no-install-recommends binutils-arm-linux-gnueabihf
+          for f in $K/lib/libgallium-*.so; do
+            cp $f symbols/
+            arm-linux-gnueabihf-strip --strip-unneeded -o $f.stripped $f
+            [ "$(nm -D --defined-only $f | wc -l)" = "$(nm -D --defined-only $f.stripped | wc -l)" ]
+            mv $f.stripped $f
+          done
           tar -C $K -czf mesa-sgx-armhf-musl.tar.gz .
           ls -l $K/lib/libgallium-*.so $K/llvm_jitcheck mesa-sgx-armhf-musl.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mesa-sgx-armhf-musl
           path: mesa-sgx-armhf-musl.tar.gz
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mesa-sgx-armhf-musl-symbols
+          path: symbols
           retention-days: 14
       # the JIT check on an emulated Cortex-A8, with Debian's musl as the libc
       - name: JIT check (qemu)

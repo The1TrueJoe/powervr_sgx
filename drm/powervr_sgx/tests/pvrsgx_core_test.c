@@ -3,6 +3,8 @@
 
 /* KUnit tests of the core table, included from pvrsgx_core.c. */
 
+#include <linux/bitfield.h>
+
 #include <kunit/test.h>
 
 static void core_test_lookup(struct kunit *test)
@@ -294,16 +296,76 @@ static void core_test_sgx535(struct kunit *test)
 }
 
 /*
+ * The SGX531 (MT8377): its own identity and reset registers, one directory
+ * list, the clock gates and the event program its board ran, gated off.
+ */
+static void core_test_sgx531(struct kunit *test)
+{
+	const struct pvrsgx_core_family *f = pvrsgx_core_family_get(531);
+	const struct pvrsgx_core_regs *cr;
+	const char *param;
+
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	cr = f->regs;
+	KUNIT_EXPECT_TRUE(test, pvrsgx_core_family_usable(f));
+	KUNIT_EXPECT_TRUE(test, pvrsgx_core_single_context(f));
+	KUNIT_EXPECT_TRUE(test, f->unisolated);
+	KUNIT_EXPECT_EQ(test, f->quirks, 0);
+	KUNIT_EXPECT_EQ(test, cr->soft_reset_bif | cr->soft_reset_cores, 0x0003ffff);
+	KUNIT_EXPECT_EQ(test, (SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO) &
+			       ~cr->clkgatectl_dpm) | field_prep(cr->clkgatectl_dpm, SGX_CLKG_ON),
+			0x000aaa6a);
+	KUNIT_EXPECT_EQ(test, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_AUTO), 0x002aaaaa);
+	KUNIT_EXPECT_EQ(test, cr->event_pds_enable_all, 0x2204f00f);
+	KUNIT_EXPECT_EQ(test, f->event_pds_data[0], 1);
+	KUNIT_EXPECT_EQ(test, f->event_pds_data[1], 0x00013c01);
+	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01160000, 0x00010100)->fw_name,
+			   "powervr_sgx/sgx531.usse");
+	KUNIT_EXPECT_FALSE(test, pvrsgx_core_enabled(PVRSGX_CORE_SGX531, &param));
+	KUNIT_EXPECT_STREQ(test, param, "sgx531");
+}
+
+/*
  * The EDM launch: on the SGX530 with edm_init, as before; always on the
- * SGX535; never on the SGX545 or the SGX544.
+ * SGX531 and the SGX535; never on the SGX545 or the SGX544.
  */
 static void core_test_edm_launch(struct kunit *test)
 {
 	KUNIT_EXPECT_EQ(test, pvrsgx_core_edm_launch(pvrsgx_core_family_get(530)),
 			pvrsgx_edm_init);
+	KUNIT_EXPECT_TRUE(test, pvrsgx_core_edm_launch(pvrsgx_core_family_get(531)));
 	KUNIT_EXPECT_TRUE(test, pvrsgx_core_edm_launch(pvrsgx_core_family_get(535)));
 	KUNIT_EXPECT_FALSE(test, pvrsgx_core_edm_launch(pvrsgx_core_family_get(545)));
 	KUNIT_EXPECT_FALSE(test, pvrsgx_core_edm_launch(pvrsgx_core_family_get(544)));
+}
+
+/*
+ * The one-core SGX544 (TI OMAP4470): a family of its own, without a master,
+ * reached only by pvrsgx_core_family_get_single(), so the SGX544 a plain
+ * lookup finds is still the MP part; each family takes only its own core ID.
+ */
+static void core_test_sgx544_single(struct kunit *test)
+{
+	const struct pvrsgx_core_family *mp = pvrsgx_core_family_get(544);
+	const struct pvrsgx_core_family *f = pvrsgx_core_family_get_single(544);
+
+	KUNIT_ASSERT_NOT_NULL(test, mp);
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	KUNIT_EXPECT_PTR_NE(test, f, mp);
+	KUNIT_EXPECT_NOT_NULL(test, mp->mp);
+	KUNIT_EXPECT_NULL(test, f->mp);
+	KUNIT_EXPECT_STREQ(test, f->name, "SGX544SC");
+	KUNIT_EXPECT_TRUE(test, pvrsgx_core_family_usable(f));
+	KUNIT_EXPECT_PTR_EQ(test, f->regs, mp->regs);
+	KUNIT_EXPECT_PTR_EQ(test, f->edm_task, mp->edm_task);
+	KUNIT_EXPECT_EQ(test, f->core_id, 0x01190000);
+	KUNIT_EXPECT_STREQ(test, pvrsgx_core_lookup(f, 0x01190000, 0x00010102)->name,
+			   "TI OMAP4470 (SGX544 1.1.2)");
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(f, 0x01191201, 0x00010105));
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_lookup(mp, 0x01190000, 0x00010102));
+	/* A core that comes in one form only is its own single-core variant. */
+	KUNIT_EXPECT_PTR_EQ(test, pvrsgx_core_family_get_single(530), pvrsgx_core_family_get(530));
+	KUNIT_EXPECT_NULL(test, pvrsgx_core_family_get_single(540));
 }
 
 /*
@@ -333,8 +395,10 @@ static struct kunit_case pvrsgx_core_test_cases[] = {
 	KUNIT_CASE(core_test_sgx530),
 	KUNIT_CASE(core_test_sgx544),
 	KUNIT_CASE(core_test_sgx544_mp),
+	KUNIT_CASE(core_test_sgx531),
 	KUNIT_CASE(core_test_sgx535),
 	KUNIT_CASE(core_test_edm_launch),
+	KUNIT_CASE(core_test_sgx544_single),
 	KUNIT_CASE(core_test_cpu_latency),
 	{}
 };

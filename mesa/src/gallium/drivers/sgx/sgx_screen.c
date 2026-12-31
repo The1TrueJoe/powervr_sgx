@@ -197,6 +197,14 @@ static const struct debug_named_value sgx_drv_debug2_options[] = {
     "SGX544: a uniform component whose value moves keeps its value class in the program's value "
     "signature (its sign, and each special constant it passes through such as 0.25 or 1.0, a "
     "new template of two probe compiles and a compile), not one class for all of them"},
+   {"nobeginsame", SGX_DEBUG2_NO_BEGIN_SAME,
+    "a draw into the frame being recorded works out its target again, as one that begins a frame does, rather than taking the last draw's"},
+   {"noplanelanes", SGX_DEBUG2_NO_PLANE_LANES,
+    "SGX545: each pass of a draw into a planar color buffer (RG16F, RGBA16F, the 32-bit-a-channel formats) is a render of its own, as before, its later passes testing depth EQUAL and writing neither, rather than each later plane recording into a frame of its own beside plane 0's"},
+   {"nosecreuse", SGX_DEBUG2_NO_SEC_REUSE,
+    "every draw builds its vertex secondary block and its constants' DMA programs anew, as before, rather than taking the last draw's when their inputs are the same"},
+   {"noringcap", SGX_DEBUG2_NO_RING_CAP,
+    "a frame ring's chunks in all slots together are not held to 32 MB: each slot makes its own, as before, not one taken over from the oldest slot once its render is done"},
    {"nodiskcache", SGX_DEBUG2_NO_DISK_CACHE,
     "SGX544: no on-disk cache of compiled programs"},
    {"nospecearly", SGX_DEBUG2_NO_SPEC_EARLY,
@@ -211,7 +219,7 @@ static const struct debug_named_value sgx_drv_debug2_options[] = {
    {"texcopyinplace", SGX_DEBUG2_TEX_COPY_INPLACE,
     "SGX544: a changed texture's sampled copy is rewritten in place, as before, though queued renders may still read it (wrong pictures), not given fresh memory while they do"},
    {"nolazyrows", SGX_DEBUG2_NO_LAZY_ROWS,
-    "SGX544: a texture that is sampled from a copy gets its own buffer (rows) when it is made, as before, not when a render or a sampler first needs it"},
+    "SGX544, and a host-tiled core's mipmapped render target: a texture that is sampled from a copy gets its own buffer (rows) when it is made, as before, not when a render or a sampler first needs it"},
    {"norowscopies", SGX_DEBUG2_NO_ROWS_COPIES,
     "SGX544: a write to a texture all of whose own buffers renders read waits for them, and a spare is brought up to date where the write goes too"},
    {"nodepmarks", SGX_DEBUG2_NO_DEP_MARKS,
@@ -487,7 +495,7 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       else if (s == MESA_SHADER_VERTEX && f->usse == SGX_USSE2 &&
                !(sgx_drv_debug & SGX_DEBUG_NO_VTF))
          caps->max_texture_samplers = caps->max_sampler_views = f->samplers;
-      /* the SGX530's: the draw module samples them on the CPU
+      /* host-tiled draws sample vertex textures in the draw module
        * (sgx_draw530_vtf) */
       if (s == MESA_SHADER_VERTEX && f->host_tiled && sgx_draw530_vtf())
          caps->max_texture_samplers = caps->max_sampler_views = f->samplers;
@@ -1235,6 +1243,8 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
       .slots = debug_get_option_sgx_slots(),
       .state_always = debug_get_option_sgx_state_always(),
       .grow_rings = !(sgx_drv_debug & SGX_DEBUG_NO_GROW_RINGS),
+      .no_ring_cap = (sgx_drv_debug2 & SGX_DEBUG2_NO_RING_CAP) != 0,
+      .no_sec_reuse = (sgx_drv_debug2 & SGX_DEBUG2_NO_SEC_REUSE) != 0,
       .pb_pages = debug_get_option_sgx_pb_pages(),
       .fprint = (sgx_drv_debug2 & (SGX_DEBUG2_FPRINT | SGX_DEBUG2_NOSUBMIT)) != 0,
       .nosubmit = (sgx_drv_debug2 & SGX_DEBUG2_NOSUBMIT) != 0,
@@ -1253,7 +1263,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    /* the winsys refused a core without a description */
    screen->core =
       sgx_core_lookup(screen->info->core_id, screen->info->core_revision);
-   /* a host-tiled core (the SGX530, SGX535): ES 2.0's float path, no GLSL 1.30 or
+   /* a host-tiled core (the SGX530, SGX531, SGX535): ES 2.0's float path, no GLSL 1.30 or
     * color buffer float (its host-tiled path is proven only there) */
    if (screen->core->host_tiled)
       sgx_drv_debug |= SGX_DEBUG_NO_GLSL130 | SGX_DEBUG_NO_CBF;

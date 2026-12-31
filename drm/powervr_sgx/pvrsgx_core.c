@@ -19,7 +19,7 @@
 bool pvrsgx_allow_unisolated;
 module_param_named(allow_unisolated, pvrsgx_allow_unisolated, bool, 0444);
 MODULE_PARM_DESC(allow_unisolated,
-		 "Run a single-context core (SGX530), where clients can reach the firmware and each other's commands (default off)");
+		 "Run a single-context core (SGX530, SGX531), where clients can reach the firmware and each other's commands (default off)");
 
 /*
  * The experimental SGX544 (docs/CORES.md, the gating): off by default, so the
@@ -29,13 +29,19 @@ MODULE_PARM_DESC(allow_unisolated,
 static bool pvrsgx_enable_sgx544;
 module_param_named(sgx544, pvrsgx_enable_sgx544, bool, 0444);
 MODULE_PARM_DESC(sgx544,
-		 "Run the experimental SGX544 (Allwinner A31), whose client code is not validated and whose clients are not isolated (default off)");
+		 "Run the experimental SGX544 (Allwinner A31, TI OMAP4470), whose client code is not validated and whose clients are not isolated (default off)");
 
 /* The experimental SGX535 (docs/CORES.md, the gating), as the SGX544. */
 static bool pvrsgx_enable_sgx535;
 module_param_named(sgx535, pvrsgx_enable_sgx535, bool, 0444);
 MODULE_PARM_DESC(sgx535,
 		 "Run the experimental SGX535 (Intel CE4100; needs DRM_POWERVR_SGX_SGX535) (default off)");
+
+/* The SGX531 in bring-up (docs/CORES.md, the gating), as the SGX544. */
+static bool pvrsgx_enable_sgx531;
+module_param_named(sgx531, pvrsgx_enable_sgx531, bool, 0444);
+MODULE_PARM_DESC(sgx531,
+		 "Run the SGX531 in bring-up (MediaTek MT8377; needs allow_unisolated=1) (default off)");
 
 static const struct pvrsgx_core_regs sgx545_regs = {
 	.core_id = SGX_CR_CORE_ID,
@@ -178,6 +184,52 @@ static const struct pvrsgx_heap_layout sgx530_heaps = {
 	.pb_max_pages = 0x2000,
 	/* 32 KiB: a DOUTU reaches no further on this core (docs/PDS.md, SGX530). */
 	.usse_window_log2 = 15,
+};
+
+/*
+ * SGX531 (MediaTek MT8377), from the GPL sgx531defs.h: the SGX545's clock
+ * registers, a soft reset of its own, the SGX530's one directory list and code
+ * bases. The event PDS registers were read back, and the clock gating and the
+ * event enable were run, on the board (docs/porting/cores/sgx531.md).
+ */
+static const struct pvrsgx_core_regs sgx531_regs = {
+	.core_id = 0x0020,
+	.core_revision = 0x0024,
+	/* Ten units, b0-19. The one kept on here is the TE (b6-7), not the DPM. */
+	.clkgatectl_units = GENMASK(19, 0),
+	.clkgatectl_dpm = GENMASK(7, 6),
+	.clkgatectl2 = SGX_CR_CLKGATECTL2,
+	.clkgatectl2_units = GENMASK(21, 0),
+	.clkgatestatus = SGX_CR_CLKGATESTATUS,
+	.clkgatestatus_dpm = BIT(3),
+	.clkgatectlovr = 0x000c,
+	.pds_inv3 = 0x0adc,
+	.soft_reset_bif = SGX_CR_SOFT_RESET_BIF_RESET,
+	.soft_reset_cores = GENMASK(17, 1),
+	.event_kick2 = 0x0ac0,
+	.event_kick2_now = SGX_CR_EVENT_KICK2_NOW,
+	.use_code_base0 = SGX_CR_USE_CODE_BASE_0,
+	.pds_exec_base = SGX_CR_PDS_EXEC_BASE,
+	.bif_int_stat_fault_req = GENMASK(13, 0),
+	.bif_int_stat_fault_type = BIT(14),	/* read or write */
+	.bif_fault_addr = GENMASK(27, 12),
+	.bif_mem_req_stat = SGX_CR_BIF_MEM_REQ_STAT,
+	.bif_mem_req_stat_reads = GENMASK(7, 0),
+	.use_code_base_dm_shift = 24,
+	.use_code_base_addr_shift = 8,
+	.event_pds_enable = SGX545_CR_EVENT_PDS_ENABLE,
+	/* b14 reads back 0. */
+	.event_pds_enable_all = SGX545_CR_EVENT_PDS_ENABLE_ALL | BIT(14),
+	.event_pds_base = SGX545_CR_EVENT_PDS_BASE,
+	.event_pds_data0 = SGX545_CR_EVENT_PDS_DATA0,
+	.event_pds_data1 = SGX545_CR_EVENT_PDS_DATA1,
+};
+
+/* Init script part 2 for the SGX531: the host's interrupt, and the SGX545's 0xa74. */
+static const struct pvrsgx_core_init_reg sgx531_init_regs[] = {
+	{ SGX_CR_EVENT_HOST_ENABLE, SGX_CR_EVENT_STATUS_SW_EVENT },
+	{ SGX_CR_EVENT_HOST_ENABLE2, 0 },
+	{ 0xa74, 0x208200 },
 };
 
 /*
@@ -427,6 +479,7 @@ static const struct pvrsgx_core_family families[] = {
 		.te_aa = 0x20000000,
 		.vdm_ctl = 0xa2,
 		.pixel_event_cfg = 1,
+		.xfer_dms_ctl = 0x07c00000,
 		.cmds = &pvrsgx_cmd_core_sgx545,
 		.init_regs = sgx545_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx545_init_regs),
@@ -461,6 +514,9 @@ static const struct pvrsgx_core_family families[] = {
 		.event_pds_guessed = true,
 		/* Its task's stores to EDMPROTECT pages fault. */
 		.data_no_edmprotect = true,
+		/* With edm_init. */
+		.event_pds_data = { SGX530_CR_EVENT_PDS_DATA0_INIT,
+				    SGX530_CR_EVENT_PDS_DATA1_INIT },
 		/*
 		 * The vendor stack's TA command for a 64x64 target on an OMAP3630
 		 * board: 4x4 tiles, so 16x16 ones; screen (h-1)<<12 | (w-1); TE AA 0;
@@ -471,6 +527,7 @@ static const struct pvrsgx_core_family families[] = {
 		.te_aa = 0,
 		.vdm_ctl = 0x1a2,
 		.pixel_event_cfg = 0x100ffe,
+		.xfer_dms_ctl = 0x06c00000,
 		.cmds = &pvrsgx_cmd_core_sgx530,
 		.init_regs = sgx530_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx530_init_regs),
@@ -504,6 +561,7 @@ static const struct pvrsgx_core_family families[] = {
 		 * completes with on this core (docs/porting/cores/sgx544-a31.md).
 		 */
 		.pixel_event_cfg = 0x4000,
+		.xfer_dms_ctl = 0x02000000,
 		/* 32-pixel-wide tiles, as the TA's: what sizes its RT datasets. */
 		.tile_w_log2 = 5,
 		/* Transfers, and renders run as a transfer with a TA pass (stage 7). */
@@ -536,6 +594,8 @@ static const struct pvrsgx_core_family families[] = {
 			  PVRSGX_QUIRK_CLOCKS_ON,
 		.event_pds_guessed = true,
 		.edm_launch = true,
+		.event_pds_data = { SGX530_CR_EVENT_PDS_DATA0_INIT,
+				    SGX530_CR_EVENT_PDS_DATA1_INIT },
 		.tile_w_log2 = 5,
 		.rtds_line = 64,
 		.screen_y_shift = 16,
@@ -548,9 +608,88 @@ static const struct pvrsgx_core_family families[] = {
 		 * (docs/porting/cores/sgx535.md, 2026-12-26).
 		 */
 		.pixel_event_cfg = 0x4fff,
+		.xfer_dms_ctl = 0x06c00000,
 		.cmds = &pvrsgx_cmd_core_sgx535,
 		.init_regs = sgx535_init_regs,
 		.num_init_regs = ARRAY_SIZE(sgx535_init_regs),
+	},
+	{
+		/*
+		 * In bring-up: gated (sgx531), and behind allow_unisolated as
+		 * every single-context core. Its microkernel runs 3D transfers
+		 * on the MT8377. TA and native renders are untested.
+		 */
+		.name = "SGX531",
+		.core = PVRSGX_CORE_SGX531,
+		/* Read on an MT8377 tablet. */
+		.core_id = 0x01160000,
+		.regs = &sgx531_regs,
+		.features = PVRSGX_FEATURE_MULTI_EVENT_KICK |
+			    /* C: every SGX531 PDS program that ran had 16-byte rows. */
+			    PVRSGX_FEATURE_PDS_DATA_INTERLEAVE_2DWORDS |
+			    PVRSGX_FEATURE_DOUTU_OFFSET_BYTES |
+			    PVRSGX_FEATURE_PDS_EVENT_OFFSET |
+			    PVRSGX_FEATURE_IMPORT_DMA_SYNC,
+		.isa = PVRSGX_ISA_SGX545,
+		.num_dir_lists = 1,
+		.va_bits = 28,
+		.heaps = &sgx530_heaps,
+		.unisolated = true,
+		/* Checked before every start, as a wrong one starts nothing. */
+		.event_pds_guessed = true,
+		/* As the SGX530: EDMPROTECT with edm_init only, which the start here ran with. */
+		.data_no_edmprotect = true,
+		.edm_launch = true,
+		.event_pds_data = { 1, 0x00013c01 },
+		.tile_w_log2 = 4,
+		.screen_y_shift = 12,
+		.te_aa = 0,
+		.vdm_ctl = 0x1a2,
+		/* Attribute size 2, as the SGX535 (sgx535.md, 2026-12-26). */
+		.pixel_event_cfg = 0x4ffe,
+		.xfer_dms_ctl = 0x06c00000,
+		.cmds = &pvrsgx_cmd_core_sgx531,
+		.init_regs = sgx531_init_regs,
+		.num_init_regs = ARRAY_SIZE(sgx531_init_regs),
+	},
+	{
+		/*
+		 * The single-core SGX544 (TI OMAP4470): one bank, no master and no
+		 * system-level cache. In bring-up like the MP part above, whose
+		 * tables it shares until its own are known. Only the TI glue names
+		 * it (pvrsgx_core_family_get_single()). Its
+		 * client code is taken unvalidated and its clients are not kept
+		 * from the firmware or from each other, so the core runs with
+		 * @unisolated open rather than behind a module parameter.
+		 */
+		.name = "SGX544SC",
+		.core = PVRSGX_CORE_SGX544,
+		/* Read on an OMAP4470 (Kindle Fire HD 7, 2013). */
+		.core_id = 0x01190000,
+		.regs = &sgx544_regs,
+		.features = PVRSGX_FEATURE_MULTIPLE_MEM_CONTEXTS |
+			    PVRSGX_FEATURE_MULTI_EVENT_KICK |
+			    PVRSGX_FEATURE_EDM_VERTEX_PDSADDR_FULL_RANGE |
+			    PVRSGX_FEATURE_IMPORT_DMA_SYNC,
+		.isa = PVRSGX_ISA_USSE2,
+		.unisolated = true,
+		.num_dir_lists = 8,
+		.va_bits = 32,
+		.heaps = &sgx544_heaps,
+		.event_pds_guessed = true,
+		/*
+		 * The 3D's 0xa64: 0x4000, what a transfer of a 64x64 target
+		 * completes with on this core (docs/porting/cores/sgx544-a31.md).
+		 */
+		.pixel_event_cfg = 0x4000,
+		/* 32-pixel-wide tiles, as the TA's: what sizes its RT datasets. */
+		.tile_w_log2 = 5,
+		/* Transfers, and renders run as a transfer with a TA pass (stage 7). */
+		.xfer_dms_ctl = 0x02000000,
+		.cmds = &pvrsgx_cmd_core_sgx544,
+		.init_regs = sgx544_init_regs,
+		.num_init_regs = ARRAY_SIZE(sgx544_init_regs),
+		.edm_task = &sgx544_edm_task,
 	},
 };
 
@@ -624,6 +763,26 @@ static const struct pvrsgx_core_info cores[] = {
 		.clock_hz = 400000000,
 		.fw_name = "powervr_sgx/sgx535.usse",
 	},
+	{
+		/*
+		 * Revision read on an MT8377 tablet. The clock is the rate the
+		 * microkernel's timer agreed with there. In bring-up, so no
+		 * MODULE_FIRMWARE().
+		 */
+		.family = &families[4],
+		.name = "MediaTek MT8377 (SGX531 1.1.0)",
+		.core_rev = 0x00010100,
+		.clock_hz = 260000000,
+		.fw_name = "powervr_sgx/sgx531.usse",
+	},
+	{
+		/* Revision read on a Kindle Fire HD 7 (2013); 307.2 MHz from dpll_per_m7x2. */
+		.family = &families[5],
+		.name = "TI OMAP4470 (SGX544 1.1.2)",
+		.core_rev = 0x00010102,
+		.clock_hz = 307200000,
+		.fw_name = "powervr_sgx/sgx544_ukernel.bin",
+	},
 };
 
 MODULE_FIRMWARE("powervr_sgx/sgx545.usse");
@@ -693,6 +852,15 @@ const struct pvrsgx_core_family *pvrsgx_core_family_get(unsigned int core)
 	return NULL;
 }
 
+/* The same for the single-core variant of a core that also comes as an MP part. */
+const struct pvrsgx_core_family *pvrsgx_core_family_get_single(unsigned int core)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(families); i++)
+		if (families[i].core == core && !families[i].mp)
+			return &families[i];
+	return NULL;
+}
+
 /*
  * Whether the module options let the driver touch this core at all. A gated
  * core (docs/CORES.md) is left alone, before its clocks or any register, unless
@@ -704,6 +872,10 @@ bool pvrsgx_core_enabled(unsigned int core, const char **param)
 	if (core == PVRSGX_CORE_SGX544) {
 		*param = "sgx544";
 		return pvrsgx_enable_sgx544;
+	}
+	if (core == PVRSGX_CORE_SGX531) {
+		*param = "sgx531";
+		return pvrsgx_enable_sgx531;
 	}
 	if (core == PVRSGX_CORE_SGX535) {
 		*param = "sgx535";

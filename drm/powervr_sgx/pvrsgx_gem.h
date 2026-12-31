@@ -78,6 +78,21 @@ int pvrsgx_ioctl_create_bo(struct drm_device *drm, void *data, struct drm_file *
 int pvrsgx_ioctl_get_bo_mmap_offset(struct drm_device *drm, void *data, struct drm_file *file);
 struct sg_table *pvrsgx_gem_get_pages_sgt(struct drm_gem_object *obj);
 int pvrsgx_gem_vmap_locked(struct drm_gem_object *obj, struct iosys_map *map);
+int pvrsgx_gem_read(struct drm_gem_object *obj, u64 off, void *dst, size_t bytes);
+
+/* A kernel mapping of part of an object (pvrsgx_gem_vmap_range_locked()). */
+struct pvrsgx_gem_range {
+	/** @cpu: The first byte asked for. */
+	void *cpu;
+	/** @own: The mapping of the range's pages, or NULL. */
+	void *own;
+	/** @whole: Or a mapping of the whole object, or none. */
+	struct iosys_map whole;
+};
+
+int pvrsgx_gem_vmap_range_locked(struct drm_gem_object *obj, u64 off, size_t bytes,
+				 struct pvrsgx_gem_range *r);
+void pvrsgx_gem_vunmap_range_locked(struct drm_gem_object *obj, struct pvrsgx_gem_range *r);
 void pvrsgx_gem_vunmap_locked(struct drm_gem_object *obj, struct iosys_map *map);
 
 #endif /* PVRSGX_GEM_H */

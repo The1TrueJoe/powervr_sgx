@@ -65,6 +65,7 @@ static const struct sgx_core sgx_core_sgx535 = {
    .pbe_words_545 = true, /* [HW] */
    /* 0x04030001; 0, 1, 3, 4 and 8 stall [HW] */
    .ht_bg_pdstask = 2,
+   .ht_obj_ctl = 0x00038000,
    /* the objects' is unmeasured: the background's [G] */
    .ht_obj_pdstask = 2,
    /* b9 does nothing here: BGRA8888 alone [HW] */
@@ -74,6 +75,8 @@ static const struct sgx_core sgx_core_sgx535 = {
    .ht_one_tile_ends = true,
    /* without them a pixel task's temporaries drop every write [HW] */
    .ht_doutu1_temps = true,
+   /* the next level 1/8 early, biased or not (dEQP texture2d_bias) [HW] */
+   .ht_lod_down = 1,
    .twiddle_square_morton = true,
    .tex_old_layouts = true,
 
