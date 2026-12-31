@@ -5,7 +5,7 @@
 
 /*
  * The GPU vertex conversion, the parts no core is assumed in. A draw's client arrays (user vertex
- * buffers) are copied as their bytes are into the vertex ring (sgx_vring_put: one copy a buffer a
+ * buffers) are copied as their bytes are into the vertex ring (vring_put: one copy a buffer a
  * draw, no work a vertex) for the core's vertex fetch to read as it reads a buffer's device copy,
  * and an attribute in a format the core's vertex programs can unpack (enum sgx_vtx_fmt) is fetched
  * in it, the bound program swapped for its variant that unpacks those formats (sgx_vconv_bind).
@@ -36,7 +36,7 @@ struct sgx_pipe_shader;
 #define SGX_VCONV_VARIANTS_MAX 4u
 #define SGX_VCONV_FMT_ATTRS    16u
 
-/* The vertex ring (sgx_vring_put): client arrays' bytes copied as they are, in chunks of device
+/* The vertex ring (vring_put): client arrays' bytes copied as they are, in chunks of device
  * memory taken again when the renders that read them are done (as sgx_umem.h's): their size, how
  * many at most, the page past each that a fetch may read into, a copy's alignment (a cache line of
  * the CPU's), and the longest wait for a chunk */
