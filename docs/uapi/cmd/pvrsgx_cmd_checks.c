@@ -24,7 +24,7 @@
 int pvrsgx_check_render(const struct pvrsgx_cmd_core *core, const struct pvrsgx_cmd_render_all *r,
 			u32 samples)
 {
-	/* The SGX545 extension; all zero when it wasn't sent or on another core. */
+	/* The SGX545 render extension is also used on single-context cores. */
 	u32 zls = r->sgx545_render.zls_control, flags = r->sgx545_render.flags_3d;
 	u64 depth = r->base.depth_addr, stencil = r->base.stencil_addr, base, limit;
 
@@ -47,6 +47,13 @@ int pvrsgx_check_render(const struct pvrsgx_cmd_core *core, const struct pvrsgx_
 	base &= ZLS_BASE_MASK;
 	limit = BIT_ULL(core->va_bits < ZLS_OFFSET_LIMIT_LOG2 ? core->va_bits :
 			ZLS_OFFSET_LIMIT_LOG2);
+	if (core == &pvrsgx_cmd_core_sgx531 && zls) {
+		if (zls != PVRSGX_ZLS531_STORE && zls != PVRSGX_ZLS531_LDST)
+			return -EINVAL;
+		if (!stencil || ((depth | stencil) & 15))
+			return -EINVAL;
+		limit = PVRSGX_ZLS530_OFFSET_LIMIT;
+	}
 
 	if (depth && depth - base >= limit)
 		return -EINVAL;
@@ -111,4 +118,32 @@ int pvrsgx_check_transfer(const struct pvrsgx_cmd_core *core,
 			return -EINVAL;
 	}
 	return check_transfer_zls(core, t);
+}
+
+/* ISP_ZLSCTL on the SGX530, as the stock driver's renders set it (O, 2026-12-08). */
+#define ZLSCTL_LOADTILED	BIT(0)
+#define ZLSCTL_SLOADEN		BIT(1)
+#define ZLSCTL_ZLOADEN		BIT(2)
+#define ZLSCTL_STORETILED	BIT(3)
+#define ZLSCTL_ZSTOREEN		BIT(4)
+#define ZLSCTL_FORCEZLOAD	BIT(5)
+#define ZLSCTL_FORCEZSTORE	BIT(6)
+#define ZLSCTL_SSTOREEN		BIT(7)
+#define ZLSCTL_EXTENT_SHIFT	8	/* the last tile column, 16-pixel tiles */
+
+u32 pvrsgx_zls530_control(u32 last_x, bool depth, bool stencil, bool load)
+{
+	u32 ctl = ZLSCTL_LOADTILED | ZLSCTL_STORETILED | last_x << ZLSCTL_EXTENT_SHIFT;
+
+	if (depth) {
+		ctl |= ZLSCTL_ZSTOREEN | ZLSCTL_FORCEZSTORE;
+		if (load)
+			ctl |= ZLSCTL_ZLOADEN | ZLSCTL_FORCEZLOAD;
+	}
+	if (stencil) {
+		ctl |= ZLSCTL_SSTOREEN;
+		if (load)
+			ctl |= ZLSCTL_SLOADEN;
+	}
+	return ctl;
 }

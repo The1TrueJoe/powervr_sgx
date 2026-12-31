@@ -23,6 +23,25 @@ def test_inv_done(man):
     assert {m for (a, m) in waits if a == 0x138} == {0x3, 0x5}, "the invalidate-done masks (C)"
 
 
+def test_native_ta(code, man):
+    def seed(mem, regs, ccb, pb):
+        regs.v[0xa74] = 0x05a08200          # partitions after a 3D job
+        mem.wr(ccb + 0x14, 2 << 25)
+        mem.wr(ccb + 0x274, 0x08400000)
+        mem.wr(ccb + 0x258, 0x0c405000)
+        mem.wr(pb + 0x34, 0x123)
+
+    log = t.test_first_ta(code, man, seed)
+    writes = [(a, v) for op, a, v, pc in log if op == "str"]
+    keys = [0xc90, 0x614, 0x668, t.C.CR_DPM_TA_FL, 0x21c, 0xa74, 0x24c, t.C.CR_TA_KICK]
+    sequence = [(a, v) for a, v in writes if a in keys]
+    assert sequence == [(0xc90, 0x08400000), (0x614, 0x123), (t.C.CR_DPM_TA_FL, 1),
+                        (0x21c, 0x0c405000), (0xa74, 0x04208200), (0x24c, 1),
+                        (t.C.CR_TA_KICK, 1)], sequence
+    for reg in (0x230, 0x234, 0x62c, 0x634):
+        assert [v for a, v in writes if a == reg] == [0], hex(reg)
+
+
 def main():
     code, man = t.load("sgx531")
     print("SGX531 microkernel offline tests:")
@@ -33,7 +52,7 @@ def main():
     t.test_getmiscinfo(code, man, 531, 0x01160000, 0x00010100, (0x10, 0x14, 0x1c))
     t.test_restore_pd(code, man)
     t.test_bounded_wait(code, man)
-    t.test_first_ta(code, man)
+    test_native_ta(code, man)
     t.test_render_complete(code, man)
     print("all passed")
 

@@ -541,6 +541,16 @@ Other sizes are a gap (G13). The draft's limit on the ZLS offsets is a guess (G1
 attributes its lockups to the placeholder `c1b00000` most likely being out of range, but no
 test has found the actual range.
 
+**SGX531 native renders.** Use `drm_powervr_sgx_ext_sgx545_render` with
+`zls_control` zero for no depth or stencil access, `0x171004` to store both
+planes or `0x177006` to load and store both. For either nonzero control the
+kernel requires two nonzero, 16-byte-aligned addresses. Each offset from
+the lower address rounded down to 1 MiB must fit in 26 bits. Round both
+target dimensions up to multiples of 32 pixels for the mapping sizes in
+section 3.2. The kernel translates the control and supplies the last
+16-pixel column. See the [SGX531 observations](porting/cores/sgx531.md#native-render-jobs-c-2026-12-30)
+for the depth test and the limits of the stencil evidence.
+
 The cmd+0x08 and +0x10 words are packed by the kernel as
 `rows<<26 | (addr - PDS_PIXEL base)>>4`, and cmd+0x0c takes the constant `0x00030001`
 (capture; meaning gap, G12). Which unit consumes these three words is a gap (G11).
