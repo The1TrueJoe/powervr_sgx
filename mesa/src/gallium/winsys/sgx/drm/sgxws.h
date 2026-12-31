@@ -616,6 +616,7 @@ struct sgxws_dev_options {
                              render context sizes it for everyone (0: the
                              kernel's default) */
    bool fprint;           /* SGX_DEBUG=fprint: log one sgx: fprint line per job */
+   bool ta531; /* CPU vertex processing, hardware binning and rasterization */
    bool nosubmit;         /* SGX_DEBUG=nosubmit: build every frame, never kick it */
    bool host_time;        /* SGX_DEBUG=hosttime: time the frame's host phases */
    bool no_region_reuse;  /* SGX_DEBUG=norgncache: an SGX544 frame builds its region array afresh */
@@ -642,6 +643,7 @@ struct sgxws_device_info {
    bool zero_copy;
    /* contexts can be created at low, normal or high priority */
    bool priorities;
+   bool ta531; /* SGX531 hardware tiling enabled for this device */
 };
 
 const struct sgxws_device_info *sgxws_dev_info(const struct sgxws_dev *d);

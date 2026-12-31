@@ -4,16 +4,16 @@
  */
 
 /*
- * Host-tiled frames, for a core whose TA isn't driven (sgx_core.host_tiled):
- * the CPU writes the parameter buffer the TA would have (region headers,
- * control streams, object blocks) and the frame runs as a 3D-only transfer
- * job with DRM_POWERVR_SGX_EXT_SGX530_TRANSFER (docs/porting/cores/
- * sgx530-host-tiling.md).  The background object carries the clear
- * color.  Triangles come shaded and clipped from the driver (the draw
- * module, on the CPU) in window coordinates with a color per vertex, and
- * go in the streams of the tiles their bounding box touches; a tile no
- * triangle touches holds one zero-area object (an empty stream hangs the
- * 3D).
+ * Shared SGX530/531 frame recording. Gallium's draw module shades and
+ * clips the vertices on the CPU. Both paths use the same fragment
+ * programs, texture state and PBE instructions.
+ *
+ * By default the CPU builds the region headers, control streams and
+ * objects for a 3D-only transfer (docs/porting/cores/sgx530-host-tiling.md).
+ * With SGX_DEBUG=bringup,ta531 on the SGX531, hand the vertices and
+ * render state to sgx_frame531.c instead. The TA builds the parameters
+ * and lists. No tile enumeration, region headers or host-tiled transfer
+ * in this path.
  */
 
 #include <errno.h>
@@ -27,6 +27,7 @@
 #include "util/u_math.h"
 
 #include "sgx_frame.h"
+#include "sgx_frame531.h"
 
 /* ---- the parameter buffer: one per slot, its base 1 MiB aligned (the 3D
  * request base; streams and objects are offsets from it) */
@@ -238,6 +239,7 @@ doutu(struct sgxws_ctx *c, uint32_t use_va, unsigned temps)
 #define DOUTI_DS1 0x070418a2u /* DOUTI ds1[1] */
 
 struct sgxws_ht {
+   struct sgx531_programs ta;
    struct sgxws_bo pb[SGXWS_MAX_SLOTS];
    uint32_t pb_size[SGXWS_MAX_SLOTS];
    /* the fixed programs: the background's secondary task, the end-of-tile
@@ -335,6 +337,13 @@ sgxws_ht_init(struct sgxws_ctx *c)
    if (!h->nop_use || !h->eot_use || !h->ptoff_use || !h->iter_use || !h->mod_use) {
       free(h);
       return -ENOMEM;
+   }
+   if (c->dev->info.ta531) {
+      int err = sgx531_init(c, &h->ta);
+      if (err) {
+         free(h);
+         return err;
+      }
    }
    c->ht = h;
    c->dev->ht_ctx = c;
@@ -586,6 +595,18 @@ add_tri(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3], int *e)
       t->v[i] = v[i]->xy;
       t->z[i] = CLAMP(v[i]->xyzw[2], 0.0f, 1.0f);
       t->rhw[i] = v[i]->xyzw[3];
+   }
+   if (c->dev->info.ta531) {
+      /* Only the scissor limits the region clip. The TA finds the tiles
+       * of each primitive, including in runs of disjoint triangles. */
+      tx0 = h->win_on ? h->win[0] : 0;
+      ty0 = h->win_on ? h->win[1] : 0;
+      tx1 = (s->w - 1) / HT_TILE_W;
+      ty1 = (s->h - 1) / HT_TILE_H;
+      if (h->win_on) {
+         tx1 = MIN2(tx1, h->win[2]);
+         ty1 = MIN2(ty1, h->win[3]);
+      }
    }
    t->tx0 = tx0, t->ty0 = ty0, t->tx1 = tx1, t->ty1 = ty1;
    c->draws++;
@@ -932,8 +953,9 @@ pb_room(struct sgxws_ctx *c, uint32_t size)
       sgxws_bo_free(c->dev, &h->pb[s]);
    h->pb_size[s] = 0;
    size = (size + 0xfff) & ~0xfffu;
-   e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL, 0x1 | SGXWS_ALLOC_HIGH, size,
-                           HT_PB_ALIGN);
+   e = sgxws_bo_alloc_heap(c->dev, &h->pb[s], SGX_HEAP_GENERAL,
+                           0x1 | SGXWS_ALLOC_HIGH, size,
+                           c->dev->info.ta531 ? HT_PAGE : HT_PB_ALIGN);
    if (e)
       return e;
    h->pb_size[s] = size;
@@ -1123,44 +1145,69 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       load = h->n_texs++;
    }
 
-   /* the parameter buffer: the fixed blocks, the region headers, the
-    * triangles' objects (from a page, none crossing one), then each
-    * tile's stream: the clear object, the tile's triangles in draw order (2
-    * words an entry), and the end, in 64-byte blocks linked to the next */
-   uint32_t *cnt = calloc(tiles, sizeof(*cnt)), *at = calloc(tiles, sizeof(*at));
+   bool ta = c->dev->info.ta531;
+   /* The doubled clear triangle no longer fits a 16-bit biased
+    * coordinate at 1536 pixels. Cover large targets with a quad. */
+   const unsigned bottom = ny * HT_TILE_H;
+   bool quad = ta && (s->w >= 1536 || bottom >= 1536);
+   struct sgx531_batch batch = {0};
+   uint32_t *cnt = NULL, *at = NULL;
+   uint32_t end;
+   if (ta) {
+      /* This allocation holds inputs only. There are no host region
+       * headers, object blocks, parameter pages or tile streams. */
+      uint64_t words = (quad ? 6 : 3) * 8; /* clear or load */
+      for (unsigned i = 0; i < h->n_tris; i++) {
+         const struct ht_tri *tri = &h->tris[i];
+         unsigned n = tri->prog >= 0  ? 4 + 2 * h->progs[tri->prog].n_sets
+                      : tri->tex < 0  ? 8
+                      : tri->modulate ? 10
+                                      : 6;
+         words += 3 * n;
+      }
+      if (HT_CLEAR + 4 * (words + h->n_sa_data) + 15 + HT_PAGE - 1 > UINT32_MAX)
+         return -E2BIG;
+      batch.capacity = words;
+      end = ALIGN_POT(HT_CLEAR + 4 * (uint32_t)words, 16);
+   } else {
+      /* the parameter buffer: the fixed blocks, the region headers, the
+       * triangles' objects (from a page, none crossing one), then each
+       * tile's stream: the clear object, the tile's triangles in draw order (2
+       * words an entry), and the end, in 64-byte blocks linked to the next */
+      cnt = calloc(tiles, sizeof(*cnt));
+      at = calloc(tiles, sizeof(*at));
 
-   if (!cnt || !at) {
-      free(cnt), free(at);
-      return -ENOMEM;
+      if (!cnt || !at) {
+         free(cnt), free(at);
+         return -ENOMEM;
+      }
+      for (unsigned i = 0; i < h->n_tris; i++) {
+         const struct ht_tri *tri = &h->tris[i];
+
+         for (unsigned y = tri->ty0; y <= tri->ty1; y++)
+            for (unsigned x = tri->tx0; x <= tri->tx1; x++)
+               cnt[y * nx + x]++, n_entries++;
+      }
+      end = ALIGN_POT(HT_HEADERS + tiles * 12, HT_PAGE);
+
+      for (unsigned i = 0; i < h->n_tris; i++) {
+         struct ht_tri *tri = &h->tris[i];
+         uint32_t size = ALIGN_POT(
+            (tri_isp(h, tri) + 11 + !!(tri->isp.a & HT_ISPA_ISPC)) * 4, 16);
+
+         if (end / HT_PAGE != (end + size - 1) / HT_PAGE)
+            end = ALIGN_POT(end, HT_PAGE);
+         tri->obj = end;
+         end += size;
+      }
+      end = ALIGN_POT(end, HT_PAGE);
+
+      for (unsigned i = 0; i < tiles; i++) {
+         at[i] = end;
+         end += DIV_ROUND_UP(cnt[i] + 1, HT_BLOCK_ENTRIES) * HT_BLOCK;
+      }
    }
-   for (unsigned i = 0; i < h->n_tris; i++) {
-      const struct ht_tri *tri = &h->tris[i];
-
-      for (unsigned y = tri->ty0; y <= tri->ty1; y++)
-         for (unsigned x = tri->tx0; x <= tri->tx1; x++)
-            cnt[y * nx + x]++, n_entries++;
-   }
-   uint32_t end = ALIGN_POT(HT_HEADERS + tiles * 12, HT_PAGE);
-
-   for (unsigned i = 0; i < h->n_tris; i++) {
-      struct ht_tri *tri = &h->tris[i];
-      uint32_t size =
-         ALIGN_POT((tri_isp(h, tri) + 11 + !!(tri->isp.a & HT_ISPA_ISPC)) * 4, 16);
-
-      if (end / HT_PAGE != (end + size - 1) / HT_PAGE)
-         end = ALIGN_POT(end, HT_PAGE);
-      tri->obj = end;
-      end += size;
-   }
-   end = ALIGN_POT(end, HT_PAGE);
-
-   for (unsigned i = 0; i < tiles; i++) {
-      at[i] = end;
-      end += DIV_ROUND_UP(cnt[i] + 1, HT_BLOCK_ENTRIES) * HT_BLOCK;
-   }
-   /* then the compiled programs' secondary attributes, DMA'd from here */
    uint32_t sa_at = end;
-
    end += h->n_sa_data * 4;
    if ((e = pb_room(c, end))) {
       free(cnt), free(at);
@@ -1337,22 +1384,29 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 
    base = h->pb[c->slot].va;
    w = h->pb[c->slot].map;
-   /* write-combined: zero only the fixed blocks (the core reads words in
-    * them nothing sets) and the padding between what's written: after the
-    * region headers, each object's tail to 16 bytes or to the page it
-    * skips to, before the streams (and each stream's last block, below).
-    * The core reads none of the padding, but a frame's buffer then holds
-    * the same words whatever the last frame left there */
-   memset(w, 0, HT_HEADERS);
-   uint32_t pad = HT_HEADERS + tiles * 12;
+   if (ta) {
+      batch.vertices = w + HT_CLEAR / 4;
+      batch.base = base + HT_CLEAR;
+      memcpy(c->bg_pds, clear_pds, sizeof(clear_pds));
+   } else {
+      /* write-combined: zero only the fixed blocks (the core reads words in
+       * them nothing sets) and the padding between what's written: after the
+       * region headers, each object's tail to 16 bytes or to the page it
+       * skips to, before the streams (and each stream's last block, below).
+       * The core reads none of the padding, but a frame's buffer then holds
+       * the same words whatever the last frame left there */
+      memset(w, 0, HT_HEADERS);
+      uint32_t pad = HT_HEADERS + tiles * 12;
 
-   for (unsigned i = 0; i < h->n_tris; i++) {
-      const struct ht_tri *tri = &h->tris[i];
+      for (unsigned i = 0; i < h->n_tris; i++) {
+         const struct ht_tri *tri = &h->tris[i];
 
-      memset((char *)w + pad, 0, tri->obj - pad);
-      pad = tri->obj + (tri_isp(h, tri) + 11 + !!(tri->isp.a & HT_ISPA_ISPC)) * 4;
+         memset((char *)w + pad, 0, tri->obj - pad);
+         pad = tri->obj +
+               (tri_isp(h, tri) + 11 + !!(tri->isp.a & HT_ISPA_ISPC)) * 4;
+      }
+      memset((char *)w + pad, 0, at[0] - pad);
    }
-   memset((char *)w + pad, 0, at[0] - pad);
    if (h->n_sa_data)
       memcpy(w + sa_at / 4, h->sa_data, h->n_sa_data * 4);
    for (unsigned i = 0; i < h->n_relocs; i++)
@@ -1364,15 +1418,15 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
     * hides it everywhere.  Both reach the bottom of the last tile row, not
     * the target's: rows of a tile below every object, in a frame with a
     * program's secondary attributes, time the 3D out (#360) */
-   const unsigned bottom = ny * HT_TILE_H;
-
-   memcpy(w + HT_BG / 4, clear_pds, sizeof(clear_pds));
-   w[HT_BG / 4 + 5] = w[HT_BG / 4 + 8] = 0x3f800000;
-   w[HT_BG / 4 + 9] = 2;
-   w[HT_BG / 4 + 11] = 0x40004000;
-   w[HT_BG / 4 + 13] = (0x4000 + 16 * s->w) << 16 | 0x4000;
-   w[HT_BG / 4 + 15] = 0x40000000 | (0x4000 + 16 * bottom);
-   w[HT_BG / 4 + 12] = w[HT_BG / 4 + 14] = w[HT_BG / 4 + 16] = 0x3f800000;
+   if (!ta) {
+      memcpy(w + HT_BG / 4, clear_pds, sizeof(clear_pds));
+      w[HT_BG / 4 + 5] = w[HT_BG / 4 + 8] = 0x3f800000;
+      w[HT_BG / 4 + 9] = 2;
+      w[HT_BG / 4 + 11] = 0x40004000;
+      w[HT_BG / 4 + 13] = (0x4000 + 16 * s->w) << 16 | 0x4000;
+      w[HT_BG / 4 + 15] = 0x40000000 | (0x4000 + 16 * bottom);
+      w[HT_BG / 4 + 12] = w[HT_BG / 4 + 14] = w[HT_BG / 4 + 16] = 0x3f800000;
+   }
 
    /* the PBE words, then the pitch (SGX530: the extent at 12 bits a field,
     * write enable, the pitch in the emits' third operand; SGX535: the
@@ -1388,16 +1442,18 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    w[HT_PBE / 4 + 3] = t->va & ~3u;
    w[HT_PBE / 4 + 4] = (t->stride - 1) >> 1;
 
-   /* The clear as an object, as the stock driver draws it: one triangle over
-    * the whole target, first in every tile's stream.  Tiles where the
-    * background object shows beside another object stall the 3D; with the
-    * clear object over it they don't (2026-12-03).  It writes the clear's
+   /* The clear covers the whole target and appears first in every tile.
+    * Tiles that expose the background beside another object can stall
+    * the 3D (2026-12-03). The clear object writes the clear's
     * depth unless the frame loads it, and the stencil when it's cleared. */
    uint32_t clear_obj, clear_at = HT_CLEAR / 4 + HT_ISP;
    {
       const uint32_t color[3] = {h->clear_argb, h->clear_argb, h->clear_argb};
-      const uint32_t vtx[3] = {(0x4000 + 32 * s->w) << 16 | 0x4000,
-                               0x40000000 | (0x4000 + 32 * bottom), 0x40004000};
+      const unsigned scale = quad ? 1 : 2;
+      const uint32_t right = (0x4000 + 16 * scale * s->w) << 16;
+      const uint32_t low = 0x4000 + 16 * scale * bottom;
+      const uint32_t vtx[6] = {right | 0x4000,   0x40000000 | low, 0x40004000,
+                               0x40000000 | low, right | 0x4000,   right | low};
       const float z[3] = {h->clear_depth, h->clear_depth, h->clear_depth};
       const float one[3] = {1, 1, 1};
       uint32_t pds[3] = {clear_pds[0], obj_ctl | 1, clear_pds[2]};
@@ -1411,13 +1467,22 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
       if (!h->clear_z && t->zls_load)
          clear_isp.a |= 1u << 20;
 
-      if (load >= 0) {
-         /* The triangle extends through the last tile. Keep a texel per
-          * pixel also when the last row of tiles is only partly covered. */
-         const float uv[3][2] = {
-            {2.0f * s->w / t->stride, 0}, {0, 2.0f * bottom / s->h}, {0, 0}};
-
+      /* Keep a texel per pixel even on a partial last row of tiles. */
+      const float u = load < 0 ? 0 : (float)(scale * s->w) / t->stride;
+      const float v = load < 0 ? 0 : (float)(scale * bottom) / s->h;
+      const float uv[6][2] = {{u, 0}, {0, v}, {0, 0}, {0, v}, {u, 0}, {u, v}};
+      if (load >= 0)
          pds[2] = tex_prims[load];
+      if (ta) {
+         const uint16_t win[4] = {0, 0, nx - 1, ny - 1};
+         for (unsigned i = 0; i < (quad ? 6 : 3); i += 3) {
+            e = sgx531_triangle(c, &h->ta, &batch, pds, &clear_isp, win,
+                                vtx + i, z, one, load < 0 ? color : NULL,
+                                load >= 0, uv[i]);
+            if (e)
+               return e;
+         }
+      } else if (load >= 0) {
          object_tex(w + HT_CLEAR / 4, pds, uv, NULL, &clear_isp, vtx, z, one);
          clear_at = HT_CLEAR / 4 + tex_isp(false);
       } else {
@@ -1449,6 +1514,9 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
          pds[1] = (pds[1] & ~0x7fu) |
                   (getenv("SGX_HT_HWT_TEMPS") ? atoi(getenv("SGX_HT_HWT_TEMPS")) : 16);
 
+      const uint32_t *color = tri->argb;
+      const float *sets = NULL;
+      unsigned pairs = 0;
       if (tri->prog >= 0) {
          const struct sgxws_ht_prog *p = &h->progs[tri->prog];
 
@@ -1463,19 +1531,39 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
           * triangles'; 2026-12-07); 1 doesn't reach sa31 (2026-12-07) */
          pds[1] = ht_prog_ctl(c, p->psize) | ((p->sa_base + tri->n_sa) / 32 + 1) << 18;
          pds[2] = prog_prims[tri->prog];
-         object_sets(w + tri->obj / 4, pds, 2 * p->n_sets, h->set_data + tri->sets,
-                     &tri->isp, tri->v, tri->z, tri->rhw);
-         continue;
-      }
-      if (tri->tex >= 0) {
+         color = NULL;
+         pairs = p->n_sets;
+         sets = pairs ? h->set_data + tri->sets : NULL;
+      } else if (tri->tex >= 0) {
          pds[1] = obj_ctl | (tri->modulate ? 2 : 1);
          pds[2] = tri->modulate ? mod_prims[tri->tex] : tex_prims[tri->tex];
-         object_tex(w + tri->obj / 4, pds, tri->uv, tri->modulate ? tri->argb : NULL,
-                    &tri->isp, tri->v, tri->z, tri->rhw);
-         continue;
+         color = tri->modulate ? tri->argb : NULL;
+         pairs = 1;
+         sets = &tri->uv[0][0];
       }
 
-      object(w + tri->obj / 4, pds, tri->argb, &tri->isp, tri->v, tri->z, tri->rhw);
+      if (ta) {
+         const uint16_t win[4] = {tri->tx0, tri->ty0, tri->tx1, tri->ty1};
+         e = sgx531_triangle(c, &h->ta, &batch, pds, &tri->isp, win, tri->v,
+                             tri->z, tri->rhw, color, pairs, sets);
+         if (e)
+            return e;
+      } else if (tri->prog >= 0) {
+         object_sets(w + tri->obj / 4, pds, 2 * pairs, sets, &tri->isp, tri->v,
+                     tri->z, tri->rhw);
+      } else if (tri->tex >= 0) {
+         object_tex(w + tri->obj / 4, pds, tri->uv, color, &tri->isp, tri->v,
+                    tri->z, tri->rhw);
+      } else {
+         object(w + tri->obj / 4, pds, color, &tri->isp, tri->v, tri->z,
+                tri->rhw);
+      }
+   }
+
+   if (ta) {
+      sgxws_bo_cpu_written(&h->pb[c->slot]);
+      c->pixev = pixel_event(c, base + HT_PBE, tiles == 1, &c->pixev_rows);
+      return sgx531_end(c, &h->ta, &batch);
    }
    /* the streams */
    for (unsigned i = 0; i < tiles; i++) {

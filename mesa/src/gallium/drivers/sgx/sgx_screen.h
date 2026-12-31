@@ -106,6 +106,7 @@
 #define SGX_DEBUG2_NO_DISK_CACHE     (1ull << 21)
 #define SGX_DEBUG2_NO_RING_CAP       (1ull << 22)
 #define SGX_DEBUG2_NO_BEGIN_SAME     (1ull << 23)
+#define SGX_DEBUG2_TA531             (1ull << 24)
 #define SGX_DEBUG2_NO_SEC_REUSE      (1ull << 25)
 
 extern uint64_t sgx_drv_debug;

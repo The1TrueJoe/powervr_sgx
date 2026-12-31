@@ -192,6 +192,7 @@ if with_tests
     'sgx_drawbench',
     files('tests/sgx_drawbench.c',
           '../../winsys/sgx/drm/sgx_frame.c', '../../winsys/sgx/drm/sgx_frame530.c',
+          '../../winsys/sgx/drm/sgx_frame531.c',
           '../../winsys/sgx/drm/sgx_frame544.c', '../../winsys/sgx/drm/sgx_frame544_rec.c',
           '../../winsys/sgx/drm/sgx_fprint.c'),
     include_directories : [

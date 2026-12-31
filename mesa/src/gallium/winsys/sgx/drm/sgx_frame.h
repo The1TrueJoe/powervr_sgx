@@ -237,8 +237,8 @@ struct sgxws_ctx {
    uint32_t bg_pds[3];
    uint32_t pixev, pixev_rows; /* its pixel event program */
    unsigned draws;             /* objects recorded in this frame */
-   /* a host-tiled core (sgx_core.host_tiled): its frame state, and the
-    * transfer the flush submits (sgx_frame530.c) */
+   /* SGX530/531 frame state. Only the host tiler fills ht_job. The
+    * native SGX531 path builds a VDM stream for a render job. */
    struct sgxws_ht *ht;
    struct sgxws_ht_job {
       uint32_t bg_block, pixel_event, pixel_event_rows;
