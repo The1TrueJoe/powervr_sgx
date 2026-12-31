@@ -77,7 +77,7 @@
 /* from the top, clear of the bits dev adds in order */
 #define SGX_DEBUG_NO_EXPORT_FENCE    (1ull << 63)
 #define SGX_DEBUG_BRINGUP            (1ull << 62)
-#define SGX_DEBUG_GS                 (1ull << 61)
+#define SGX_DEBUG_NO_GS              (1ull << 61)
 /* SGX_DEBUG's second word, sgx_drv_debug2: its own table (sgx_drv_debug2_options in
  * sgx_screen.c), read from the same SGX_DEBUG string, each table passing over the other's
  * names. Named SGX_DEBUG2_* so that a use of one against sgx_drv_debug doesn't build. Most are
