@@ -600,6 +600,163 @@ begin_same(struct sgx_context *ctx, const struct pipe_surface *cbuf)
    return true;
 }
 
+/*
+ * Plane lanes (SGX_DEBUG=noplanelanes off): a planar color buffer's planes 1
+ * and on record into frames of their own (sgxws_lane_begin), begun with
+ * plane 0's and kicked after it, so a draw's pass a plane starts no render
+ * and runs the draw's whole depth and stencil test, on a depth and stencil
+ * buffer of the lane's own that starts as plane 0's does: cleared alike, or
+ * loaded from the copy the lane stored beside plane 0's last store of it.
+ */
+static bool begin_frame(struct sgx_context *ctx, bool zs_cleared);
+static bool stencil_writes(const struct pipe_depth_stencil_alpha_state *dsa);
+
+/* can this framebuffer's planes record in lanes: one sample, no volume, no
+ * layered draw, no query counting (the frame's draws count), an SGX545 */
+static bool
+lanes_for(struct sgx_context *ctx)
+{
+   const struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   const struct pipe_surface *cbuf = sgx_cbuf(ctx);
+   unsigned planes = planar_planes(ctx);
+   struct sgx_resource *res;
+
+   if ((sgx_drv_debug2 & SGX_DEBUG2_NO_PLANE_LANES) || planes < 2 ||
+       planes > SGXWS_LANES + 1 || screen->core->host_tiled ||
+       screen->core->usse == SGX_USSE2 || !cbuf->texture || ctx->rt_layered ||
+       ctx->occlusion || sgx_frame_samples(ctx) > 1)
+      return false;
+   res = sgx_resource(cbuf->texture);
+   return !sgx_tex_volume(&res->base) && !res->ms;
+}
+
+/* lane rt_plane records this color buffer's plane, beside the frame of its
+ * plane 0 */
+static bool
+lane_ready(struct sgx_context *ctx)
+{
+   struct sgx_resource *res = ctx->bf.res;
+
+   return ctx->rt_plane && lanes_for(ctx) && res && sgx_recording(ctx) == res &&
+          ctx->recording_plane == 0 &&
+          res == sgx_resource(sgx_cbuf(ctx)->texture) &&
+          sgxws_lane_target(ctx->hw, ctx->rt_plane) ==
+             ctx->bf.va + ctx->rt_plane * sgx_tex_plane_stride(&res->base);
+}
+
+static void
+lane_leave(struct sgx_context *ctx)
+{
+   if (ctx->rt_in_lane) {
+      sgxws_lane(ctx->hw, 0);
+      ctx->rt_in_lane = false;
+   }
+}
+
+/* does this draw write depth or stencil (its passes into planes it doesn't
+ * color still keep each lane's depth and stencil plane 0's) */
+static bool
+zs_writes(const struct sgx_context *ctx)
+{
+   const struct pipe_depth_stencil_alpha_state *d =
+      ctx->dsa ? &ctx->dsa->base : NULL;
+
+   return d && ctx->framebuffer.zsbuf.texture &&
+          ((d->depth_enabled && d->depth_writemask) || stencil_writes(d));
+}
+
+/* A frame of plane 0 that starts now (its target t, ZLS chosen): can its
+ * lanes start beside it?  Their depth and stencil buffers, made here (before
+ * the frame begins: a bigger one flushes); a frame that loads its depth needs
+ * each lane's copy of it. */
+static bool
+lane_zls_ready(struct sgx_context *ctx, struct sgx_resource *zs,
+               const struct sgxws_target *t, uint32_t rw, uint32_t rh,
+               uint32_t zls_prev)
+{
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   uint32_t bytes = align(sgxws_zls_pixels(rw, rh, false) * 5, 4096);
+   unsigned planes = planar_planes(ctx);
+
+   if (!t->zls_va)
+      return true;
+   if (!zs || t->zls_va != zs->zls.va)
+      return false;
+   for (unsigned p = 1; p < planes; p++) {
+      struct sgxws_bo *bo = &ctx->lane[p - 1].zls;
+
+      if (t->zls_load &&
+          (ctx->lane[p - 1].zs != zs || ctx->lane[p - 1].zs_seq != zls_prev ||
+           ctx->lane[p - 1].zls_bytes < bytes))
+         return false;
+      if (sgxws_bo_valid(bo) && ctx->lane[p - 1].zls_bytes < bytes) {
+         sgxws_flush(ctx->hw, 0);
+         ctx->recording = NULL;
+         sgxws_wait_idle(ctx->hw, 2000);
+         sgxws_bo_free(screen->dev, bo);
+      }
+      if (!sgxws_bo_valid(bo)) {
+         if (sgxws_bo_alloc(screen->dev, bo, SGXWS_MEM_ZLS, bytes, 0x1000))
+            return false;
+         ctx->lane[p - 1].zls_bytes = bytes;
+         ctx->lane[p - 1].zs = NULL;
+      }
+   }
+   return true;
+}
+
+/* plane 0's frame began (target t): its lanes begin; a plane whose lane
+ * doesn't is a pass of its own, and so are the ones after it */
+static void
+begin_lanes(struct sgx_context *ctx, struct sgx_resource *zs,
+            const struct sgxws_target *t, uint32_t rw, uint32_t rh)
+{
+   struct sgx_resource *res = sgx_resource(sgx_cbuf(ctx)->texture);
+   uint32_t stride = sgx_tex_plane_stride(&res->base);
+   unsigned planes = planar_planes(ctx);
+
+   for (unsigned p = 1; p < planes; p++) {
+      struct sgxws_target lt = *t;
+      struct sgxws_rt *rt;
+
+      lt.va = t->va + p * stride;
+      lt.scanout = lt.partial = false;
+      lt.zls_flat = NULL;
+      lt.zls_nostore = false;
+      if (t->zls_va)
+         lt.zls_va = ctx->lane[p - 1].zls.va;
+      rt = get_rt(ctx, rw, rh, lt.va, 1);
+      if (!rt || sgxws_lane_begin(ctx->hw, p, rt, &lt))
+         return;
+      ctx->lane[p - 1].zs = t->zls_va ? zs : NULL;
+      ctx->lane[p - 1].zs_seq = t->zls_va ? zs->zls_seq : 0;
+   }
+}
+
+/* A later plane's pass: into its lane, beside plane 0's frame, which begins
+ * first if it isn't recording (and its lanes with it).  1: recording there;
+ * 0: nothing to record into; -1: no lane, the pass is a render of its own. */
+static int
+lane_pass(struct sgx_context *ctx, bool zs_cleared)
+{
+   unsigned plane = ctx->rt_plane;
+   bool ok;
+
+   lane_leave(ctx);
+   if (!lanes_for(ctx))
+      return -1;
+   ctx->rt_plane = 0;
+   ok = begin_frame(ctx, zs_cleared);
+   ctx->rt_plane = plane;
+   if (!ok)
+      return 0;
+   if (!lane_ready(ctx))
+      return -1;
+   sgxws_lane(ctx->hw, plane);
+   ctx->rt_in_lane = true;
+   return 1;
+}
+
 /* start (or continue) the frame into color buffer 0; called with the lock
  * held.  zs_cleared: the caller clears all of the depth/stencil buffer, so a
  * render that starts here needn't load it. */
@@ -614,6 +771,14 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
    uint32_t rw, rh;
    unsigned level = 0, layer = 0;
 
+   if (!ctx->rt_plane) {
+      lane_leave(ctx);
+   } else {
+      int r = lane_pass(ctx, zs_cleared);
+
+      if (r >= 0)
+         return r;
+   }
    if (begin_same(ctx, cbuf))
       return true;
    ctx->bf.res = NULL;
@@ -765,10 +930,15 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       ctx->stats.fl_switch++;
       ctx->stats.fl_switch_clear += clears_only;
    }
+   bool lanes = false;
+   uint32_t zls_prev = zs ? zs->zls_seq : 0;
+
    if (!sgx_recording(ctx)) {
       if (!zls_target(ctx, zs, rw, rh, zs_cleared, t.samples, &t))
          return false;
       ctx->frame_clears = 0;
+      lanes = !ctx->rt_plane && lanes_for(ctx) &&
+              lane_zls_ready(ctx, zs, &t, rw, rh, zls_prev);
    }
    if (sgxws_begin(ctx->hw, rt, &t))
       return false;
@@ -798,9 +968,12 @@ begin_frame(struct sgx_context *ctx, bool zs_cleared)
       zs->zls_sampled = false;
       zs->zls_newest = true;
    }
-   /* a write to the texture waits for this render, as for one that samples it */
+   if (lanes)
+      begin_lanes(ctx, zs, &t, rw, rh);
+   /* a write to the texture waits for this render, as for one that samples it
+    * (and its lanes) */
    if (target_res->texture)
-      target_res->use_seq = sgxws_next_seq(ctx->hw);
+      target_res->use_seq = sgxws_lanes_seq(ctx->hw);
    /* drawn into after an invalidate: the render stores what it now holds.  But a clear that
     * ends the render (draws before it, sgxws_clear_ends_render) first sends the render it
     * ends, which keeps the invalidated depth unstored, and begins the next with its store on
@@ -1036,6 +1209,8 @@ clear_target(struct pipe_context *pctx, unsigned buffers,
       return;
    }
    bool half = sgx_tex_half_pairs(sgx_cbuf(ctx)->format);
+   /* in lanes: each plane's clear clears its lane's depth and stencil too */
+   bool lanes = planes > 1 && lanes_for(ctx);
 
    for (unsigned c = 0; c < planes; c++) {
       union pipe_color_union v = {.ui = {color->ui[c]}};
@@ -1045,12 +1220,13 @@ clear_target(struct pipe_context *pctx, unsigned buffers,
       if (half) {
          v.ui[0] = _mesa_float_to_half(color->f[2 * c]) |
                    (uint32_t)_mesa_float_to_half(color->f[2 * c + 1]) << 16;
-         if (!(buffers & PIPE_CLEAR_COLOR0) && c)
+         if (!(buffers & PIPE_CLEAR_COLOR0) && c && !lanes)
             break;
          ctx->rt_plane = c;
-         clear_one(pctx, c ? buffers & PIPE_CLEAR_COLOR0 : buffers,
+         clear_one(pctx, c && !lanes ? buffers & PIPE_CLEAR_COLOR0 : buffers,
                    word_mask(ctx, color_clear_mask), stencil_clear_mask,
                    scissor_state, &v, depth, stencil);
+         lane_leave(ctx);
          continue;
       }
 
@@ -1064,13 +1240,14 @@ clear_target(struct pipe_context *pctx, unsigned buffers,
 
          v.f[0] = floorf(CLAMP(color->f[c], 0.0f, 1.0f) * m + 0.5f) / m;
       }
-      unsigned b = c ? buffers & PIPE_CLEAR_COLOR0 : buffers;
+      unsigned b = c && !lanes ? buffers & PIPE_CLEAR_COLOR0 : buffers;
 
-      if (!(buffers & PIPE_CLEAR_COLOR0) && c)
+      if (!(buffers & PIPE_CLEAR_COLOR0) && c && !lanes)
          break;
       ctx->rt_plane = c;
       clear_one(pctx, b, color_clear_mask >> c & 1 ? PIPE_MASK_R : 0,
                 stencil_clear_mask, scissor_state, &v, depth, stencil);
+      lane_leave(ctx);
    }
    ctx->rt_plane = 0;
 }
@@ -1374,7 +1551,7 @@ build_state(struct sgx_context *ctx, struct sgxws_state *st)
     * fragment that failed it there passes here when its depth is equal:
     * docs/GL3.md; one that only reads is the same test again), writing
     * neither */
-   if (ctx->rt_later_pass) {
+   if (ctx->rt_later_pass && !lane_ready(ctx)) {
       if (st->depth_func && st->depth_write)
          st->depth_func = SGXWS_NEVER + PIPE_FUNC_EQUAL;
       st->depth_write = false;
@@ -6065,10 +6242,12 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
             continue;
          unsigned planes = planar_planes(ctx),
                   cm = planes ? color_mask(ctx) : 1;
+         /* (in lanes, a pass a plane keeps each lane's depth and stencil) */
+         bool zs_all = planes > 1 && lanes_for(ctx) && zs_writes(ctx);
 
          for (unsigned c = 0; c < MAX2(planes, 1); c++) {
             if (planes && !(cm & plane_channels(ctx, c)) &&
-                (drawn || c + 1 < planes))
+                (drawn || c + 1 < planes) && !zs_all)
                continue;
             ctx->rt_plane = c;
             ctx->rt_later_pass = drawn;
@@ -6085,6 +6264,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
                                     num_draws);
                }
             }
+            lane_leave(ctx);
             drawn = true;
          }
       }
