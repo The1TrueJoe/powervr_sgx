@@ -447,6 +447,87 @@ void pvrsgx_gem_vunmap_locked(struct drm_gem_object *obj, struct iosys_map *map)
 		drm_gem_shmem_vunmap_locked(to_drm_gem_shmem_obj(obj), map);
 }
 
+/*
+ * A write-combined kernel mapping of only the pages of an object that hold
+ * [off, off + bytes), with the object's reservation held: r->cpu is where off
+ * is. A mapping of the whole object for a small access costs one page-table
+ * entry per page of the object and, at the unmap, its share of the lazy vmap
+ * purges, which broadcast a TLB flush: for a 7 MiB object, 0.15 to 0.6 ms on
+ * the A31, S4 and Fire. An object that already has a
+ * kernel mapping is reached through it, and one whose pages are not in yet
+ * through a mapping of all of it. pvrsgx_gem_vunmap_range_locked() undoes it.
+ */
+int pvrsgx_gem_vmap_range_locked(struct drm_gem_object *obj, u64 off, size_t bytes,
+				 struct pvrsgx_gem_range *r)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	pgoff_t first = off >> PAGE_SHIFT;
+	unsigned int n;
+	int err;
+
+	dma_resv_assert_held(obj->resv);
+	memset(r, 0, sizeof(*r));
+	if (!bytes || off > obj->size || bytes > obj->size - off)
+		return -EINVAL;
+	if (shmem->vaddr) {
+		r->cpu = shmem->vaddr + off;
+		return 0;
+	}
+	if (!shmem->pages) {
+		err = pvrsgx_gem_vmap_locked(obj, &r->whole);
+		if (err)
+			return err;
+		r->cpu = r->whole.vaddr + off;
+		return 0;
+	}
+	n = ((off + bytes - 1) >> PAGE_SHIFT) - first + 1;
+	r->own = vmap(&shmem->pages[first], n, VM_MAP, pgprot_writecombine(PAGE_KERNEL));
+	if (!r->own)
+		return -ENOMEM;
+	r->cpu = r->own + offset_in_page(off);
+	return 0;
+}
+
+void pvrsgx_gem_vunmap_range_locked(struct drm_gem_object *obj, struct pvrsgx_gem_range *r)
+{
+	if (r->own)
+		vunmap(r->own);
+	else if (!iosys_map_is_null(&r->whole))
+		pvrsgx_gem_vunmap_locked(obj, &r->whole);
+	memset(r, 0, sizeof(*r));
+}
+
+/*
+ * Copy [off, off + bytes) of an object to @dst, through a mapping of only the
+ * pages that hold it (pvrsgx_gem_vmap_range_locked()); an import through its
+ * exporter's mapping.
+ */
+int pvrsgx_gem_read(struct drm_gem_object *obj, u64 off, void *dst, size_t bytes)
+{
+	struct pvrsgx_gem_range r;
+	struct iosys_map map;
+	int err;
+
+	if (!bytes || off > obj->size || bytes > obj->size - off)
+		return -EINVAL;
+	if (drm_gem_is_imported(obj)) {
+		err = drm_gem_vmap(obj, &map);
+		if (err)
+			return err;
+		iosys_map_memcpy_from(dst, &map, off, bytes);
+		drm_gem_vunmap(obj, &map);
+		return 0;
+	}
+	dma_resv_lock(obj->resv, NULL);
+	err = pvrsgx_gem_vmap_range_locked(obj, off, bytes, &r);
+	if (!err) {
+		memcpy(dst, r.cpu, bytes);
+		pvrsgx_gem_vunmap_range_locked(obj, &r);
+	}
+	dma_resv_unlock(obj->resv);
+	return err;
+}
+
 /* The pages' sg table, mapped for the GPU; it stays with the object. */
 struct sg_table *pvrsgx_gem_get_pages_sgt(struct drm_gem_object *obj)
 {

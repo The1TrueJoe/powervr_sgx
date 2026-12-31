@@ -11,6 +11,7 @@ struct pvrsgx_device;
 struct pvrsgx_job;
 struct pvrsgx_kobj;
 struct pvrsgx_pb;
+struct pvrsgx_tskip_job;
 
 /*
  * A transfer job's TA pass (sgx544-a31.md, "Driver integration plan", step 4b):
@@ -80,6 +81,8 @@ struct pvrsgx_ta_ctx {
 	bool begin_late;
 	/** @half: The PB half this scene's TA was given (0 without sgx544_pb_halves). */
 	u32 half;
+	/** @tskip: The tile-skip measurement's mapped client buffers (pvrsgx_tskip.c), or NULL. */
+	struct pvrsgx_tskip_job *tskip;
 };
 
 /* At submit: the TA's context, or -EOPNOTSUPP when the core has no TA pass. */

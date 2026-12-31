@@ -44,9 +44,32 @@
 /* PDS_EXEC_BASE, reached through the SGX544's cr_b30 control register. */
 #define SGX544_CR_0B30				0x0b30	/* unnamed; 0x100 at start */
 #define   SGX544_CR_0B30_INIT			0x00000100
+/*
+ * The perf counter block, sixteen words from 0x0b40 to 0x0b7c. Meaning
+ * unknown: pvrsgx_gputime.c reads it for discovery, never writes it.
+ */
+#define SGX544_CR_0B40				0x0b40
+#define SGX544_CR_0B7C				0x0b7c
+#define SGX544_CR_0B40_WORDS			16
 /* The SGX530's event PDS data words, at the §9 launch (pvrsgx_fw.c, edm_init). */
 #define SGX530_CR_EVENT_PDS_DATA0_INIT		0x00000003
 #define SGX530_CR_EVENT_PDS_DATA1_INIT		0x00013d01
+
+/*
+ * The SGX535's data cache control (0x0804, unnamed): the vendor stack's init
+ * value, where b28 starts an invalidate; EVENT_STATUS b26 says it is done.
+ */
+#define SGX535_CR_0804				0x0804
+#define   SGX535_CR_0804_INIT			0x0000ffff
+#define   SGX535_CR_0804_DC_INVAL		BIT(28)
+#define   SGX535_CR_EVENT_STATUS_DC_INVAL_DONE	BIT(26)
+/* BIF_MEM_REQ_STAT's reads field on the SGX535 (sgx535defs.h). */
+#define   SGX535_CR_BIF_MEM_REQ_STAT_READS	GENMASK(7, 0)
+
+/* EVENT_TIMER (SGX544): b24 runs it, b0-23 are its period in core clocks. */
+#define   SGX_CR_EVENT_TIMER_RUN_SHIFT		24
+#define   SGX_CR_EVENT_TIMER_RUN_FLAG		BIT(SGX_CR_EVENT_TIMER_RUN_SHIFT)
+#define   SGX_CR_EVENT_TIMER_PERIOD_MASK	GENMASK(23, 0)
 
 /*
  * SGX544MP (docs/porting/cores/sgx544-a31.md): a 64 KiB window of 16 KiB
@@ -115,6 +138,13 @@
  */
 #define SGX544_CR_0BB4				0x0bb4
 #define   SGX544_CR_0BB4_LIST0			0
+/*
+ * TI's OCP wrapper round a single-core SGX544: with b31 set the core's
+ * interrupt reaches the line without the wrapper's own enable (ti-sysc writes
+ * the same for the OMAP3630's SGX530, but not for the OMAP4470).
+ */
+#define SGX_OCP_DEBUG_CONFIG			0xff08
+#define   SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG	BIT(31)
 /* Directory cache invalidate; SGX544's BIF_CTRL has no INVALDC. */
 #define SGX544_CR_BIF_CTRL_INVAL		0x0c34
 #define   SGX544_CR_BIF_CTRL_INVAL_ALL		BIT(3)

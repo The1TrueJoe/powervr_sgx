@@ -18,6 +18,7 @@ doesn't list fails, whatever --allow says, and a listed mapping both runs
 agree on is reported, its line to go once the bug behind it is fixed."""
 
 import argparse
+import json
 import os
 import sys
 
@@ -123,6 +124,7 @@ def main():
     ap.add_argument("head")
     ap.add_argument("--summary")
     ap.add_argument("--allow", action="store_true")
+    ap.add_argument("--json", help="write the cores whose output differs here")
     ap.add_argument("--unstable",
                     default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "unstable.txt"))
     a = ap.parse_args()
@@ -144,6 +146,7 @@ def main():
         progs.setdefault((parts[0], parts[1]), []).append(rel)
 
     rows, differ = [], 0
+    differ_cores = set()
     for core, prog in sorted(progs):
         rels = sorted(progs[(core, prog)])
         bad = [r for r in rels if base.get(r) != head.get(r)]
@@ -153,6 +156,7 @@ def main():
         code = sum(1 for r in rels if os.sep + "code" + os.sep in r)
         if bad:
             differ += 1
+            differ_cores.add(core)
             r = bad[0]
             what = (f"{os.path.relpath(r, os.path.join(core, prog))} "
                     + ("missing on one side" if r not in base or r not in head
@@ -178,6 +182,9 @@ def main():
     if a.summary:
         with open(a.summary, "a") as f:
             f.write("## driver-diff\n\n" + text)
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump({"differ": sorted(differ_cores)}, f)
     if unsteady or (differ and not a.allow):
         sys.exit(1)
 

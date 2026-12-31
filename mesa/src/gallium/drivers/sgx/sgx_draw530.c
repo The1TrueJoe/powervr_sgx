@@ -5,10 +5,11 @@
 
 /*
  * Draws on a core whose frames are binned on the CPU (sgx_core.host_tiled):
- * the draw module runs the vertex shader, clips and culls, and its last stage
- * hands each triangle in window coordinates to the winsys (sgxws_ht_tri),
- * which bins it into the tiles' streams; a point or a line is one quad or two
- * (ht_point, ht_line).  The fragment shader's color is
+ * the draw module runs the vertex shader, clips and culls, and hands each
+ * triangle in window coordinates to the winsys (sgxws_ht_tri), which bins it
+ * into the tiles' streams: a draw of unclipped triangles as a vertex buffer
+ * and indices (ht_render), the rest through its pipeline's last stage
+ * (ht_stage); a point or a line is one quad or two (ht_point, ht_line).  The fragment shader's color is
  * a constant, a uniform, or a varying the triangle's vertices carry (Gouraud,
  * or the provoking vertex's when flat), or a 2D texture's sample at a
  * varying's x and y; or a compiled program's (ht_finish_fs), its varyings
@@ -18,13 +19,21 @@
 #include "draw/draw_context.h"
 #include "draw/draw_pipe.h"
 #include "draw/draw_private.h"
+#include "draw/draw_vbuf.h"
+#include "draw/draw_vertex.h"
 #include "nir.h"
+#include "compiler/nir/nir_builder.h"
+#if DRAW_LLVM_AVAILABLE
+#include "gallivm/lp_bld_nir.h"
+#endif
 #include "tgsi/tgsi_from_mesa.h"
+#include "util/format/u_format.h"
 #include "util/u_math.h"
 #include "util/u_memory.h"
 #include "util/u_prim.h"
 
 #include "sgx_context.h"
+#include "sgx_core.h"
 #include "sgx_csb.h"
 #include "sgx_program.h"
 #include "sgx_resource.h"
@@ -38,6 +47,7 @@ struct ht_stage {
    int pos;  /* the position output */
    int col;  /* the color's output (a varying color), else -1 */
    int flat; /* flat: the provoking vertex, else -1 */
+   uint8_t flat_sets; /* a program's sets taken from it (sgx_pipe_shader.ht_flat) */
    bool textured; /* col is the texture coordinates' output */
    int tcol;      /* textured: the color's output it's multiplied by, else -1 */
    struct sgxws_ht_tex tex;
@@ -50,6 +60,8 @@ struct ht_stage {
    struct sgxws_const_mem mem; /* and those in memory (mem_dwords), if any */
    bool scissored;
    bool visible; /* scissored with the ISP's visible bit (ht_scissor), else cut */
+   bool indexed; /* the draw's indices: only these take the vbuf path, where
+                    shared vertices are made once (a list costs more there) */
    float scissor[4]; /* x0, y0, x1, y1, in window coordinates */
    /* a varying color's program, for a triangle whose color leaves [0, 1]:
     * the core clamps a vertex's color before it interpolates */
@@ -63,6 +75,7 @@ struct ht_stage {
    int face_sa;
    bool front_ccw, in_quad;
    int err;
+   struct ht_render *vb; /* the vertex buffer path, else NULL */
 };
 
 static struct ht_stage *
@@ -78,66 +91,78 @@ struct ht_vtx {
    float v[4 + HT_ATTRS];
 };
 
+static bool
+ht_wide(const float *rgba)
+{
+   for (int k = 0; k < 4; k++) {
+      if (!(rgba[k] >= 0.0f && rgba[k] <= 1.0f))
+         return true;
+   }
+   return false;
+}
+
+/* a compiled program's triangle */
+static void
+ht_prog_tri(struct ht_stage *st, const struct sgxws_ht_vert *const v[3])
+{
+   /* gl_FrontFacing: the program's g16 b0 reads 0 for both windings of
+    * our objects (STATE.md "SGX530 gl_FrontFacing"), so sa5 is the face,
+    * by the area the ISP words' face is chosen by (sgxws_ht_state; [1]
+    * is gallium's front with front_ccw) */
+   if (st->face_sa >= 0) {
+      const float *a = v[0]->xyzw, *b = v[1]->xyzw, *c = v[2]->xyzw;
+      float area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+
+      st->sa[st->face_sa] = st->in_quad || (area <= 0.0f) == st->front_ccw;
+   }
+   st->err = sgxws_ht_tri_prog(st->ctx->hw, v, &st->prog_hw, st->sa, st->n_sa);
+}
+
+/* a color's triangle; wide: a vertex's color leaves [0, 1] */
+static void
+ht_color_tri(struct ht_stage *st, const struct sgxws_ht_vert *const v[3], bool wide)
+{
+   if (wide && st->wide)
+      st->err = sgxws_ht_tri_prog(st->ctx->hw, v, st->wide, NULL, 0);
+   else
+      st->err = sgxws_ht_tri_v(st->ctx->hw, v);
+}
+
 static void
 ht_emit(struct ht_stage *st, const struct ht_vtx *a, const struct ht_vtx *b,
         const struct ht_vtx *c)
 {
    const struct ht_vtx *t[3] = {a, b, c};
-   float xyz[3][4], uv[3][2], rgba[3][4];
+   struct sgxws_ht_vert hv[3];
+   const struct sgxws_ht_vert *v[3] = {&hv[0], &hv[1], &hv[2]};
+   float fc[3][HT_ATTRS];
+   bool wide = false;
 
    if (st->err)
       return;
-   for (int i = 0; i < 3; i++)
-      memcpy(xyz[i], t[i]->v, sizeof(xyz[i]));
-   if (st->prog) {
-      const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
-      float fc[3][HT_ATTRS];
-
-      /* gl_FragCoord: each corner's own x, y, z and 1/w, after any cut */
-      if (st->fc_set >= 0) {
-         for (int i = 0; i < 3; i++) {
-            memcpy(fc[i], t[i]->v + 4, sizeof(fc[i]));
-            memcpy(fc[i] + 4 * st->fc_set, xyz[i], sizeof(xyz[i]));
-            v[i] = fc[i];
-         }
-      }
-
-      /* gl_FrontFacing: the program's g16 b0 reads 0 for both windings of
-       * our objects (STATE.md "SGX530 gl_FrontFacing"), so sa5 is the face,
-       * by the area the ISP words' face is chosen by (sgxws_ht_state; [1]
-       * is gallium's front with front_ccw) */
-      if (st->face_sa >= 0) {
-         float area = (xyz[1][0] - xyz[0][0]) * (xyz[2][1] - xyz[0][1]) -
-                      (xyz[2][0] - xyz[0][0]) * (xyz[1][1] - xyz[0][1]);
-
-         st->sa[st->face_sa] = st->in_quad || (area <= 0.0f) == st->front_ccw;
-      }
-      st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, &st->prog_hw, st->sa, st->n_sa);
-      return;
-   }
-   if (st->textured) {
-      for (int i = 0; i < 3; i++) {
-         memcpy(uv[i], t[i]->v + 4, sizeof(uv[i]));
-         memcpy(rgba[i], t[i]->v + 6, sizeof(rgba[i]));
-      }
-      st->err = sgxws_ht_tri_tex(st->ctx->hw, xyz, uv, &st->tex,
-                                 st->tcol >= 0 ? (const float(*)[4])rgba : NULL);
-      return;
-   }
-   bool wide = false;
-
    for (int i = 0; i < 3; i++) {
-      memcpy(rgba[i], t[i]->v + 4, sizeof(rgba[i]));
-      for (int k = 0; k < 4; k++)
-         wide |= !(rgba[i][k] >= 0.0f && rgba[i][k] <= 1.0f);
-   }
-   if (wide && st->wide) {
-      const float *v[3] = {a->v + 4, b->v + 4, c->v + 4};
+      const float *p = t[i]->v;
 
-      st->err = sgxws_ht_tri_prog(st->ctx->hw, xyz, v, st->wide, NULL, 0);
-      return;
+      if (st->prog) {
+         /* gl_FragCoord: each corner's own x, y, z and 1/w, after any cut */
+         if (st->fc_set >= 0) {
+            memcpy(fc[i], p + 4, sizeof(fc[i]));
+            memcpy(fc[i] + 4 * st->fc_set, p, 4 * sizeof(float));
+         }
+         sgxws_ht_vert(&hv[i], p, st->fc_set >= 0 ? fc[i] : p + 4, NULL);
+      } else if (st->textured) {
+         sgxws_ht_vert(&hv[i], p, p + 4, st->tcol >= 0 ? p + 6 : NULL);
+      } else {
+         sgxws_ht_vert(&hv[i], p, p + 4, p + 4);
+         wide |= ht_wide(p + 4);
+      }
    }
-   st->err = sgxws_ht_tri(st->ctx->hw, xyz, rgba);
+   if (st->prog)
+      ht_prog_tri(st, v);
+   else if (st->textured)
+      st->err = sgxws_ht_tri_tex(st->ctx->hw, v, &st->tex, st->tcol >= 0);
+   else
+      ht_color_tri(st, v, wide);
 }
 
 /* The scissor (this core's ISP has none). The tiles inside it take the
@@ -226,9 +251,12 @@ ht_load(const struct ht_stage *st, const struct vertex_header *vh,
    if (st->prog) {
       static const float zero[4];
 
-      for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++)
-         memcpy(v->v + 4 + 4 * s, st->set_out[s] >= 0 ? vh->data[st->set_out[s]] : zero,
+      for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++) {
+         const struct vertex_header *from = pv && (st->flat_sets >> s & 1) ? pv : vh;
+
+         memcpy(v->v + 4 + 4 * s, st->set_out[s] >= 0 ? from->data[st->set_out[s]] : zero,
                 4 * sizeof(float));
+      }
       return 2 * st->prog_hw.n_sets;
    }
    if (st->textured) {
@@ -447,6 +475,278 @@ ht_line(struct draw_stage *s, struct prim_header *h)
    ht_band(st, &e[0], &e[1], w, r, bias, n);
 }
 
+/* The vertex buffer path (vbuf_render): a draw whose triangles need none of
+ * the pipeline's stages (unclipped, filled, no offset or two-sided color)
+ * comes as shaded vertices, ht_vtx's layout (ht_vinfo), and the triangles'
+ * indices.  Each vertex's words are made once (sgxws_ht_vert) for all its
+ * triangles, which go to the winsys as ht_tri's would, culled as the cull
+ * stage does, in the same order.  Points, lines, a scissor cut (ht_clip),
+ * clipped vertices' triangles and draws without indices stay on the
+ * pipeline */
+struct ht_render {
+   struct vbuf_render base;
+   struct ht_stage *st;
+   struct vertex_info vinfo;
+   enum mesa_prim prim;
+   unsigned cull;  /* PIPE_FACE_x */
+   bool front_ccw;
+   float *verts;   /* stride floats each, at most an ht_vtx */
+   struct sgxws_ht_vert *hv;
+   bool *wide;     /* a color leaving [0, 1] (ht_color_tri) */
+   unsigned stride, n, max;
+};
+
+static struct ht_render *
+ht_render(struct vbuf_render *r)
+{
+   return (struct ht_render *)r;
+}
+
+/* the vertex: the position, then what ht_load loads */
+static void
+ht_vinfo(const struct ht_stage *st, struct vertex_info *vi)
+{
+   memset(vi, 0, sizeof(*vi));
+   draw_emit_vertex_attr(vi, EMIT_4F, st->pos);
+   if (st->prog) {
+      for (unsigned s = 0; s < st->prog_hw.n_sets / 2; s++)
+         draw_emit_vertex_attr(vi, EMIT_4F, st->set_out[s]);
+      if (st->prog_hw.n_sets & 1) /* (zeros, as ht_vtx's) */
+         draw_emit_vertex_attr(vi, EMIT_2F, -1);
+   } else if (st->textured) {
+      draw_emit_vertex_attr(vi, EMIT_2F, st->col);
+      if (st->tcol >= 0)
+         draw_emit_vertex_attr(vi, EMIT_4F, st->tcol);
+   } else if (st->col >= 0) {
+      draw_emit_vertex_attr(vi, EMIT_4F, st->col);
+   }
+   draw_compute_vertex_size(vi);
+}
+
+/* draw_need_pipeline's triangles, and the scissor's cut */
+static bool
+ht_vb_need_pipeline(const struct vbuf_render *vr, const struct pipe_rasterizer_state *rs,
+                    unsigned prim)
+{
+   const struct ht_stage *st = ((const struct ht_render *)vr)->st;
+   const struct draw_context *draw = st->base.draw;
+
+   return !st->indexed || u_reduced_prim(prim) != MESA_PRIM_TRIANGLES ||
+          (st->scissored && !st->visible) ||
+          (rs->poly_stipple_enable && draw->pipeline.pstipple) ||
+          rs->fill_front != PIPE_POLYGON_MODE_FILL || rs->fill_back != PIPE_POLYGON_MODE_FILL ||
+          rs->offset_point || rs->offset_line || rs->offset_tri || rs->light_twoside ||
+          draw_current_shader_num_written_culldistances(draw);
+}
+
+static const struct vertex_info *
+ht_vb_get_vertex_info(struct vbuf_render *vr)
+{
+   return &ht_render(vr)->vinfo;
+}
+
+static bool
+ht_vb_allocate_vertices(struct vbuf_render *vr, uint16_t size, uint16_t n)
+{
+   struct ht_render *r = ht_render(vr);
+
+   r->n = 0;
+   r->stride = size / 4;
+   if (size > sizeof(struct ht_vtx))
+      return false;
+   if (n > r->max) {
+      float *verts = realloc(r->verts, (size_t)n * sizeof(struct ht_vtx));
+      struct sgxws_ht_vert *hv;
+      bool *wide;
+
+      if (!verts)
+         return false;
+      r->verts = verts;
+      if (!(hv = realloc(r->hv, n * sizeof(*hv))))
+         return false;
+      r->hv = hv;
+      if (!(wide = realloc(r->wide, n)))
+         return false;
+      r->wide = wide;
+      r->max = n;
+   }
+   r->n = n;
+   return true;
+}
+
+static void *
+ht_vb_map_vertices(struct vbuf_render *vr)
+{
+   struct ht_render *r = ht_render(vr);
+
+   return r->n ? r->verts : NULL;
+}
+
+/* each vertex's words, as ht_emit makes them */
+static void
+ht_vb_unmap_vertices(struct vbuf_render *vr, uint16_t min, uint16_t max)
+{
+   struct ht_render *r = ht_render(vr);
+   const struct ht_stage *st = r->st;
+
+   for (unsigned i = min; i <= max && i < r->n; i++) {
+      float *p = r->verts + i * r->stride;
+
+      if (st->prog) {
+         /* gl_FragCoord's set (no output: draw left it zero) is the corner's
+          * own x, y, z and 1/w */
+         if (st->fc_set >= 0)
+            memcpy(p + 4 + 4 * st->fc_set, p, 4 * sizeof(float));
+         sgxws_ht_vert(&r->hv[i], p, p + 4, NULL);
+      } else if (st->textured) {
+         sgxws_ht_vert(&r->hv[i], p, p + 4, st->tcol >= 0 ? p + 6 : NULL);
+      } else {
+         const float *rgba = st->col < 0 ? st->rgba : p + 4;
+
+         sgxws_ht_vert(&r->hv[i], p, rgba, rgba);
+         r->wide[i] = ht_wide(rgba);
+      }
+   }
+}
+
+static void
+ht_vb_set_primitive(struct vbuf_render *vr, enum mesa_prim prim)
+{
+   ht_render(vr)->prim = prim;
+}
+
+/* a triangle: the cull stage's test (cull_tri), then ht_emit's */
+static void
+ht_vb_tri(struct ht_render *r, unsigned i0, unsigned i1, unsigned i2)
+{
+   struct ht_stage *st = r->st;
+   const unsigned ix[3] = {i0, i1, i2};
+   const struct sgxws_ht_vert *v[3] = {&r->hv[i0], &r->hv[i1], &r->hv[i2]};
+
+   if (st->err)
+      return;
+   if (r->cull) {
+      const float *v0 = v[0]->xyzw, *v1 = v[1]->xyzw, *v2 = v[2]->xyzw;
+      const float ex = v0[0] - v2[0], ey = v0[1] - v2[1];
+      const float fx = v1[0] - v2[0], fy = v1[1] - v2[1];
+      const float det = ex * fy - ey * fx;
+      unsigned face = det == 0 ? PIPE_FACE_BACK
+                      : (det < 0) == r->front_ccw ? PIPE_FACE_FRONT
+                                                  : PIPE_FACE_BACK;
+
+      if (face & r->cull)
+         return;
+   }
+   if (st->prog && st->flat_sets && st->flat >= 0) {
+      /* the flat sets: the provoking vertex's */
+      const struct sgxws_ht_vert *pv = v[st->flat];
+      const unsigned n = 2 * st->prog_hw.n_sets;
+      float a[3][2 * SGXWS_HT_MAX_SETS];
+      struct sgxws_ht_vert f[3] = {*v[0], *v[1], *v[2]};
+      const struct sgxws_ht_vert *fv[3] = {&f[0], &f[1], &f[2]};
+
+      for (int i = 0; i < 3; i++) {
+         memcpy(a[i], v[i]->attr, n * sizeof(float));
+         for (unsigned s = 0; 4 * s < n; s++)
+            if (st->flat_sets >> s & 1)
+               memcpy(a[i] + 4 * s, pv->attr + 4 * s, MIN2(4, n - 4 * s) * sizeof(float));
+         f[i].attr = a[i];
+      }
+      ht_prog_tri(st, fv);
+   } else if (st->prog) {
+      ht_prog_tri(st, v);
+   } else if (st->textured) {
+      st->err = sgxws_ht_tri_tex(st->ctx->hw, v, &st->tex, st->tcol >= 0);
+   } else if (st->flat >= 0) {
+      /* the provoking vertex's color */
+      const struct sgxws_ht_vert *pv = v[st->flat];
+      struct sgxws_ht_vert f[3] = {*v[0], *v[1], *v[2]};
+      const struct sgxws_ht_vert *fv[3] = {&f[0], &f[1], &f[2]};
+
+      for (int i = 0; i < 3; i++)
+         f[i].attr = pv->attr, f[i].argb = pv->argb;
+      ht_color_tri(st, fv, r->wide[ix[st->flat]]);
+   } else {
+      ht_color_tri(st, v, r->wide[i0] || r->wide[i1] || r->wide[i2]);
+   }
+}
+
+/* the triangles as the pipeline decomposes them (draw_pipe.c) */
+#define LOCAL_VARS                                                                         \
+   const bool quads_flatshade_last = r->st->base.draw->quads_always_flatshade_last;       \
+   const bool last_vertex_last = !r->st->base.draw->rasterizer->flatshade_first;
+#define TRIANGLE(flags, i0, i1, i2) ht_vb_tri(r, i0, i1, i2)
+#define LINE(flags, i0, i1)         do {} while (0)
+#define POINT(i0)                   do {} while (0)
+#define GET_ELT(idx)                (elts[idx])
+#define FUNC                        ht_vb_run_elts
+#define FUNC_VARS                                                                          \
+   struct ht_render *r, enum mesa_prim prim, unsigned prim_flags, const uint16_t *elts,  \
+      unsigned count
+#include "draw/draw_decompose_tmp.h"
+
+#define LOCAL_VARS                                                                         \
+   const bool quads_flatshade_last = r->st->base.draw->quads_always_flatshade_last;       \
+   const bool last_vertex_last = !r->st->base.draw->rasterizer->flatshade_first;
+#define TRIANGLE(flags, i0, i1, i2) ht_vb_tri(r, i0, i1, i2)
+#define LINE(flags, i0, i1)         do {} while (0)
+#define POINT(i0)                   do {} while (0)
+#define GET_ELT(idx)                (start + (idx))
+#define FUNC                        ht_vb_run_linear
+#define FUNC_VARS                                                                          \
+   struct ht_render *r, enum mesa_prim prim, unsigned prim_flags, unsigned start,        \
+      unsigned count
+#include "draw/draw_decompose_tmp.h"
+
+static void
+ht_vb_draw_elements(struct vbuf_render *vr, const uint16_t *indices, unsigned n)
+{
+   struct ht_render *r = ht_render(vr);
+
+   if (r->st->textured && r->st->col < 0)
+      return;
+   ht_vb_run_elts(r, r->prim, 0, indices, n);
+}
+
+static void
+ht_vb_draw_arrays(struct vbuf_render *vr, unsigned start, unsigned n)
+{
+   struct ht_render *r = ht_render(vr);
+
+   if (r->st->textured && r->st->col < 0)
+      return;
+   ht_vb_run_linear(r, r->prim, 0, start, n);
+}
+
+static void
+ht_vb_release_vertices(struct vbuf_render *vr)
+{
+   ht_render(vr)->n = 0;
+}
+
+static void
+ht_vb_destroy(struct vbuf_render *vr)
+{
+   struct ht_render *r = ht_render(vr);
+
+   free(r->verts);
+   free(r->hv);
+   free(r->wide);
+   FREE(r);
+}
+
+static void
+ht_vb_set_stream_output_info(struct vbuf_render *vr, unsigned stream, unsigned n,
+                             unsigned generated)
+{
+}
+
+static void
+ht_vb_pipeline_statistics(struct vbuf_render *vr,
+                          const struct pipe_query_data_pipeline_statistics *stats)
+{
+}
+
 static void
 ht_flush(struct draw_stage *s, unsigned flags)
 {
@@ -472,6 +772,10 @@ ht_draw(struct sgx_context *ctx)
       return ctx->ht_draw;
    if (!(ctx->ht_draw = draw_create(&ctx->base)))
       return NULL;
+   /* the JIT bounds a constant buffer in dwords (gallivm's load_ubo), as
+    * llvmpipe sets it; draw's default counts vec4s and so the JIT read only a
+    * vec4 uniform's .x. (The interpreter bounds by the buffer's bytes.) */
+   draw_set_constant_buffer_stride(ctx->ht_draw, sizeof(float));
    if (!(st = CALLOC_STRUCT(ht_stage))) {
       draw_destroy(ctx->ht_draw);
       return ctx->ht_draw = NULL;
@@ -489,12 +793,109 @@ ht_draw(struct sgx_context *ctx)
    /* a point is ht_point's quad, gl_PointCoord its corners': not the draw
     * module's sprites (which read a fragment shader it isn't given) */
    draw_enable_point_sprites(ctx->ht_draw, false);
+   if (!(sgx_drv_debug & SGX_DEBUG_NO_VBUF) && (st->vb = CALLOC_STRUCT(ht_render))) {
+      struct vbuf_render *r = &st->vb->base;
+
+      st->vb->st = st;
+      r->max_indices = 4096;
+      r->max_vertex_buffer_bytes = 4096 * sizeof(struct ht_vtx);
+      r->need_pipeline = ht_vb_need_pipeline;
+      r->get_vertex_info = ht_vb_get_vertex_info;
+      r->allocate_vertices = ht_vb_allocate_vertices;
+      r->map_vertices = ht_vb_map_vertices;
+      r->unmap_vertices = ht_vb_unmap_vertices;
+      r->set_primitive = ht_vb_set_primitive;
+      r->draw_elements = ht_vb_draw_elements;
+      r->draw_arrays = ht_vb_draw_arrays;
+      r->release_vertices = ht_vb_release_vertices;
+      r->destroy = ht_vb_destroy; /* (by draw_destroy) */
+      r->set_stream_output_info = ht_vb_set_stream_output_info;
+      r->pipeline_statistics = ht_vb_pipeline_statistics;
+      draw_set_render(ctx->ht_draw, r);
+   }
    ctx->ht_stage = st;
    return ctx->ht_draw;
 }
 
+/* fmad, which st fuses for our options (sgx_nir.c), has no code in gallivm:
+ * the product rounded, then the add, as fmad means */
+static bool
+ht_split_fmad(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if (alu->op != nir_op_fmad)
+      return false;
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *mul = nir_fmul(b, nir_ssa_for_alu_src(b, alu, 0),
+                           nir_ssa_for_alu_src(b, alu, 1));
+   nir_def_replace(&alu->def, nir_fadd(b, mul, nir_ssa_for_alu_src(b, alu, 2)));
+   return true;
+}
+
+#if DRAW_LLVM_AVAILABLE
+/* what the draw module's JIT has code for: llvmpipe's NIR options
+ * (gallivm_nir_options in lp_screen.c). Ours (sgx_nir.c) keep ops the USSE
+ * has and gallivm hasn't (flrp, fmad, the comparisons that give floats,
+ * bitfield and pack ops, ...). Two fields say what the shader already is and
+ * stay ours: no_integers (integer uniforms are stored as floats; gallivm's
+ * prepasses read it) and lower_uniforms_to_ubo (off, so draw lowers them) */
+static const struct nir_shader_compiler_options ht_gallivm_options = {
+   .lower_scmp = true,
+   .lower_flrp32 = true,
+   .lower_flrp64 = true,
+   .lower_fsat = true,
+   .lower_bitfield_insert = true,
+   .lower_bitfield_extract8 = true,
+   .lower_bitfield_extract16 = true,
+   .lower_bitfield_extract = true,
+   .lower_fdph = true,
+   .float_mul_add16 = nir_float_muladd_support_keep_weak_ffma,
+   .float_mul_add32 = nir_float_muladd_support_keep_weak_ffma,
+   .float_mul_add64 = nir_float_muladd_support_keep_weak_ffma,
+   .lower_flrp16 = true,
+   .lower_fmod = true,
+   .lower_hadd = true,
+   .lower_uadd_sat = true,
+   .lower_usub_sat = true,
+   .lower_iadd_sat = true,
+   .lower_pack_snorm_2x16 = true,
+   .lower_pack_snorm_4x8 = true,
+   .lower_pack_unorm_2x16 = true,
+   .lower_pack_unorm_4x8 = true,
+   .lower_pack_half_2x16 = true,
+   .lower_pack_64_4x16 = true,
+   .lower_pack_split = true,
+   .lower_unpack_snorm_2x16 = true,
+   .lower_unpack_snorm_4x8 = true,
+   .lower_unpack_unorm_2x16 = true,
+   .lower_unpack_unorm_4x8 = true,
+   .lower_unpack_half_2x16 = true,
+   .lower_extract_byte = true,
+   .lower_extract_word = true,
+   .lower_insert_byte = true,
+   .lower_insert_word = true,
+   .lower_uadd_carry = true,
+   .lower_usub_borrow = true,
+   .lower_mul_2x32_64 = true,
+   .lower_ifind_msb = true,
+   .lower_int64_options = nir_lower_imul_2x32_64 | nir_lower_bitfield_extract64,
+   .lower_doubles_options = nir_lower_dround_even,
+   .max_unroll_iterations = 32,
+   .lower_to_scalar = true,
+   .lower_device_index_to_zero = true,
+   .support_16bit_alu = true,
+   .lower_fisnormal = true,
+   .lower_fquantize2f16 = true,
+   .lower_fminmax_signed_zero = true,
+   .driver_functions = true,
+   .scalarize_ddx = true,
+   .no_integers = true,
+   .support_indirect_inputs = (uint8_t)BITFIELD_MASK(MESA_SHADER_STAGES),
+   .support_indirect_outputs = (uint8_t)BITFIELD_MASK(MESA_SHADER_STAGES),
+};
+#endif
+
 /* the vertex shader for the draw module: from the shader's own NIR, kept for
- * it (sgx_create_shader_state) */
+ * it (sgx_create_shader_state); on a copy, which only the draw module sees */
 static struct draw_vertex_shader *
 ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
 {
@@ -503,6 +904,20 @@ ht_vs(struct sgx_context *ctx, struct sgx_pipe_shader *vs)
    if (vs->ht_dvs || !vs->ht_nir)
       return vs->ht_dvs;
    state.ir.nir = nir_shader_clone(NULL, vs->ht_nir);
+   nir_shader_alu_pass(state.ir.nir, ht_split_fmad, nir_metadata_control_flow, NULL);
+#if DRAW_LLVM_AVAILABLE
+   /* for the JIT: gallivm's options, and the lowering llvmpipe's finalize_nir
+    * gives a shader under them (flrp, fsat, scmp, fmod, bitfield, pack, ...) */
+   if (ctx->ht_draw->llvm) {
+      assert(state.ir.nir->options->no_integers == ht_gallivm_options.no_integers &&
+             !state.ir.nir->options->lower_uniforms_to_ubo);
+      state.ir.nir->options = &ht_gallivm_options;
+      /* the linker's nir_lower_flrp (ours: 32-bit only) marks the shader
+       * lowered, and gallivm's own would then skip the flrp left */
+      state.ir.nir->info.flrp_lowered = false;
+      lp_build_opt_nir(state.ir.nir);
+   }
+#endif
    vs->ht_dvs = draw_create_vertex_shader(ctx->ht_draw, &state);
    return vs->ht_dvs;
 }
@@ -529,6 +944,88 @@ sgx_draw530_fini(struct sgx_context *ctx)
       draw_destroy(ctx->ht_draw); /* and its stages, ours too */
    ctx->ht_draw = NULL;
    ctx->ht_stage = NULL;
+}
+
+/* Vertex texture fetch: the draw module's samples, gallivm's, so with LLVM
+ * only (DRAW_USE_LLVM=0 has no sampler) */
+bool
+sgx_draw530_vtf(void)
+{
+   return DRAW_LLVM_AVAILABLE && draw_get_option_use_llvm() &&
+          !(sgx_drv_debug & SGX_DEBUG_NO_VTF);
+}
+
+/* The vertex shader's units for gallivm: each texture's texels where the
+ * CPU has them, its linear CPU copy (sgx_resource.c level_offset) or a
+ * render target's rows, brought up to date with its renders and direct
+ * writes first; zeros for what has neither (an imported plane) */
+static void
+ht_vs_textures(struct sgx_context *ctx, struct draw_context *draw,
+               const struct sgx_pipe_shader *vs)
+{
+   static const uint32_t zero[16];
+   const nir_shader *nir = vs->ht_nir;
+   unsigned n = MAX2(BITSET_LAST_BIT(nir->info.textures_used),
+                     BITSET_LAST_BIT(nir->info.samplers_used));
+
+   if (!n || !sgx_draw530_vtf())
+      return;
+   n = MIN2(n, PIPE_MAX_SAMPLERS);
+   struct pipe_sampler_state *smp[PIPE_MAX_SAMPLERS] = {0};
+   for (unsigned i = 0; i < n; i++) {
+      if (ctx->vs_samplers[i]) {
+         /* ES 2.0 and GL 2.1: magnified up to lod 0.5 under a LINEAR mag
+          * and a NEAREST_MIPMAP_* min (Mesa patch 0029) */
+         ctx->ht_vs_samplers[i] = *ctx->vs_samplers[i];
+         ctx->ht_vs_samplers[i].min_mag_switch_half = 1;
+         smp[i] = &ctx->ht_vs_samplers[i];
+      }
+   }
+   draw_set_samplers(draw, MESA_SHADER_VERTEX, smp, n);
+   draw_set_sampler_views(draw, MESA_SHADER_VERTEX, ctx->vs_views, n);
+   for (unsigned i = 0; i < n; i++) {
+      struct pipe_sampler_view *view = ctx->vs_views[i];
+      uint32_t row[PIPE_MAX_TEXTURE_LEVELS] = {0}, img[PIPE_MAX_TEXTURE_LEVELS] = {0},
+               off[PIPE_MAX_TEXTURE_LEVELS] = {0};
+      uint32_t w = 1, h = 1, layers = 1, first = 0, last = 0;
+      const void *base = zero;
+
+      if (!view || !view->texture)
+         continue;
+
+      struct pipe_resource *prsc = view->texture;
+      struct sgx_resource *res = sgx_resource(prsc);
+
+      if (prsc->target == PIPE_BUFFER) {
+         if (res->data) {
+            base = (const uint8_t *)res->data + view->u.buf.offset;
+            w = view->u.buf.size / util_format_get_blocksize(view->format);
+         }
+      } else if (res->data || (res->bo.map && !res->plane_format)) {
+         sgx_resource_cpu_current(ctx, res);
+         w = prsc->width0, h = prsc->height0;
+         layers = prsc->target == PIPE_TEXTURE_3D
+                     ? prsc->depth0
+                     : view->u.tex.last_layer - view->u.tex.first_layer + 1;
+         if (res->data) {
+            base = res->data;
+            first = view->u.tex.first_level;
+            last = MIN2(view->u.tex.last_level, PIPE_MAX_TEXTURE_LEVELS - 1);
+            for (unsigned l = first; l <= last; l++) {
+               row[l] = util_format_get_stride(prsc->format, u_minify(w, l));
+               img[l] = row[l] * util_format_get_nblocksy(prsc->format, u_minify(h, l));
+               off[l] = res->level_offset[l] + view->u.tex.first_layer * img[l];
+            }
+         } else {
+            /* a render target's one level, read in place */
+            base = res->bo.map;
+            row[0] = res->stride;
+            img[0] = res->stride * h;
+         }
+      }
+      draw_set_mapped_texture(draw, MESA_SHADER_VERTEX, i, w, h, layers, first, last, 0, 0,
+                              base, row, img, off);
+   }
 }
 
 static const void *
@@ -564,7 +1061,7 @@ ht_wrap(enum pipe_tex_wrap w)
  * a twiddled chain (each level after the last, TEX.md "Mipmaps"), so a
  * linear texture (an NPOT one, or a render target made without mipmaps,
  * sgx_tex_twiddled) is sampled at its base level only.  A linear level's rows are its width
- * rounded up to 8 apart, as in the texture heap (2026-12-04); a buffer read
+ * rounded up to the core's step apart (sgx_tex_row_align: 8, the SGX535's 32), as in the texture heap; a buffer read
  * in place (a render target, an import) has to have rows so far apart (its
  * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
  * one after the other (sgx_tex_offset); an NPOT cube's level 0 is an atlas,
@@ -608,6 +1105,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
    if (base && !sgx_tex_twiddled(view->texture, w, h))
       return false;
    memset(t, 0, sizeof(*t));
+   t->lod_down = sgx_screen(ctx->base.screen)->core->ht_lod_down;
    t->mips = mips;
    t->mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR;
    t->w = w, t->h = h;
@@ -642,7 +1140,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
       }
    } else {
       t->va = res->bo.va + res->plane_offset;
-      if (res->pitch != ALIGN_POT(w, 8))
+      if (res->pitch != ALIGN_POT(w, sgx_tex_row_align(view->texture->screen)))
          return false;
    }
    return t->t1_format != 0;
@@ -690,6 +1188,13 @@ ht_use_texture(struct sgx_context *ctx, unsigned unit)
       sgxws_use_bo(ctx->hw, &tex->bo, false);
 }
 
+/* a program's set's varying (sgx_pipe_shader.ht_slot) */
+static unsigned
+ht_slot_loc(uint8_t slot)
+{
+   return slot & SGX_HT_SLOT_BUILTIN ? slot & ~SGX_HT_SLOT_BUILTIN : VARYING_SLOT_VAR0 + slot;
+}
+
 /* a varying's output in the draw module's numbering (nir_to_tgsi's: VARn is
  * GENERIC n), or -1 */
 static int
@@ -725,6 +1230,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       return;
    st = ctx->ht_stage;
    st->col = st->flat = -1;
+   st->flat_sets = 0;
    st->wide = NULL;
    /* the scissor, when it leaves out part of the target: the visible bit
     * (ht_scissor), or a cut (ht_put) for a draw that may write depth or
@@ -774,7 +1280,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
       if (!fs->ht_compiled) {
          if (!ctx->warned_shader) {
             fprintf(stderr, "sgx: a blend or color mask needs a program this core can't "
-                            "run yet\n");
+                            "run yet (%s)\n", fs->ht_why ? fs->ht_why : "not compiled");
             ctx->warned_shader = true;
          }
          return;
@@ -871,6 +1377,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
             return;
          }
          st->prog_hw.psize = psize;
+         st->prog_hw.temps = MAX2(st->prog_hw.temps, 2);
       }
    }
    /* gl_FrontFacing: g16 b0 ^ sa5 b0 (SGX_SA_FRONT, ISA.md "gl_FrontFacing"),
@@ -895,19 +1402,25 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          isp[f].a = (isp[f].a & ~(7u << 25)) |
                     (((isp[f].a >> 25) & 7) == 1 ? 2u : 4u) << 25;
    }
+   /* a draw whose program or texture the frame has no room for starts the
+    * next frame (its depth and stencil kept, ZLS) */
+   if (!sgxws_ht_fits(ctx->hw, kind == SGX_SHADER_COMPILED ? &st->prog_hw : NULL,
+                      kind == SGX_SHADER_FS_TEXTURE ? &st->tex : NULL))
+      sgx_flush_frame(ctx);
    draw_set_viewport_states(draw, 0, 1, &ctx->viewport);
    /* polygon offset is the draw module's (draw_pipe_offset), on the z the
     * ISP takes: its units term is units * mrd * 2, so mrd is half the
-    * SGX545's r (sgx_draw.c depth_unit: 2^-14 on Z16, else 2^-20) */
+    * r: 2^-14 on Z16, else 2^-19 (2^-20, the SGX545's, is short here) */
    if (ctx->framebuffer.zsbuf.format != PIPE_FORMAT_NONE) {
       draw_set_zs_format(draw, ctx->framebuffer.zsbuf.format);
       if (!draw->floating_point_depth)
          draw->mrd = ctx->framebuffer.zsbuf.format == PIPE_FORMAT_Z16_UNORM
                         ? 0.5 / 16384.0
-                        : 0.5 / 1048576.0;
+                        : 0.5 / 524288.0;
    }
    draw_set_rasterizer_state(draw, &ctx->rasterizer->base, ctx->rasterizer);
    draw_bind_vertex_shader(draw, dvs);
+   ht_vs_textures(ctx, draw, vs);
    draw_set_vertex_elements(draw, ctx->velems->num_elements, ctx->velems->elements);
    draw_set_vertex_buffers(draw, ctx->num_vertex_buffers, ctx->vertex_buffers);
    for (unsigned i = 0; i < ctx->num_vertex_buffers; i++) {
@@ -933,6 +1446,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    } else {
       draw_set_indexes(draw, NULL, 0, 0);
    }
+   st->indexed = info->index_size != 0;
 
    simple_mtx_lock(&screen->lock);
    if (sgx_draw_begin_frame(ctx)) {
@@ -964,7 +1478,11 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          st->set_out[s] = fs->ht_slot[s] == 0xff || fs->ht_slot[s] == SGX_HT_SLOT_PNTC ||
                                 fs->ht_slot[s] == SGX_HT_SLOT_FRAGCOORD
                              ? -1
-                             : find_output(draw, VARYING_SLOT_VAR0 + fs->ht_slot[s]);
+                             : find_output(draw, ht_slot_loc(fs->ht_slot[s]));
+      if (st->prog && fs->ht_flat) {
+         st->flat_sets = fs->ht_flat;
+         st->flat = ctx->rasterizer->base.flatshade_first ? 0 : 2;
+      }
       if (st->textured)
          ht_use_texture(ctx, fs->tex_unit);
       for (unsigned k = 0; st->prog && k < st->prog_hw.n_tex; k++)
@@ -992,8 +1510,19 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
          if (kind == SGX_SHADER_FS_VARYING && st->col >= 0 && st->flat < 0 &&
              fs->ht_compiled && fs->ht_prog.n_sets == 2 && !fs->ht_prog.n_tex &&
              !fs->ht_n_sa && fs->ht_slot[0] != 0xff &&
-             VARYING_SLOT_VAR0 + fs->ht_slot[0] == fs->varying_loc)
+             ht_slot_loc(fs->ht_slot[0]) == fs->varying_loc)
             st->wide = &fs->ht_prog;
+      }
+      if (st->vb) {
+         struct vertex_info vi;
+
+         ht_vinfo(st, &vi);
+         if (draw_vinfo_compare(&vi, &st->vb->vinfo)) {
+            draw_do_flush(draw, DRAW_FLUSH_STATE_CHANGE);
+            draw_vinfo_copy(&st->vb->vinfo, &vi);
+         }
+         st->vb->cull = ctx->rasterizer->base.cull_face;
+         st->vb->front_ccw = ctx->rasterizer->base.front_ccw;
       }
       if (st->visible)
          ht_scissor(st, true);

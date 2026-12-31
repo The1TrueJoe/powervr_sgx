@@ -29,8 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: sgx-asm, from sgx.xml (tools/gen/mkusse.py assembles with it)
         run: |
           set -eux
@@ -61,7 +60,7 @@ jobs:
           echo "--- dump64.txt ---"; cat "$O/dump64.txt"
           ls -l "$O"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sgx530-kick-frame64
           path: ${{ runner.temp }}/kick/
@@ -81,10 +80,9 @@ jobs:
       TOOLCHAIN: armv7-eabihf--musl--stable-2026.08-1
       TOOLCHAIN_SHA256: 9147bafae4aa272321a3c6440d04d83b7e23411b2d344f875541d84c4444ba9b
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Restore the toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.TOOLCHAIN }}.tar.xz
           key: toolchain-${{ env.TOOLCHAIN }}
@@ -129,7 +127,7 @@ jobs:
           md5sum $RUNNER_TEMP/powervr_sgx_frame-armhf | tee $RUNNER_TEMP/powervr_sgx_frame-armhf.md5
           echo "NOTE: 545-shaped sgxgen; make the frame 530-correct before any board run."
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: powervr_sgx_frame-armhf
           path: |

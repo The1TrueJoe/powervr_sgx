@@ -49,13 +49,14 @@ Then find the ID in the table below.
 | Allwinner A31 | A31 tablets and boards | `allwinner,sun6i-a31-gpu` | SGX544 | **Experimental** | [Allwinner A31 and A83T boards](devices/allwinner.md) |
 | Allwinner A83T | A83T boards | `allwinner,sun8i-a83t-gpu` | SGX544 | **Experimental**, untried | [Allwinner A31 and A83T boards](devices/allwinner.md) |
 | TI OMAP5 / AM57xx | OMAP5 and AM57xx boards | `ti,omap5432-gpu`, `ti,am5728-gpu` | SGX544 | **Experimental**, untried | None yet |
-| Intel CE4100 | Logitech Revue | PCI `8086:2e5b` | SGX535 | **Bring-up** | [Intel CE4100 (Logitech Revue)](devices/ce4100.md) |
-| Intel Poulsbo (GMA 500) | Atom Z5xx netbooks and tablets | PCI `8086:8108`, PCI `8086:8109` | SGX535 | **Bring-up**, untried | None yet |
+| Intel CE4100 | Logitech Revue | PCI `8086:2e5b` | SGX535 | **Experimental** | [Intel CE4100 (Logitech Revue)](devices/ce4100.md) |
+| Intel Poulsbo (GMA 500) | Atom Z5xx netbooks and tablets | PCI `8086:8108`, PCI `8086:8109` | SGX535 | **Experimental**, untried | None yet |
+| MediaTek MT8377 | A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel and 3D transfers | None in mainline | SGX531 | **Bring-up** | None yet |
+| MediaTek MT6513 / MT6573 / MT6575 / MT6577 | Phones and tablets | None in mainline | SGX531 | **Bring-up**, untried | None yet |
 | TI OMAP4430 / OMAP4460 | PandaBoard and other OMAP4 boards | `ti,omap4430-gpu` | SGX540 | **Wanted** | None yet |
 | Ingenic JZ4780 | MIPS Creator CI20 | `ingenic,jz4780-gpu` | SGX540 | **Wanted** | None yet |
 | Samsung Exynos 3110 (S5PV210) | S5PV210 phones and tablets | None in mainline | SGX540 | **Wanted** | None yet |
 | Intel Atom Z2420 / Z2460 | Medfield and Lexington phones and tablets | None in mainline | SGX540 | **Wanted** | None yet |
-| MediaTek MT6513 / MT6573 / MT6575 / MT6577 | Phones and tablets ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70) tracks one) | None in mainline | SGX531 | **Wanted** | None yet |
 | Apple A5 / A5X / A6 | iPhone 4S and 5, iPad 2 and 3 | None in mainline | SGX543 | **Wanted** | None yet |
 | Sony PS Vita | PS Vita | None in mainline | SGX543 | **Wanted** | None yet |
 | Renesas R-Car H1 | R-Car H1 automotive boards | None in mainline | SGX543 | **Wanted** | None yet |

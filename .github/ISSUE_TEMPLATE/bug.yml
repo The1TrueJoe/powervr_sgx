@@ -15,6 +15,7 @@ body:
         - SGX545
         - SGX530
         - SGX535
+        - SGX531
         - SGX544
         - Not sure
     validations:

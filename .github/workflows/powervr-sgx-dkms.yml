@@ -4,11 +4,11 @@
 # The powervr-sgx-dkms package (drm/dkms/mkdeb.sh), installed with apt as a user
 # does, so DKMS builds it through the package's own postinst:
 #
-#   debian    Debian 13: amd64 and armhf (emulated) on trixie-backports' kernel,
-#             which DKMS builds for (armhf with the device tree binding); amd64 on
-#             trixie's own 6.12, which dkms.conf turns away without failing the
-#             install. Debian 13 has no i386 kernel: release.yml builds i386
-#             against the release kernel's headers.
+#   debian    Debian 13: amd64 and armhf (emulated) on trixie-backports' kernel
+#             (armhf with the device tree binding), and amd64 on trixie's own 6.12;
+#             Ubuntu 24.04 on its own 6.8, the oldest kernel the driver supports
+#             (docs/KERNELS.md). DKMS builds for each. Debian 13 has no i386 kernel:
+#             release.yml builds i386 against the release kernel's headers.
 #   arch      Arch Linux's own linux-headers and dkms (which passes KERNELRELEASE
 #             on make's command line), plain and with --cedarview.
 #
@@ -33,7 +33,8 @@ on:
       - drm/dkms/**
       - drm/powervr_sgx/**
       - drm/ci/compat*
-      - drm/gma500/0001-*
+      - drm/compat/**
+      - drm/gma500/*.patch
       - docs/uapi/**
       - tools/release/dkms-test.sh
       - .github/workflows/powervr-sgx-dkms.yml
@@ -42,7 +43,8 @@ on:
       - drm/dkms/**
       - drm/powervr_sgx/**
       - drm/ci/compat*
-      - drm/gma500/0001-*
+      - drm/compat/**
+      - drm/gma500/*.patch
       - docs/uapi/**
       - tools/release/dkms-test.sh
       - .github/workflows/powervr-sgx-dkms.yml
@@ -59,7 +61,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: The package
         env:
           RELEASE: ${{ inputs.release_version }}
@@ -70,9 +72,12 @@ jobs:
           # as mesa-debian.yml: a snapshot sorts below every release
           ver=${RELEASE:-0~git$d.$v}
           sh drm/dkms/mkdeb.sh "$ver" .
+          sh drm/dkms/mkdeb.sh --cedarview "$ver" .
+          dpkg-deb -I powervr-sgx-cedarview-dkms_*_all.deb
+          dpkg-deb -c powervr-sgx-cedarview-dkms_*_all.deb | grep -E 'gma500/Makefile|guard.sh'
           dpkg-deb -I powervr-sgx-dkms_*_all.deb
           dpkg-deb -c powervr-sgx-dkms_*_all.deb | grep -E 'dkms.conf|Makefile$'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: powervr-sgx-dkms-deb
           path: '*.deb'
@@ -86,25 +91,48 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: amd64, platform: linux/amd64, kernel: backports, flavor: amd64 }
-          - { arch: amd64, platform: linux/amd64, kernel: stock, flavor: amd64 }
-          - { arch: armhf, platform: linux/arm/v7, kernel: backports, flavor: armmp }
+          - {image: 'debian:trixie', arch: amd64, platform: linux/amd64, kernel: backports, flavor: amd64}
+          - {image: 'debian:trixie', arch: amd64, platform: linux/amd64, kernel: stock, flavor: amd64}
+          - {image: 'debian:trixie', arch: armhf, platform: linux/arm/v7, kernel: backports, flavor: armmp}
+          - {image: 'ubuntu:24.04', arch: amd64, platform: linux/amd64, kernel: stock, flavor: generic}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
         if: matrix.arch != 'amd64'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: powervr-sgx-dkms-deb
           path: debs
-      - name: apt install powervr-sgx-dkms (${{ matrix.arch }}, ${{ matrix.kernel }} kernel)
+      - name: apt install powervr-sgx-dkms (${{ matrix.image }}, ${{ matrix.arch }}, ${{ matrix.kernel }} kernel)
         env:
           KERNEL: ${{ matrix.kernel }}
           FLAVOR: ${{ matrix.flavor }}
         run: |
           set -eux
-          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/w" -w /w -e KERNEL -e FLAVOR debian:trixie \
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/w" -w /w -e KERNEL -e FLAVOR ${{ matrix.image }} \
             sh tools/release/dkms-test.sh debs "$KERNEL" "$FLAVOR"
+
+  cedarview:
+    needs: deb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['debian:trixie', 'ubuntu:24.04']
+    name: cedarview (${{ matrix.image }})
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: powervr-sgx-dkms-deb
+          path: debs
+      - name: apt install powervr-sgx-cedarview-dkms, the stock kernel's headers
+        run: |
+          set -eux
+          F=amd64; [ ${{ matrix.image }} != ubuntu:24.04 ] || F=generic
+          docker run --rm -v "$PWD:/w" -w /w -e CEDARVIEW=1 ${{ matrix.image }} \
+            sh tools/release/dkms-test.sh debs stock "$F"
 
   arch:
     runs-on: ubuntu-24.04
@@ -119,7 +147,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel linux-headers dkms git
           ls /usr/lib/modules
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Make the DKMS tree and build it
         run: |
           set -eux

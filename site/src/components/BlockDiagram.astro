@@ -3,9 +3,13 @@
 // The stack as a block diagram: a program at the top, the SGX at the bottom,
 // drawn as a chip package. Each box links to the doc for that layer.
 import { withBase } from '../lib/repo';
+import { coreInfo, releasesData } from '../lib/data';
 
+const rel = releasesData().releases;
+const now = rel[rel.length - 1];
+const coreNames = coreInfo().cores.map((c) => c.name);
 const boxes = [
-	{ y: 14, title: 'Your program', sub: 'OpenGL 3.1 · OpenGL ES 3.0 · EGL · GLX', href: '/status/' },
+	{ y: 14, title: 'Your program', sub: `OpenGL ${now.gl} · OpenGL ES ${now.gles} · EGL · GLX`, href: '/status/' },
 	{ y: 108, title: 'Mesa · sgx gallium driver', sub: 'NIR → USSE compiler · winsys', href: '/docs/winsys/' },
 	{ y: 222, title: 'powervr_sgx · DRM driver', sub: 'GEM · drm_gpuvm · drm_sched · recovery', href: '/docs/drm-driver/' },
 ];
@@ -14,7 +18,7 @@ const pins = Array.from({ length: 13 }, (_, i) => 66 + i * 32);
 
 <svg class="bd" viewBox="0 0 520 470" role="img" aria-labelledby="bd-title bd-desc">
 	<title id="bd-title">Block diagram of the stack</title>
-	<desc id="bd-desc">A program calls OpenGL through Mesa's sgx driver, which submits jobs through the powervr_sgx kernel driver to the open microkernel running on the SGX545.</desc>
+	<desc id="bd-desc">A program calls OpenGL through Mesa's sgx driver, which submits jobs through the powervr_sgx kernel driver to the open microkernel running on the SGX GPU.</desc>
 
 	<!-- buses between the layers -->
 	<g class="bus">
@@ -55,21 +59,21 @@ const pins = Array.from({ length: 13 }, (_, i) => 66 + i * 32);
 	</g>
 	<rect class="package" x="40" y="338" width="440" height="124"></rect>
 	<circle class="pin1" cx="54" cy="352" r="3"></circle>
-	<text class="pkg-name" x="64" y="357">SGX545</text>
-	<text class="pkg-sub" x="466" y="357" text-anchor="end">Cedarview · CE5300</text>
+	<text class="pkg-name" x="64" y="357">PowerVR SGX</text>
+	<text class="pkg-sub" x="466" y="357" text-anchor="end">{coreNames.join(' · ')}</text>
 
 	<a href={withBase('/docs/ukernel/')} class="box inner">
 		<rect x="58" y="372" width="186" height="72" />
 		<text class="box-title" x="72" y="400">Microkernel</text>
 		<text class="box-sub" x="72" y="420">open USSE firmware</text>
 	</a>
-	<line class="bus" x1="244" y1="408" x2="262" y2="408"></line>
+	<line class="bus inbus" x1="244" y1="408" x2="262" y2="408"></line>
 	<a href={withBase('/docs/state/')} class="box inner">
 		<rect x="262" y="372" width="96" height="72" />
 		<text class="box-title" x="276" y="400">TA</text>
 		<text class="box-sub" x="276" y="420">tiling</text>
 	</a>
-	<line class="bus" x1="358" y1="408" x2="372" y2="408"></line>
+	<line class="bus inbus" x1="358" y1="408" x2="372" y2="408"></line>
 	<a href={withBase('/docs/isa/')} class="box inner">
 		<rect x="372" y="372" width="92" height="72" />
 		<text class="box-title" x="386" y="400">3D</text>
@@ -86,12 +90,15 @@ const pins = Array.from({ length: 13 }, (_, i) => 66 + i * 32);
 	}
 	.bus line,
 	line.bus {
-		stroke: var(--rule-strong);
-		stroke-width: 2;
+		stroke: var(--plate-edge);
+		stroke-width: 3;
+	}
+	line.inbus {
+		stroke: var(--plate);
 	}
 	.flowing line {
 		stroke: var(--signal);
-		stroke-width: 2;
+		stroke-width: 3;
 		stroke-dasharray: 6 30;
 		stroke-dashoffset: 0;
 	}
@@ -132,10 +139,13 @@ const pins = Array.from({ length: 13 }, (_, i) => 66 + i * 32);
 		fill: var(--trace);
 	}
 	.box rect {
-		fill: var(--sheet);
-		stroke: var(--ink);
-		stroke-width: 1.5;
+		fill: var(--plate);
+		stroke: var(--plate-edge);
+		stroke-width: 2;
 		transition: fill 140ms;
+	}
+	.box:not(.inner) rect {
+		filter: drop-shadow(4px 4px 0 var(--plate-shadow));
 	}
 	.box:hover rect,
 	.box:focus-visible rect {
@@ -143,7 +153,7 @@ const pins = Array.from({ length: 13 }, (_, i) => 66 + i * 32);
 		stroke: var(--signal);
 	}
 	.box-title {
-		font: 600 15px var(--cond);
+		font: 600 16px var(--cond);
 		fill: var(--ink);
 	}
 	.box-sub {
@@ -151,27 +161,43 @@ const pins = Array.from({ length: 13 }, (_, i) => 66 + i * 32);
 		fill: var(--ink-3);
 	}
 	.package {
-		fill: var(--tint);
-		stroke: var(--ink);
+		fill: var(--plate-edge);
+		stroke: var(--plate-edge);
 		stroke-width: 2;
 	}
 	.pins line {
-		stroke: var(--ink-2);
+		stroke: var(--plate-edge);
 		stroke-width: 3;
 	}
 	.pin1 {
-		fill: var(--ink);
+		fill: var(--signal);
 	}
 	.pkg-name {
-		font: 600 13px var(--mono);
-		fill: var(--ink);
+		font: 600 14px var(--mono);
+		fill: var(--plate);
 		letter-spacing: 0.04em;
 	}
 	.pkg-sub {
 		font: 400 11px var(--mono);
-		fill: var(--ink-3);
+		fill: var(--plate);
+		opacity: 0.85;
 	}
 	.inner rect {
-		stroke-width: 1.2;
+		fill: var(--c-ours);
+		stroke: var(--c-ours);
+		stroke-width: 1.5;
+	}
+	.inner .box-title,
+	.inner .box-sub {
+		fill: var(--sig-fill-ink);
+	}
+	.inner:hover rect,
+	.inner:focus-visible rect {
+		fill: var(--plate);
+		stroke: var(--plate);
+	}
+	.inner:hover text,
+	.inner:focus-visible text {
+		fill: var(--ink);
 	}
 </style>

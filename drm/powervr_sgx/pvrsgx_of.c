@@ -11,7 +11,12 @@
  * On the Allwinner A31 the GPU node has its own clocks, reset and power
  * domain. Its SGX544MP2 runs through the same path as every other core: the
  * open microkernel is loaded and started and the render node registered
- * (docs/porting/cores/sgx544-a31.md).
+ * (sgx544_bringup's default, docs/porting/cores/sgx544-a31.md). With
+ * sgx544_bringup=1 it is instead brought up without a microkernel, its clocks,
+ * reset and power domain switched with runtime PM, for the tests of the
+ * bring-up plan's stages 2 to 4 through debugfs
+ * (docs/porting/cores/sgx544-a31-plan.md); with 0 it is powered, identified and
+ * refused, as a core this driver cannot run is.
  */
 
 #include <linux/bitfield.h>
@@ -22,6 +27,7 @@
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
@@ -62,8 +68,25 @@ static void probe_heaps(struct pvrsgx_device *sdev)
 
 struct pvrsgx_of_soc {
 	unsigned int core;
+	/* The core's single-core variant, where it also comes as an MP part. */
+	bool single;
 	int (*probe)(struct platform_device *pdev, const struct pvrsgx_of_soc *soc);
 };
+
+/*
+ * The SGX544MP2's start mode (Allwinner A31). The default is the full path every
+ * other core takes: the core is reset, the open microkernel loaded and started
+ * and the render node registered. The other two are debug modes: 1 stops before
+ * the microkernel, for the no-microkernel bring-up tests through debugfs (the
+ * plan's stages 2 to 4), and 0 switches the cores' clocks on, reads each
+ * core's ID and refuses the core: a new board's first look.
+ */
+#define SGX544_BRINGUP_REFUSE			0
+#define SGX544_BRINGUP_HW_ONLY			1
+#define SGX544_BRINGUP_FULL			2
+static unsigned int sgx544_bringup = SGX544_BRINGUP_FULL;
+module_param(sgx544_bringup, uint, 0444);
+MODULE_PARM_DESC(sgx544_bringup, "Bring-up (Allwinner A31): the SGX544MP2's start mode, 2 by default -- reset, the open microkernel loaded and started, the render node registered; 1 resets it and sets up its BIF and interrupt at every power-up with no microkernel, debugfs only; 0 identifies it and refuses it");
 
 /* The DDK's wait between the power domain coming up and the reset. */
 #define SUN6I_GPU_POWER_UP_US			2000
@@ -92,7 +115,7 @@ int pvrsgx_of_power_on(struct pvrsgx_device *sdev)
 	struct pvrsgx_soc_power *p = &sdev->soc;
 	int err;
 
-	if (!p->rst || p->on)
+	if (!p->num_clks || p->on)
 		return 0;
 	fsleep(p->settle_us);
 	err = reset_control_deassert(p->rst);
@@ -248,8 +271,9 @@ static int sun6i_dramcom_map(struct device *dev, struct pvrsgx_soc_power *p)
 #define SUN6I_GPU_CLK_MEM			3
 
 /*
- * The common probe, which identifies the core, resets it, sets up its BIF and
- * interrupt, starts the microkernel and stays awake (pvrsgx_power_init()). The
+ * The common probe, which identifies the core, resets it and sets up its BIF
+ * and interrupt (struct pvrsgx_device.hw_only), or with sgx544_bringup's full
+ * mode also starts the microkernel and stays awake (pvrsgx_power_init()). The
  * platform bus has the power domain on while the device probes; runtime PM then
  * switches it, the clocks and the reset, and every resume redoes the whole
  * power-up order.
@@ -270,7 +294,8 @@ static int pvrsgx_of_bringup_sun6i(struct platform_device *pdev,
 		return err;
 	dma_set_max_seg_size(dev, UINT_MAX);
 
-	sdev = pvrsgx_alloc(dev);
+	sdev = sgx544_bringup == SGX544_BRINGUP_HW_ONLY ? pvrsgx_alloc_hw_only(dev) :
+							pvrsgx_alloc(dev);
 	if (IS_ERR(sdev))
 		return PTR_ERR(sdev);
 	sdev->family = pvrsgx_core_family_get(soc->core);
@@ -291,7 +316,9 @@ static int pvrsgx_of_bringup_sun6i(struct platform_device *pdev,
 	err = pvrsgx_of_power_on(sdev);
 	if (err)
 		return dev_err_probe(dev, err, "switching the GPU clocks on\n");
-	dev_info(dev, "SGX%u with the microkernel, %lu MHz\n", soc->core,
+	dev_info(dev, "SGX%u %s, %lu MHz\n", soc->core,
+		 sgx544_bringup == SGX544_BRINGUP_HW_ONLY ? "bring-up, no microkernel" :
+							    "with the microkernel",
 		 clk_get_rate(clks[SUN6I_GPU_CLK_CORE].clk) / PVRSGX_HZ_PER_MHZ);
 	dev_info(dev, "GPU clocks: core %lu Hz, hyd %lu Hz, mem %lu Hz, sys %lu Hz\n",
 		 clk_get_rate(clks[SUN6I_GPU_CLK_CORE].clk),
@@ -312,7 +339,8 @@ static int pvrsgx_of_probe_sun6i(struct platform_device *pdev,
 	struct reset_control *rst;
 	struct resource *res;
 	void __iomem *regs;
-	unsigned int i;
+	unsigned int i, cores;
+	u32 id, rev, cid, crev;
 	int err;
 
 	regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
@@ -338,7 +366,87 @@ static int pvrsgx_of_probe_sun6i(struct platform_device *pdev,
 	if (IS_ERR(rst))
 		return dev_err_probe(dev, PTR_ERR(rst), "getting the reset\n");
 
-	return pvrsgx_of_bringup_sun6i(pdev, soc, regs, clks, rst);
+	if (sgx544_bringup != SGX544_BRINGUP_REFUSE)
+		return pvrsgx_of_bringup_sun6i(pdev, soc, regs, clks, rst);
+
+	/* The power domain, which powers the GPU with the device, then runtime PM. */
+	err = devm_pm_runtime_enable(dev);
+	if (err)
+		return err;
+	err = pm_runtime_resume_and_get(dev);
+	if (err)
+		return dev_err_probe(dev, err, "powering the GPU domain\n");
+	fsleep(SUN6I_GPU_POWER_UP_US);
+
+	err = reset_control_deassert(rst);
+	if (err)
+		goto out_power;
+	err = clk_bulk_prepare_enable(ARRAY_SIZE(sun6i_gpu_clks), clks);
+	if (err)
+		goto out_reset;
+
+	/* Only the master bank answers until the cores' clocks are on. */
+	id = readl(regs + SGX544_CR_MASTER_CORE_ID);
+	rev = readl(regs + SGX544_CR_MASTER_CORE_REVISION);
+	cores = FIELD_GET(SGX544_CR_MASTER_CORE_ID_CORES_MASK, id);
+	dev_info(dev, "SGX master core id 0x%08x revision 0x%08x (%u cores, %lu MHz)\n",
+		 id, rev, cores, clk_get_rate(clks[SUN6I_GPU_CLK_CORE].clk) / PVRSGX_HZ_PER_MHZ);
+	if (cores > SGX544MP_MAX_CORES) {
+		dev_warn(dev, "%u cores reported; reading the first %u\n",
+			 cores, SGX544MP_MAX_CORES);
+		cores = SGX544MP_MAX_CORES;
+	}
+
+	writel(SGX544_CR_MASTER_CORE_CLOCKS_ON_VAL, regs + SGX544_CR_MASTER_CORE);
+	writel(SGX544_CR_MASTER_CLKGATECTL_4020_ON_VAL, regs + SGX544_CR_MASTER_CLKGATECTL_4020);
+	writel(SGX544_CR_MASTER_CLKGATECTL_4004_ON_VAL, regs + SGX544_CR_MASTER_CLKGATECTL_4004);
+
+	id = readl(regs + SGX544_CR_CORE_ID);
+	rev = readl(regs + SGX544_CR_CORE_REVISION);
+	dev_info(dev, "SGX core id 0x%08x revision 0x%08x (SGX%u)\n", id, rev, soc->core);
+	for (i = 0; i < cores; i++) {
+		cid = readl(regs + SGX544MP_CORE_BANK(i) + SGX544_CR_CORE_ID);
+		crev = readl(regs + SGX544MP_CORE_BANK(i) + SGX544_CR_CORE_REVISION);
+		dev_info(dev, "SGX core %u id 0x%08x revision 0x%08x\n", i, cid, crev);
+		if (cid != id || crev != rev)
+			dev_warn(dev, "SGX core %u differs from bank 0\n", i);
+	}
+	dev_info(dev, "sgx544_bringup=0: SGX%u identified; not touching it further\n",
+		 soc->core);
+
+	clk_bulk_disable_unprepare(ARRAY_SIZE(sun6i_gpu_clks), clks);
+out_reset:
+	reset_control_assert(rst);
+out_power:
+	pm_runtime_put_sync(dev);
+	return err ?: -ENODEV;
+}
+
+/* The interrupt, the DMA limits and the device, for a probe to map registers into. */
+static struct pvrsgx_device *pvrsgx_of_alloc(struct platform_device *pdev,
+					     const struct pvrsgx_of_soc *soc)
+{
+	struct device *dev = &pdev->dev;
+	struct pvrsgx_device *sdev;
+	int err, irq;
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return ERR_PTR(irq);
+	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (err)
+		return ERR_PTR(err);
+	dma_set_max_seg_size(dev, UINT_MAX);
+
+	sdev = soc->single && sgx544_bringup != SGX544_BRINGUP_FULL ? pvrsgx_alloc_hw_only(dev) :
+								      pvrsgx_alloc(dev);
+	if (IS_ERR(sdev))
+		return sdev;
+	sdev->family = soc->single ? pvrsgx_core_family_get_single(soc->core) :
+				     pvrsgx_core_family_get(soc->core);
+	sdev->irq = irq;
+	platform_set_drvdata(pdev, sdev);
+	return sdev;
 }
 
 static int pvrsgx_of_probe_ti(struct platform_device *pdev,
@@ -347,7 +455,7 @@ static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 	struct device *dev = &pdev->dev;
 	struct pvrsgx_device *sdev;
 	struct resource *res, win;
-	int err, irq;
+	int err;
 
 	/* Clocks and resets on the GPU node itself (non-TI parts) aren't handled yet. */
 	if (of_property_present(dev->of_node, "clocks") ||
@@ -361,28 +469,17 @@ static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 	}
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (!res || resource_size(res) < PVRSGX_REGS_MIN)
+	if (!res || resource_size(res) < (soc->single ? SGX544MP_WINDOW_SIZE : PVRSGX_REGS_MIN))
 		return -ENODEV;
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
-
-	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
-	if (err)
-		return err;
-	dma_set_max_seg_size(dev, UINT_MAX);
-
-	sdev = pvrsgx_alloc(dev);
+	sdev = pvrsgx_of_alloc(pdev, soc);
 	if (IS_ERR(sdev))
 		return PTR_ERR(sdev);
-	sdev->family = pvrsgx_core_family_get(soc->core);
 	if (sdev->family)
 		probe_heaps(sdev);
-	sdev->irq = irq;
-	platform_set_drvdata(pdev, sdev);
 
 	/* Map only the registers: nothing past them is named (OMAP3 maps 32 MiB). */
-	win = DEFINE_RES_MEM_NAMED(res->start, PVRSGX_REGS_MIN,
+	win = DEFINE_RES_MEM_NAMED(res->start,
+				   soc->single ? SGX544MP_WINDOW_SIZE : PVRSGX_REGS_MIN,
 				   PVRSGX_DRIVER_NAME);
 	sdev->regs = devm_ioremap_resource(dev, &win);
 	if (IS_ERR(sdev->regs))
@@ -396,6 +493,106 @@ static int pvrsgx_of_probe_ti(struct platform_device *pdev,
 	pm_runtime_put(dev->parent);
 	return err;
 }
+
+/*
+ * MediaTek MT8377: the GPU node has its own clocks and power domain, and its
+ * fetches cross a local arbiter (mediatek,larb) that has to be up with it. The
+ * node's reset is the whole MFG block's: left alone, as nothing here needs it.
+ */
+static int pvrsgx_of_probe_mt8377(struct platform_device *pdev,
+				  const struct pvrsgx_of_soc *soc)
+{
+	struct device *dev = &pdev->dev;
+	struct platform_device *larb;
+	struct pvrsgx_device *sdev;
+	struct device_node *np;
+	struct resource *res;
+	int err;
+
+	if (!dev->pm_domain)
+		return dev_err_probe(dev, -ENODEV, "no power domain; not touching the GPU\n");
+	np = of_parse_phandle(dev->of_node, "mediatek,larb", 0);
+	if (!np)
+		return dev_err_probe(dev, -EINVAL, "no local arbiter\n");
+	larb = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!larb)
+		return -EPROBE_DEFER;
+	err = 0;
+	if (!device_is_bound(&larb->dev))
+		err = -EPROBE_DEFER;
+	else if (!device_link_add(dev, &larb->dev, DL_FLAG_AUTOREMOVE_CONSUMER |
+				  DL_FLAG_PM_RUNTIME | DL_FLAG_RPM_ACTIVE))
+		err = -EINVAL;
+	put_device(&larb->dev);
+	if (err)
+		return dev_err_probe(dev, err, "linking the local arbiter\n");
+
+	sdev = pvrsgx_of_alloc(pdev, soc);
+	if (IS_ERR(sdev))
+		return PTR_ERR(sdev);
+	sdev->regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+	if (IS_ERR(sdev->regs))
+		return PTR_ERR(sdev->regs);
+	if (resource_size(res) < PVRSGX_REGS_MIN)
+		return -ENODEV;
+
+	err = devm_clk_bulk_get_all(dev, &sdev->soc.clks);
+	if (err <= 0)
+		return dev_err_probe(dev, err ?: -ENODEV, "getting the clocks\n");
+	sdev->soc.num_clks = err;
+	for (int i = 0; i < sdev->soc.num_clks; i++)
+		if (!strcmp(sdev->soc.clks[i].id, "core"))
+			sdev->soc.core_clk = sdev->soc.clks[i].clk;
+
+	err = pvrsgx_of_power_on(sdev);
+	if (err)
+		return dev_err_probe(dev, err, "switching the GPU clocks on\n");
+	err = pvrsgx_probe_common(sdev);
+	if (err)
+		pvrsgx_of_power_off(sdev);
+	return err;
+}
+
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+/*
+ * An emulated SGX544 (tools/sgxemu, QEMU's sgxemu device on the ARM virt
+ * machine): the whole MP window, one interrupt, no clocks, resets or power
+ * domain of its own, so power-up is a no-op and the microkernel path is the
+ * A31's. Its one-core profiles have no master; the driver takes the MP ones.
+ */
+static int pvrsgx_of_probe_emu(struct platform_device *pdev,
+			       const struct pvrsgx_of_soc *soc)
+{
+	struct device *dev = &pdev->dev;
+	struct pvrsgx_device *sdev;
+	struct resource *res;
+	void __iomem *regs;
+	u32 cores;
+
+	regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+	if (IS_ERR(regs))
+		return PTR_ERR(regs);
+	if (resource_size(res) < SGX544MP_WINDOW_SIZE)
+		return -ENODEV;
+	cores = FIELD_GET(SGX544_CR_MASTER_CORE_ID_CORES_MASK,
+			  readl(regs + SGX544_CR_MASTER_CORE_ID));
+	if (!cores)
+		return dev_err_probe(dev, -ENODEV,
+				     "emulated SGX544 with no master: not handled yet\n");
+	sdev = pvrsgx_of_alloc(pdev, soc);
+	if (IS_ERR(sdev))
+		return PTR_ERR(sdev);
+	sdev->regs = regs;
+	dev_info(dev, "emulated SGX%u\n", soc->core);
+	return pvrsgx_probe_common(sdev);
+}
+
+static const struct pvrsgx_of_soc pvrsgx_of_emu_sgx544 = {
+	.core = PVRSGX_CORE_SGX544,
+	.probe = pvrsgx_of_probe_emu,
+};
+#endif
 
 static int pvrsgx_of_probe(struct platform_device *pdev)
 {
@@ -446,14 +643,36 @@ static const struct pvrsgx_of_soc pvrsgx_of_ti_sgx530 = {
 	.probe = pvrsgx_of_probe_ti,
 };
 
+/*
+ * The OMAP4470's SGX544, one core. Its node is omap4.dtsi's, which says
+ * omap4430 and SGX540: the core ID register tells them apart, and an SGX540 is
+ * refused there.
+ */
+static const struct pvrsgx_of_soc pvrsgx_of_ti_sgx544 = {
+	.core = PVRSGX_CORE_SGX544,
+	.single = true,
+	.probe = pvrsgx_of_probe_ti,
+};
+
 static const struct pvrsgx_of_soc pvrsgx_of_sun6i_a31 = {
 	.core = PVRSGX_CORE_SGX544,
 	.probe = pvrsgx_of_probe_sun6i,
 };
 
+static const struct pvrsgx_of_soc pvrsgx_of_mt8377 = {
+	.core = PVRSGX_CORE_SGX531,
+	.probe = pvrsgx_of_probe_mt8377,
+};
+
 static const struct of_device_id pvrsgx_of_ids[] = {
 	{ .compatible = "allwinner,sun6i-a31-gpu", .data = &pvrsgx_of_sun6i_a31 },
+	{ .compatible = "ti,omap4470-gpu", .data = &pvrsgx_of_ti_sgx544 },
+	{ .compatible = "ti,omap4430-gpu", .data = &pvrsgx_of_ti_sgx544 },
 	{ .compatible = "img,powervr-sgx530", .data = &pvrsgx_of_ti_sgx530 },
+	{ .compatible = "mediatek,mt8377-gpu", .data = &pvrsgx_of_mt8377 },
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_EMU)
+	{ .compatible = "img,powervr-sgx544-emu", .data = &pvrsgx_of_emu_sgx544 },
+#endif
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pvrsgx_of_ids);

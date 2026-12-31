@@ -11,7 +11,7 @@ shared: every core runs it. Prints key=value lines for $GITHUB_OUTPUT: one per
 core, shared, and the two platform groups the build jobs follow:
 
     x86   sgx545, sgx535 or shared (the x86 kernel and Mesa builds)
-    arm   sgx530, sgx544 or shared (the ARM kernel and Mesa builds)
+    arm   sgx530, sgx531, sgx544 or shared (the ARM kernel and Mesa builds)
 """
 
 import argparse
@@ -20,9 +20,9 @@ import re
 import sys
 
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-CORES = ["sgx530", "sgx535", "sgx544", "sgx545"]
+CORES = ["sgx530", "sgx531", "sgx535", "sgx544", "sgx545"]
 X86 = ["sgx545", "sgx535"]
-ARM = ["sgx530", "sgx544"]
+ARM = ["sgx530", "sgx531", "sgx544"]
 # Paths that build nothing: neither a core's nor shared.
 DOCS = ["docs/**", "site/**", "**/*.md", ".github/labeler.yml", ".github/CODEOWNERS"]
 NOT_DOCS = ["docs/uapi/**", "docs/data/**"]
@@ -134,7 +134,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.selftest:
         return selftest(labeler_globs(a.labeler))
-    paths = [l.strip() for l in sys.stdin if l.strip()]
+    paths = [line.strip() for line in sys.stdin if line.strip()]
     out = classify(paths, labeler_globs(a.labeler))
     for k in CORES + ["shared", "x86", "arm"]:
         print("%s=%s" % (k, "true" if out[k] else "false"))

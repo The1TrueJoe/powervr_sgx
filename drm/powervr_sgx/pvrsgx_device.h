@@ -16,12 +16,14 @@
 #include <linux/mutex.h>
 #include <linux/pm_qos.h>
 #include <linux/spinlock.h>
+#include <linux/wait.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 #include <linux/xarray.h>
 
 #include "pvrsgx_cache.h"
 #include "pvrsgx_core.h"
+#include "pvrsgx_gputime.h"
 #include "pvrsgx_hw.h"
 
 /*
@@ -189,20 +191,28 @@ struct pvrsgx_device {
 	int irq;
 
 	/**
+	 * @hw_only: Bring-up of a core with no microkernel (the SGX544, with
+	 * pvrsgx_of.c's sgx544_bringup=1): every power-up resets it and sets up
+	 * its BIF and the host's events, and only debugfs reaches it.
+	 */
+	bool hw_only;
+	/** @power_ups: Power-ups of a @hw_only core since load (debugfs). */
+	u32 power_ups;
+	/**
 	 * @soc: On a device tree SoC whose GPU node has its own clocks and reset
 	 * (pvrsgx_of.c), those, switched with runtime PM; otherwise empty.
 	 */
 	struct pvrsgx_soc_power {
 		/** @soc.clks: The clocks, in the order they are enabled. */
 		struct clk_bulk_data *clks;
-		/** @soc.num_clks: How many. */
+		/** @soc.num_clks: How many; 0 when there is nothing to switch. */
 		int num_clks;
 		/**
 		 * @soc.core_clk: The core clock, whose rate the microkernel's timer
 		 * follows (pvrsgx_clock_read()), or NULL when there is none to read.
 		 */
 		struct clk *core_clk;
-		/** @soc.rst: The GPU's reset, or NULL when there is nothing to switch. */
+		/** @soc.rst: The GPU's reset, or NULL for none. */
 		struct reset_control *rst;
 		/** @soc.settle_us: Wait after the power domain is up, before the reset. */
 		u32 settle_us;
@@ -320,6 +330,11 @@ struct pvrsgx_device {
 	struct pvrsgx_overlap {
 		/** @ovl.mode: PVRSGX_OVL_* (pvrsgx_job.c). */
 		u32 mode;
+		/**
+		 * @ovl.one_list: The mode was picked by the image (sgx544_overlap=-1)
+		 * and is overlap: PBs take the one free list (sgx544_ovl_one_list=-1).
+		 */
+		bool one_list;
 		/**
 		 * @ovl.pending: The job whose TA stage has run and whose 3D stage
 		 * waits for the 3D before it to finish, or NULL. Under @done_lock.
@@ -525,6 +540,44 @@ struct pvrsgx_device {
 	 * display's latch, which no MSI of their own announced (debugfs).
 	 */
 	atomic_t irq_late;
+	/**
+	 * @ta_irq: The TA finish's host interrupt, for a TA pass's finish wait
+	 * that sleeps on it (pvrsgx_ta_irq_arm(), the ta_irq_wait parameter).
+	 */
+	struct {
+		/** @ta_irq.lock: Guards @armed and EVENT_HOST_ENABLE's TA_FINISHED bit. */
+		spinlock_t lock;
+		/** @ta_irq.wq: The waiter, woken by the interrupt. */
+		wait_queue_head_t wq;
+		/** @ta_irq.armed: TA_FINISHED is enabled to the host. */
+		bool armed;
+		/** @ta_irq.hit: The interrupt came, and cleared TA_FINISHED in bank 0. */
+		bool hit;
+		/** @ta_irq.count: TA finish interrupts taken (debugfs). */
+		atomic_t count;
+	} ta_irq;
+	/**
+	 * @timer: Bring-up: the host's event timer, run from debugfs on a
+	 * @hw_only core; the interrupt handler counts it and stops it.
+	 */
+	struct pvrsgx_event_timer {
+		/** @timer.left: Interrupts still to take before it stops; 0 when not armed. */
+		atomic_t left;
+		/** @timer.count: Timer interrupts taken since load. */
+		atomic_t count;
+		/** @timer.status: Bank 0's EVENT_STATUS at the first interrupt of the last run. */
+		u32 status;
+		/** @timer.status_after: EVENT_STATUS once the last run had stopped it. */
+		u32 status_after;
+		/** @timer.period: The last run's period, in core clocks. */
+		u32 period;
+		/** @timer.wanted: Interrupts the last run asked for. */
+		u32 wanted;
+		/** @timer.got: Interrupts it took. */
+		u32 got;
+		/** @timer.us: How long it ran. */
+		u32 us;
+	} timer;
 	/** @pm_pinned: Runtime PM is held active (single-context bring-up). */
 	bool pm_pinned;
 	/** @cpu_latency: The core's CPU latency limit while jobs are in flight. */
@@ -540,6 +593,8 @@ struct pvrsgx_device {
 		/** @cpu_latency.us: The limit, or 0 for none. */
 		u32 us;
 	} cpu_latency;
+	/** @gputime: Completed job timing samples for debugfs (pvrsgx_gputime.c). */
+	struct pvrsgx_gputime_ring gputime;
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_KUNIT_TEST)
 	/** @test_wr: KUnit only: sees every register write before it lands. */
 	void (*test_wr)(struct pvrsgx_device *sdev, u32 reg, u32 val);
@@ -581,6 +636,8 @@ static inline struct pvrsgx_file *to_pvrsgx_file(struct drm_file *file)
 {
 	return file->driver_priv;
 }
+
+void pvrsgx_ta_irq_arm(struct pvrsgx_device *sdev, bool on);
 
 static inline u32 sgx_rd(struct pvrsgx_device *sdev, u32 reg)
 {
@@ -683,9 +740,15 @@ void pvrsgx_share_fw_heaps(struct pvrsgx_device *sdev, struct pvrsgx_mmu *mmu);
 int pvrsgx_device_init(struct pvrsgx_device *sdev);
 void pvrsgx_device_prewarm(struct pvrsgx_device *sdev);
 void pvrsgx_device_unplug(struct pvrsgx_device *sdev);
+void pvrsgx_hw_reset(struct pvrsgx_device *sdev);
 void pvrsgx_bif_fault_log(struct pvrsgx_device *sdev, u32 client_pd);
+void pvrsgx_hw_start(struct pvrsgx_device *sdev);
+void pvrsgx_hw_stop(struct pvrsgx_device *sdev);
+void pvrsgx_hw_unplug(struct pvrsgx_device *sdev);
+void pvrsgx_event_timer_run(struct pvrsgx_device *sdev, u32 period, u32 n);
 void pvrsgx_irq_sync(struct pvrsgx_device *sdev);
 void pvrsgx_reset(struct pvrsgx_device *sdev, bool recovery);
+void pvrsgx_mp_power_up(struct pvrsgx_device *sdev);
 void pvrsgx_bif_dir_list0(struct pvrsgx_device *sdev, u32 pd);
 void pvrsgx_probe_list3d(struct pvrsgx_device *sdev, u32 list, u32 pd, bool bank0);
 u32 pvrsgx_reset_bif_value(struct pvrsgx_device *sdev, u32 i);

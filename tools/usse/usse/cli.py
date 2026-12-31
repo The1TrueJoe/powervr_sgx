@@ -16,6 +16,7 @@ emu and golden run inside a powervr_sgx checkout.
 """
 import argparse
 import difflib
+import glob
 import json
 import os
 import re
@@ -186,6 +187,14 @@ def listing(words, texts, isa, encoding, info=None):
             out.append(f".feature {h['features']:#x}")
         if h["core_rev"]:
             out.append(f".core_rev {h['core_rev']:#x}")
+    # a patch site in another bank than r: that bank holds the working
+    # registers (TEMP_BANK), so .patch takes it
+    for i in sorted(patches):
+        pi = parsed[i] if i < len(parsed) else None
+        m = pi and pi[1] == "limm" and pi[2] and re.fullmatch(r"([a-z]+)\d+", pi[2][0])
+        if m and m.group(1) != "r":
+            out.append(f'TEMP_BANK = "{m.group(1)}"')
+            break
     for i, n in sorted(entries.items()):
         out.append(f".entry {PROGRAM_NAMES.get(n, n)}, {labels[i]}")
     out.append("")
@@ -304,8 +313,9 @@ def cmd_emu(a):
     root = need_repo()
     if a.check:
         rc = 0
-        for t in ("test_emu.py", "test_sgx530.py"):
-            rc |= subprocess.run([sys.executable, os.path.join(root, "ukernel", t)]).returncode
+        for t in [os.path.join(root, "ukernel", "test_emu.py"),
+                  *sorted(glob.glob(os.path.join(glob.escape(root), "ukernel", "test_sgx*.py")))]:
+            rc |= subprocess.run([sys.executable, t]).returncode
         return rc
     if not a.file:
         raise UsseError("usse emu: give a .usse file, or --check")
@@ -624,7 +634,7 @@ def parser():
     s.add_argument("--steps", type=int, default=200000, metavar="N",
                    help="fail if the task has not ended after N instructions (default 200000)")
     s.add_argument("--check", action="store_true",
-                   help="run ukernel/test_emu.py and ukernel/test_sgx530.py")
+                   help="run ukernel/test_emu.py and every ukernel/test_sgx*.py")
     s.set_defaults(fn=cmd_emu)
 
     s = sub.add_parser("golden", epilog=GOLDEN_EX, formatter_class=argparse.RawDescriptionHelpFormatter, help="rebuild the microkernel and check its golden hash",

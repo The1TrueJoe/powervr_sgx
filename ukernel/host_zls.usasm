@@ -1,0 +1,16 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+; Host-tiled depth and stencil across transfers (ZLS), for the core files that have it
+; (sgx530, sgx531, sgx535): transfer command words 17-22, and the SGX545's constants
+; without its 0x480 = 0, which would turn it off again.
+        .table T3_CMD, append
+            0x480, 17
+            0x484, 18
+            0x488, 19
+            0x48c, 20
+            0x490, 21
+            0xcb0, 22
+        .endtable
+        .table T3_CONST
+            0x63c, 0
+            0x43c, 1
+        .endtable

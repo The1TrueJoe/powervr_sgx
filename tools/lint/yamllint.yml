@@ -1,0 +1,12 @@
+# yamllint settings for tools/lint/lint.sh yaml (the lint workflow).
+extends: default
+rules:
+  document-start: disable
+  line-length: disable
+  truthy:
+    check-keys: false
+  comments:
+    min-spaces-from-content: 1
+  indentation:
+    spaces: consistent
+    indent-sequences: whatever
