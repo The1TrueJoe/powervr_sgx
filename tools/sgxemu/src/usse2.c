@@ -3,8 +3,8 @@
 
 /*
  * The USSE2 subset the model runs: limm, the bitwise class, test,
- * imae and ima16, ld/st, br and lapc, nop [end], wdf, ldr/str, emit and
- * fa440700. Encodings are mesa/src/sgx/isa/sgx2.xml's; what each does is
+ * imae and ima16, ld/st, br and lapc, nop [end], wdf, ldr/str, emit,
+ * fa440700, the suspend word and the SLC wait. Encodings are mesa/src/sgx/isa/sgx2.xml's; what each does is
  * docs/porting/cores/usse2-isa.md's "Settled on the hardware" where the
  * hardware ran it, and marked "model:" where it is our reading.
  *
@@ -21,6 +21,7 @@
 /* fields: bit n of the 64-bit word, the low word being bits 0-31 */
 #define F(w, lo, hi)		((uint32_t)(((w) >> (lo)) & ((1ull << ((hi) - (lo) + 1)) - 1)))
 #define B(w, pos)		((uint32_t)(((w) >> (pos)) & 1))
+#define BIT64(pos)		(1ull << (pos))
 
 #define USSE_INSN_BYTES		8
 #define USSE_WORD_HIGH_SHIFT	32
@@ -45,28 +46,128 @@
 #define USSE_OTHER_LO			52
 #define USSE_OTHER_HI			53
 #define   USSE_OTHER_VAL		2
+/*
+ * The MOE-control group (h20-22 = 1, sgx2.xml smlsi): op h24-26; smlsi (op 2) a byte per
+ * operand, dst b24-31, src0 b16-23, src1 b8-15, src2 b0-7, each a signed increment unless
+ * its swizzle flag (h3 dst ... h0 src2) is set; lim0-2 h12-15, h8-11, h4-7; nosched h18.
+ */
+#define   USSE_SPECIAL_GROUP_VAL_MOE	1
+#define USSE_MOE_OP_LO			56
+#define USSE_MOE_OP_HI			58
+#define   USSE_MOE_OP_VAL_SMLSI		2
+#define USSE_SMLSI_BYTE_BITS		8
+#define USSE_SMLSI_SWIZZLE_LO		32
+#define USSE_SMLSI_SWIZZLE_HI		35
+#define USSE_SMLSI_LIMITS_LO		36
+#define USSE_SMLSI_LIMITS_HI		47
+#define USSE_SMLSI_ZERO_LO		48
+#define USSE_SMLSI_ZERO_HI		49
+#define USSE_SMLSI_NOSCHED_POS		50
+#define USSE_SMLSI_B51_POS		51
+#define USSE_SMLSI_B55_POS		55
 #define USSE_FLOW_OP_LO			38
 #define USSE_FLOW_OP_HI			40
 #define   USSE_FLOW_OP_VAL_BA		0
 #define   USSE_FLOW_OP_VAL_BR		1
 #define   USSE_FLOW_OP_VAL_LAPC		2
+/* setl and savl (hardware, sgx544-a31.md "setl and savl"): the link register as an
+ * instruction index from the code base; setl's source l7-13, savl's destination l21-27 */
+#define   USSE_FLOW_OP_VAL_SETL		3
+#define   USSE_FLOW_OP_VAL_SAVL		4
+#define USSE_LINK_SRC_LO		7
+#define USSE_LINK_SRC_HI		13
+#define USSE_LINK_DST_LO		21
+#define USSE_LINK_DST_HI		27
 #define   USSE_FLOW_OP_VAL_NOP		5
 #define USSE_OTHER_OP_LO		56
 #define USSE_OTHER_OP_HI		58
 #define   USSE_OTHER_OP_VAL_WDF		1
 #define   USSE_OTHER_OP_VAL_EMIT	3
 #define   USSE_OTHER_OP_VAL_LIMM	4
+#define   USSE_OTHER_OP_VAL_SLCWAIT	5
 #define   USSE_OTHER_OP_VAL_CREG	6
+/*
+ * The other group's op 5 with every other bit clear but h0 (0xfd200000, 0xfd200001):
+ * hardware (round 4): with no memory operation before it, or after a load and a wdf, the
+ * task goes on; after a store, or an ldr and a wdf, the task makes no further memory
+ * operation until the CPU writes the SLC command 0x4d2c (sgxemu_hw.h SGX544_CR_MASTER_SLC_FLUSH),
+ * then it goes on. A wait for the SLC's flush, then; a task's own str to 0x4d2c did not end
+ * it. model: done at once (the model's memory has no SLC)
+ */
+#define USSE_SLCWAIT_RAW		0xfd20000000000000ull
+#define USSE_SLCWAIT_H0_POS		32
 #define USSE_CREG_KIND_LO		32
 #define USSE_CREG_KIND_HI		51
+/*
+ * h0-19; the src2 slot's ext bit is h16 (0x10000), str's h19. Kind 0 is the ldr whose src2
+ * slot is a register (hardware, sgx544-a31.md "ldr with a register index"), 0x80000 the str
+ * whose src2 slot is (sgx544-a31.md "The core register store's forms"). h0 is the data
+ * return counter (DRC) of the load, and of idf; h17 with l30-31 = 2 makes str's data
+ * l7-13 an immediate.
+ */
+#define   USSE_CREG_KIND_VAL_LDR_REG	0x0
 #define   USSE_CREG_KIND_VAL_LDR	0x10000
 #define   USSE_CREG_KIND_VAL_STR	0x90000
-#define USSE_CREG_L29_LO		29
-#define USSE_CREG_L29_HI		31
-#define   USSE_CREG_L29_VAL		1
+#define   USSE_CREG_KIND_VAL_STR_REG	0x80000
+#define USSE_CREG_DRC_POS		32	/* h0 */
+/*
+ * h9-11: str's predicate, pred2 in h9-10 (1 p0 stored with p0 set and skipped with it
+ * clear, 5 skipped with p0 clear; h11 not settled); ldr ran whatever the field and p0
+ * held (hardware, round 4)
+ */
+#define USSE_CREG_PRED_LO		41
+#define USSE_CREG_PRED_HI		42
+#define USSE_CREG_PRED_H11_POS		43
+#define   USSE_CREG_KIND_PRED_MASK	GENMASK(USSE_CREG_PRED_H11_POS - USSE_CREG_KIND_LO, \
+						USSE_CREG_PRED_LO - USSE_CREG_KIND_LO)
+#define USSE_CREG_DATA_IMM_POS		49	/* h17 */
+#define   USSE_CREG_KIND_DRC_FLAG	BIT(USSE_CREG_DRC_POS - USSE_CREG_KIND_LO)
+#define   USSE_CREG_KIND_DATA_IMM_FLAG	BIT(USSE_CREG_DATA_IMM_POS - USSE_CREG_KIND_LO)
+#define USSE_CREG_DATA_LO		7
+#define USSE_CREG_DATA_HI		13
+#define USSE_CREG_DATA_BANK_LO		30
+#define USSE_CREG_DATA_BANK_HI		31
+#define   USSE_CREG_DATA_BANK_VAL_R	0
+#define   USSE_CREG_DATA_BANK_VAL_IMM	2
+#define USSE_CREG_BANK_LO		28	/* the src2 slot's bank; 2 with h16 an immediate */
+#define USSE_CREG_BANK_HI		29
+#define   USSE_CREG_BANK_VAL_IMM	2
+#define USSE_CREG_L30_LO		30
+#define USSE_CREG_L30_HI		31
+#define USSE_CREG_DST_LO		21
+#define USSE_CREG_DST_HI		27
+#define USSE_CREG_ZERO_LO		7	/* clear in the register-index form */
+#define USSE_CREG_ZERO_HI		20
+/*
+ * A load's h1: USSE1's cache-control bit. Hardware (sgx544-a31.md "The load's h1"): the
+ * load returns what the plain one does and does not go past the SLC, about six times
+ * slower in a polling loop; the model runs it as the plain load. A store's h1 changed nothing
+ * seen (hardware, sgx544-a31.md "A store with h1"): the model runs it as the plain store.
+ */
+#define USSE_LD_CACHE_POS		33
+/*
+ * h8 and h9 of a dword absolute ld or st write the base register back (hardware, round 4;
+ * sgx2-asm's preinc and postinc). With moe: the address is base + 4 off (h8) or the base
+ * (h9), and each iteration's base register gets 4 off. Without moe: the address is
+ * base + 4 (off + 1 + i) (h8, as the plain form) or base + 4 (off + i) (h9), and the last
+ * iteration's base register gets 4 times the count.
+ */
+#define USSE_LDST_PREINC_POS		40
+#define USSE_LDST_POSTINC_POS		41
+/* a dword absolute load's h0: its data return counter, DRC 1 (hardware, round 3) */
+#define USSE_LD_DRC_POS			32
 /* the whole words with no fields */
 #define USSE_WORD_FA440700_RAW		0xfa44070000000000ull
 #define USSE_WORD_IDF_PATH0_RAW		0xf820000000000000ull
+#define USSE_IDF_DRC_POS		32	/* idf's h0: its DRC (hardware, a wdf on DRC 1 returned) */
+/*
+ * The special group's word with h22, op 2, h19 and h23 (hardware, round 4, sgx544-a31.md
+ * "The suspend word"): the task starts again at its first instruction, at once and over
+ * and over (a KICK2 task of a load and two stores ran about 50,000 times in 100 ms), its
+ * temporaries kept; 0x0b10 does not count the runs, and a limited task is not stopped by
+ * the ten operations. The register-write request round 3 read in sa44-46 was not served.
+ */
+#define USSE_WORD_SUSPEND_RAW		0xfac8000000000000ull
 /* phas.i: h20-22 = 4 with h18 (end) set; h19 marks the last phase (sgx2.xml #phas-i) */
 #define USSE_PHAS_GROUP_LO		52
 #define USSE_PHAS_GROUP_HI		54
@@ -118,22 +219,53 @@
 #define USSE_SKIPINV_POS		55
 #define USSE_PAIR_REGS			2
 #define USSE_G16_NUM			80	/* special register g16, c/g bank 0x50 */
+/* g16, g17, g21 and g22 in an EDM task (hardware, sgx544-a31.md "The special registers in an
+ * EDM task"): g21 0x1f in an event task, 0x1e in an emitted one; the others 0 */
+#define USSE_G17_NUM			81
+#define USSE_G21_NUM			85
+#define USSE_G22_NUM			86
+#define USSE_G21_EVENT_RAW		0x1f
+#define USSE_G21_EMITTED_RAW		0x1e
 #define USSE_G16_CCW_SHIFT		0
 #define USSE_G16_CCW_FLAG		BIT(USSE_G16_CCW_SHIFT)	/* a field that counts pairs names r(2n) */
 /* emit: lo bits 21-25 name the unit (sgx544_words.h SGX544_EMIT_LO_L_MASK) */
 #define USSE_EMIT_L_LO			21
 #define USSE_EMIT_L_HI			25
+/*
+ * emit.t2 (the PDS start), hardware round 3: its three fields count temporaries in pairs
+ * (the control word in r(2 s0), the program's address >> 4 in r(2 s1), and a word in
+ * r(2 s2) that reaches the program as in0 = its b0-23 and in2 = its b24-31); h7 makes the
+ * program's DOUTD load the core's secondaries
+ */
+#define USSE_EMIT_PAIR_REGS		2
+#define USSE_EMIT_SA_POS		39
 
 /* operand banks, a 10-bit source = num | bank << 7 (sgx2.xml #src) */
 enum usse_bank {
 	BANK_R, BANK_O, BANK_PA, BANK_SA, BANK_IX, BANK_C, BANK_IMM, BANK_I,
 	BANK_NONE,
+	BANK_IDX,		/* the index registers, as a destination */
 };
-/* destination banks (sgx2.xml #dst) differ: 3 ix, 4 sa */
+/* destination banks (sgx2.xml #dst) differ: 3 indexed, 4 sa, 6 the index registers */
 #define USSE_DST_BANK_VAL_R		0
 #define USSE_DST_BANK_VAL_O		1
 #define USSE_DST_BANK_VAL_PA		2
+#define USSE_DST_BANK_VAL_IX		3
 #define USSE_DST_BANK_VAL_SA		4
+#define USSE_DST_BANK_VAL_IDX		6
+/*
+ * An indexed operand (source bank 4, destination bank 3), hardware round 4: its number's
+ * b5-6 pick the bank (3 sa, the one tried; model: 0 r, 1 o, 2 pa as testmask's) and b0-4
+ * are an offset 0-31 added to the second index register's value. Destination bank 6
+ * number 1 writes that register, number 0 the first, which no indexed read was seen to use.
+ */
+#define USSE_IX_OFF_MASK		GENMASK(4, 0)
+#define USSE_IX_BANK_MASK		GENMASK(6, 5)
+#define   USSE_IX_BANK_VAL_R		0
+#define   USSE_IX_BANK_VAL_O		1
+#define   USSE_IX_BANK_VAL_PA		2
+#define   USSE_IX_BANK_VAL_SA		3
+#define USSE_IX_READ_REG		1
 /* src0 (9 bits: num | bank << 7): 0 r, 1 pa, 2 o, 3 sa */
 #define USSE_SRC0_BANK_VAL_R		0
 #define USSE_SRC0_BANK_VAL_PA		1
@@ -143,7 +275,9 @@ enum usse_bank {
 #define USSE_INT_SKIPINV_POS		55
 #define USSE_INT_NOSCHED_POS		54
 /* ima32 (sgx2.xml ima32): src0's extension h15, hi h4-6, S2NEG h7, negp h8, sgn h9,
- * cin h10-11; src1 is its low 16 bits (hardware, usse2-isa.md) */
+ * cin h10-11; src1 is its low 16 bits (hardware, usse2-isa.md), or with h20 its high 16
+ * bits and the product shifted up 16 (hardware, round 4: the plain form and the h20 form
+ * added give the 32 x 32 product's low word) */
 #define USSE_IMA32_S0E_POS		47
 #define USSE_IMA32_B35_POS		35
 #define USSE_IMA32_HI_LO		36
@@ -155,8 +289,9 @@ enum usse_bank {
 #define USSE_IMA32_CIN_HI		43
 #define USSE_IMA32_RPT_LO		44
 #define USSE_IMA32_RPT_HI		46
-#define USSE_IMA32_ZERO_LO		52
-#define USSE_IMA32_ZERO_HI		53
+#define USSE_IMA32_SRC1_HI_POS		52
+#define USSE_IMA32_B53_POS		53
+#define USSE_IMA32_HALF_SHIFT		16
 #define USSE_IMA32_B56_POS		56
 #define USSE_BITWISE_IMM_BANK_RAW	2	/* S2B == 2 with S2E: the 16-bit immediate */
 
@@ -276,11 +411,12 @@ enum usse_bank {
 #define EMIT_TGT_VAL_T1			1	/* the TA: a state block or a vertex's outputs */
 #define EMIT_TGT_VAL_T2			2
 #define EMIT_PDS_ADDR_SHIFT		4
-/* emit's control word: b24 limits the task (usse2-isa.md "Settled on the hardware", emit) */
-#define EMIT_CTRL_LIMITED_SHIFT		24
-#define EMIT_CTRL_LIMITED_FLAG		BIT(EMIT_CTRL_LIMITED_SHIFT)
-/* a limited task's memory operations (sgx544-a31.md "Ten memory operations per event task") */
-#define USSE_LIMITED_MEM_OPS		10
+/*
+ * emit's control word: b23 up the emitted program's data rows of 16 bytes, its code after
+ * them (hardware: 0 to 4 rows seen; sgx544-a31.md "The emit's control word")
+ */
+#define EMIT_CTRL_DATA_ROWS_MASK	GENMASK(31, 23)
+#define EMIT_PDS_ROW_WORDS		4
 #define USSE_BR_TARGET_BITS		20
 #define USSE_SIGN16_SHIFT		15
 #define USSE_SIGN32_SHIFT		31
@@ -295,8 +431,9 @@ enum usse_bank {
 enum kind {
 	K_UNKNOWN, K_LIMM, K_BITWISE, K_TEST, K_TESTMASK, K_IMAE, K_IMA16, K_IMA32, K_LD, K_ST,
 	K_BR, K_BA, K_LAPC, K_NOP, K_WDF, K_IDF, K_LDR, K_STR, K_EMIT, K_FA44, K_PHAS_END,
-	K_PHAS, K_ATST8,
+	K_PHAS, K_SMLSI, K_SETL, K_SAVL, K_SUSPEND, K_SLCWAIT, K_ATST8,
 };
+#define K_KINDS				(K_ATST8 + 1)	/* K_ATST8 stays last */
 
 enum bw_op { BW_AND, BW_OR, BW_XOR, BW_SHL, BW_ROL, BW_SHR, BW_ASR, BW_NONE };
 
@@ -314,6 +451,11 @@ struct insn {
 	int32_t target;
 	unsigned int alu, cond, pdst, rpt, t2, rot, eimm, tgt;
 	bool has_dst, inv, sgn, s2neg, moe, link, end, f12, f13;
+	bool ldr_reg;			/* ldr: the index is s2's value, not imm */
+	bool ldcache;			/* ld: h1 (USSE_LD_CACHE_POS), sgx2-asm's f2_2 */
+	bool preinc, postinc;		/* ld/st: h8, h9 (USSE_LDST_PREINC_POS) */
+	int8_t moe_inc[SGXEMU_MOE_OPERANDS];	/* smlsi: dst, src0, src1, src2 */
+	bool moe_unmodeled;		/* smlsi: a swizzle or a limit */
 	bool skipinv, nosched, syncs, f2_26, f3_5, texf32;
 	unsigned int drc;
 	unsigned int emit_l;		/* emit: lo bits 21-25, the unit and its form */
@@ -339,6 +481,10 @@ static struct opnd dst10(uint32_t n, uint32_t b, uint32_t e)
 		return (struct opnd){ BANK_PA, n };
 	case USSE_DST_BANK_VAL_SA:
 		return (struct opnd){ BANK_SA, n };
+	case USSE_DST_BANK_VAL_IX:
+		return (struct opnd){ BANK_IX, n };
+	case USSE_DST_BANK_VAL_IDX:
+		return (struct opnd){ BANK_IDX, n };
 	}
 	return (struct opnd){ BANK_NONE, n };
 }
@@ -387,6 +533,20 @@ static void decode_flow(uint64_t w, struct insn *in)
 		in->k = K_LAPC;
 		in->pred = F(w, 56, 58);
 		return;
+	case USSE_FLOW_OP_VAL_SETL:
+		if (F(w, 0, USSE_LINK_SRC_LO - 1) || F(w, USSE_LINK_SRC_HI + 1, 37) || F(w, 41, 55))
+			return;
+		in->k = K_SETL;
+		in->pred = F(w, 56, 58);
+		in->s1 = (struct opnd){ BANK_R, F(w, USSE_LINK_SRC_LO, USSE_LINK_SRC_HI) };
+		return;
+	case USSE_FLOW_OP_VAL_SAVL:
+		if (F(w, 0, USSE_LINK_DST_LO - 1) || F(w, USSE_LINK_DST_HI + 1, 37) || F(w, 41, 55))
+			return;
+		in->k = K_SAVL;
+		in->pred = F(w, 56, 58);
+		in->d = (struct opnd){ BANK_R, F(w, USSE_LINK_DST_LO, USSE_LINK_DST_HI) };
+		return;
 	case USSE_FLOW_OP_VAL_NOP:
 		if (F(w, 2, 37) || F(w, 41, 42) || F(w, 44, 49) || B(w, 51) || F(w, 56, 58))
 			return;
@@ -422,21 +582,60 @@ static void decode_other(uint64_t w, struct insn *in)
 		in->d = dst10(F(w, 21, 27), F(w, 32, 33), B(w, 51));
 		in->imm = F(w, 0, 20) | F(w, 36, 40) << 21 | F(w, 44, 49) << 26;
 		return;
-	case USSE_OTHER_OP_VAL_CREG:
-		if (F(w, USSE_CREG_L29_LO, USSE_CREG_L29_HI) != USSE_CREG_L29_VAL || F(w, 54, 55))
+	case USSE_OTHER_OP_VAL_CREG: {
+		uint32_t kind = F(w, USSE_CREG_KIND_LO, USSE_CREG_KIND_HI) &
+				~(USSE_CREG_KIND_DRC_FLAG | USSE_CREG_KIND_PRED_MASK);
+		bool data_imm = kind & USSE_CREG_KIND_DATA_IMM_FLAG;
+
+		if (F(w, 54, 55))
+			return;
+		in->drc = B(w, USSE_CREG_DRC_POS);
+		kind &= ~USSE_CREG_KIND_DATA_IMM_FLAG;
+		/* str's data: r(l7-13), or with h17 and l30-31 = 2 the immediate l7-13 */
+		if (kind == USSE_CREG_KIND_VAL_STR || kind == USSE_CREG_KIND_VAL_STR_REG) {
+			if (F(w, USSE_CREG_DATA_BANK_LO, USSE_CREG_DATA_BANK_HI) !=
+				    (data_imm ? USSE_CREG_DATA_BANK_VAL_IMM : USSE_CREG_DATA_BANK_VAL_R) || F(w, 21, 27))
+				return;
+			in->s1 = (struct opnd){ data_imm ? BANK_IMM : BANK_R,
+						F(w, USSE_CREG_DATA_LO, USSE_CREG_DATA_HI) };
+			if (kind == USSE_CREG_KIND_VAL_STR_REG) {
+				/* the index is a register's value; l14-20 are not read (hardware) */
+				in->s2 = src10(F(w, 0, 6), F(w, USSE_CREG_BANK_LO, USSE_CREG_BANK_HI), 0);
+				if (in->s2.bank != BANK_R && in->s2.bank != BANK_PA)
+					return;
+				in->ldr_reg = true;
+			} else {
+				if (F(w, USSE_CREG_BANK_LO, USSE_CREG_BANK_HI) != USSE_CREG_BANK_VAL_IMM)
+					return;
+				in->imm = F(w, 0, 6) | F(w, 14, 20) << 7;
+			}
+			in->pred = pred2(F(w, USSE_CREG_PRED_LO, USSE_CREG_PRED_HI));
+			in->k = K_STR;
+			return;
+		}
+		if (data_imm || F(w, USSE_CREG_L30_LO, USSE_CREG_L30_HI))
+			return;
+		/* hardware: the destination is l21-27, one register each (sgx544-a31.md) */
+		if (kind == USSE_CREG_KIND_VAL_LDR_REG &&
+		    !F(w, USSE_CREG_ZERO_LO, USSE_CREG_ZERO_HI)) {
+			/* the src2 slot a register: its value is the word index (hardware, r and pa) */
+			in->s2 = src10(F(w, 0, 6), F(w, USSE_CREG_BANK_LO, USSE_CREG_BANK_HI), 0);
+			if (in->s2.bank != BANK_R && in->s2.bank != BANK_PA)
+				return;
+			in->k = K_LDR;
+			in->ldr_reg = true;
+			in->d = (struct opnd){ BANK_R, F(w, USSE_CREG_DST_LO, USSE_CREG_DST_HI) };
+			return;
+		}
+		if (F(w, USSE_CREG_BANK_LO, USSE_CREG_BANK_HI) != USSE_CREG_BANK_VAL_IMM)
 			return;
 		in->imm = F(w, 0, 6) | F(w, 14, 20) << 7;
-		if (F(w, USSE_CREG_KIND_LO, USSE_CREG_KIND_HI) == USSE_CREG_KIND_VAL_LDR &&
-		    !F(w, 7, 13) && !B(w, 21)) {
+		if (kind == USSE_CREG_KIND_VAL_LDR && !F(w, 7, 13)) {
 			in->k = K_LDR;
-			/* hardware: the destination field counts register pairs */
-			in->d = (struct opnd){ BANK_R, F(w, 22, 28) << 1 };
-		} else if (F(w, USSE_CREG_KIND_LO, USSE_CREG_KIND_HI) == USSE_CREG_KIND_VAL_STR &&
-			   !F(w, 21, 28)) {
-			in->k = K_STR;
-			in->s1 = (struct opnd){ BANK_R, F(w, 7, 13) };
+			in->d = (struct opnd){ BANK_R, F(w, USSE_CREG_DST_LO, USSE_CREG_DST_HI) };
 		}
 		return;
+	}
 	case USSE_OTHER_OP_VAL_EMIT:
 		if (F(w, 32, 33) || F(w, 41, 43))
 			return;
@@ -454,6 +653,23 @@ static void decode_other(uint64_t w, struct insn *in)
 	}
 }
 
+static void decode_moe(uint64_t w, struct insn *in)
+{
+	if (F(w, USSE_MOE_OP_LO, USSE_MOE_OP_HI) != USSE_MOE_OP_VAL_SMLSI ||
+	    F(w, USSE_SMLSI_ZERO_LO, USSE_SMLSI_ZERO_HI) || B(w, USSE_SMLSI_B51_POS) ||
+	    B(w, USSE_SMLSI_B55_POS))
+		return;
+	in->k = K_SMLSI;
+	for (unsigned int k = 0; k < SGXEMU_MOE_OPERANDS; k++) {
+		unsigned int lo = (SGXEMU_MOE_OPERANDS - 1 - k) * USSE_SMLSI_BYTE_BITS;
+
+		in->moe_inc[k] = (int8_t)F(w, lo, lo + USSE_SMLSI_BYTE_BITS - 1);
+	}
+	in->moe_unmodeled = F(w, USSE_SMLSI_SWIZZLE_LO, USSE_SMLSI_SWIZZLE_HI) ||
+			     F(w, USSE_SMLSI_LIMITS_LO, USSE_SMLSI_LIMITS_HI);
+	in->nosched = B(w, USSE_SMLSI_NOSCHED_POS);
+}
+
 static void decode(uint64_t w, struct insn *in)
 {
 	unsigned int cls = F(w, USSE_CLASS_LO, USSE_CLASS_HI);
@@ -464,8 +680,18 @@ static void decode(uint64_t w, struct insn *in)
 		in->k = K_FA44;
 		return;
 	}
-	if (w == USSE_WORD_IDF_PATH0_RAW) {
+	if ((w & ~BIT64(USSE_IDF_DRC_POS)) == USSE_WORD_IDF_PATH0_RAW) {
 		in->k = K_IDF;
+		in->drc = B(w, USSE_IDF_DRC_POS);
+		return;
+	}
+	if (w == USSE_WORD_SUSPEND_RAW) {
+		in->k = K_SUSPEND;
+		return;
+	}
+	if ((w & ~BIT64(USSE_SLCWAIT_H0_POS)) == USSE_SLCWAIT_RAW) {
+		in->k = K_SLCWAIT;
+		in->drc = B(w, USSE_SLCWAIT_H0_POS);
 		return;
 	}
 	switch (cls) {
@@ -483,7 +709,9 @@ static void decode(uint64_t w, struct insn *in)
 		in->rpt = F(w, 44, 47);
 		in->end = B(w, USSE_END_POS);
 		in->skipinv = B(w, USSE_SKIPINV_POS);
-		if (in->bw == BW_NONE || B(w, 34) || B(w, 52) || B(w, 53))
+		/* h21 (b53) changes nothing seen: the count and the results of a
+		 * repeated OR matched those without it (round 5, C 2026-12-26 on the S4 and the A31) */
+		if (in->bw == BW_NONE || B(w, 34) || B(w, 52))
 			return;
 		if (in->s2.bank == BANK_IMM)
 			in->s2.num = F(w, 0, 6) | F(w, 14, 20) << 7 | F(w, 36, 37) << 14;
@@ -579,8 +807,9 @@ static void decode(uint64_t w, struct insn *in)
 		if (B(w, 50) || B(w, USSE_INT_NOSCHED_POS) || B(w, USSE_IMA32_B35_POS) ||
 		    F(w, USSE_IMA32_HI_LO, USSE_IMA32_HI_HI) || B(w, USSE_IMA32_NEGP_POS) ||
 		    F(w, USSE_IMA32_CIN_LO, USSE_IMA32_CIN_HI) ||
-		    F(w, USSE_IMA32_ZERO_LO, USSE_IMA32_ZERO_HI) || B(w, USSE_IMA32_B56_POS))
+		    B(w, USSE_IMA32_B53_POS) || B(w, USSE_IMA32_B56_POS))
 			return;
+		in->f12 = B(w, USSE_IMA32_SRC1_HI_POS);
 		in->k = K_IMA32;
 		return;
 	case USSE_CLASS_VAL_LD:
@@ -592,15 +821,20 @@ static void decode(uint64_t w, struct insn *in)
 		in->moe = B(w, 53);
 		/* skipinv (h23, ISA.md "hw 1d") changes nothing for a task the model runs */
 		in->skipinv = B(w, USSE_SKIPINV_POS);
-		/* only the dword, absolute-mode, plain form */
-		if (B(w, 33) || B(w, 35) || B(w, 38) || F(w, 40, 41) || B(w, 51) || B(w, 52) ||
-		    F(w, 36, 37) != LD_SIZE_VAL_D || F(w, 42, 43) != LD_AM_VAL_A)
+		/* only the dword, absolute-mode, plain form; h1 (USSE_LD_CACHE_POS) either way */
+		in->ldcache = B(w, USSE_LD_CACHE_POS);
+		in->preinc = B(w, USSE_LDST_PREINC_POS);
+		in->postinc = B(w, USSE_LDST_POSTINC_POS);
+		if (B(w, 35) || B(w, 38) || (in->preinc && in->postinc) ||
+		    B(w, 51) || B(w, 52) || F(w, 36, 37) != LD_SIZE_VAL_D || F(w, 42, 43) != LD_AM_VAL_A)
 			return;
 		if (cls == USSE_CLASS_VAL_LD) {
 			in->d = (struct opnd){ B(w, 39) ? BANK_PA : BANK_R, F(w, 21, 27) };
-			if (B(w, 32) || F(w, 0, 6) || F(w, 28, 29) != USSE_BITWISE_IMM_BANK_RAW ||
+			if (F(w, 0, 6) || F(w, 28, 29) != USSE_BITWISE_IMM_BANK_RAW ||
 			    !B(w, 48) || B(w, 54))
 				return;
+			/* model: the load is done at once, whichever counter a wdf waits on */
+			in->drc = B(w, USSE_LD_DRC_POS);
 			in->k = K_LD;
 		} else {
 			in->s2 = src10(F(w, 0, 6), F(w, 28, 29), B(w, 48));
@@ -649,6 +883,8 @@ static void decode(uint64_t w, struct insn *in)
 		}
 		if (F(w, USSE_SPECIAL_GROUP_LO, USSE_SPECIAL_GROUP_HI) == USSE_SPECIAL_GROUP_VAL_FLOW)
 			decode_flow(w, in);
+		else if (F(w, USSE_SPECIAL_GROUP_LO, USSE_SPECIAL_GROUP_HI) == USSE_SPECIAL_GROUP_VAL_MOE)
+			decode_moe(w, in);
 		else if (F(w, USSE_OTHER_LO, USSE_OTHER_HI) == USSE_OTHER_VAL)
 			decode_other(w, in);
 		return;
@@ -663,7 +899,7 @@ static const char *const pred_text[] = {
 
 static const char *opnd_text(char *b, size_t n, struct opnd o)
 {
-	static const char *const bank[] = { "r", "o", "pa", "sa", "ix", "c", "#", "i", "?" };
+	static const char *const bank[] = { "r", "o", "pa", "sa", "ix", "c", "#", "i", "?", "idx" };
 
 	snprintf(b, n, "%s%u", bank[o.bank], o.num);
 	return b;
@@ -993,6 +1229,8 @@ int sgxemu_usse2_format(uint32_t lo, uint32_t hi, char *buf, size_t len)
 			flags_add(fl, sizeof(fl), " skipinv", 0);
 		if (in.rpt)
 			flags_add(fl, sizeof(fl), " rpt=%u", in.rpt + 1);
+		if (in.k == K_IMA32 && in.f12)
+			flags_add(fl, sizeof(fl), " s1hi", 0);
 		if (in.t2 == IMAE_T2_VAL_U32)
 			flags_add(fl, sizeof(fl), " t2=u32", 0);
 		else if (in.t2 == IMAE_T2_VAL_S16)
@@ -1011,6 +1249,14 @@ int sgxemu_usse2_format(uint32_t lo, uint32_t hi, char *buf, size_t len)
 			flags_add(fl, sizeof(fl), " skipinv", 0);
 		if (in.moe)
 			flags_add(fl, sizeof(fl), " moe", 0);
+		if (in.ldcache)
+			flags_add(fl, sizeof(fl), " f2_2", 0);
+		if (in.preinc)
+			flags_add(fl, sizeof(fl), " preinc", 0);
+		if (in.postinc)
+			flags_add(fl, sizeof(fl), " postinc", 0);
+		if (in.drc)
+			flags_add(fl, sizeof(fl), " drc=%u", in.drc);
 		if (in.rpt)
 			flags_add(fl, sizeof(fl), " rpt=%u", in.rpt + 1);
 		opnd_text(b, sizeof(b), in.s0);
@@ -1046,10 +1292,37 @@ int sgxemu_usse2_format(uint32_t lo, uint32_t hi, char *buf, size_t len)
 		if (in.texf32)
 			flags_add(fl, sizeof(fl), " texf32", 0);
 		return snprintf(buf, len, "wdf" FLAGS_FMT, FLAGS_ARGS(fl));
+	case K_SMLSI:
+		if (in.nosched)
+			flags_add(fl, sizeof(fl), " nosched", 0);
+		if (in.moe_unmodeled)
+			flags_add(fl, sizeof(fl), " swizzle/lim", 0);
+		return snprintf(buf, len, "smlsi #%d, #%d, #%d, #%d" FLAGS_FMT, in.moe_inc[0],
+				in.moe_inc[1], in.moe_inc[2], in.moe_inc[3], FLAGS_ARGS(fl));
 	case K_LDR:
-		return snprintf(buf, len, "ldr r%u, #%u", in.d.num, in.imm);
+		if (in.drc)
+			flags_add(fl, sizeof(fl), " drc1", 0);
+		if (in.ldr_reg)
+			return snprintf(buf, len, "ldr r%u, %s" FLAGS_FMT, in.d.num,
+					opnd_text(a, sizeof(a), in.s2), FLAGS_ARGS(fl));
+		return snprintf(buf, len, "ldr r%u, #%u" FLAGS_FMT, in.d.num, in.imm, FLAGS_ARGS(fl));
 	case K_STR:
-		return snprintf(buf, len, "str #%u, r%u", in.imm, in.s1.num);
+		if (in.drc)
+			flags_add(fl, sizeof(fl), " drc1", 0);
+		if (in.ldr_reg)
+			opnd_text(a, sizeof(a), in.s2);
+		else
+			snprintf(a, sizeof(a), "#%u", in.imm);
+		return snprintf(buf, len, "%sstr %s, %s" FLAGS_FMT, pred_text[in.pred], a,
+				opnd_text(b, sizeof(b), in.s1), FLAGS_ARGS(fl));
+	case K_SETL:
+		return snprintf(buf, len, "%ssetl %s", pred_text[in.pred], opnd_text(a, sizeof(a), in.s1));
+	case K_SAVL:
+		return snprintf(buf, len, "%ssavl %s", pred_text[in.pred], opnd_text(a, sizeof(a), in.d));
+	case K_SUSPEND:
+		return snprintf(buf, len, "suspend");
+	case K_SLCWAIT:
+		return snprintf(buf, len, "slcwait%s", in.drc ? " [h0]" : "");
 	case K_EMIT:
 		if (in.end)
 			flags_add(fl, sizeof(fl), " end", 0);
@@ -1084,6 +1357,26 @@ int sgxemu_usse2_format(uint32_t lo, uint32_t hi, char *buf, size_t len)
 
 /* ---- execution ---------------------------------------------------------- */
 
+/*
+ * An indexed operand's register (USSE_IX_*): its bank and number, or false when the index
+ * register has not been written since power-on (model: it reads 0 and a write is dropped)
+ */
+static bool ix_resolve(const struct sgxemu *e, const struct sgxemu_task *t, uint32_t num,
+		       enum usse_bank *bank, uint32_t *n)
+{
+	static const enum usse_bank banks[] = {
+		[USSE_IX_BANK_VAL_R] = BANK_R, [USSE_IX_BANK_VAL_O] = BANK_O,
+		[USSE_IX_BANK_VAL_PA] = BANK_PA, [USSE_IX_BANK_VAL_SA] = BANK_SA,
+	};
+	uint32_t idx = e->idx[t->core][USSE_IX_READ_REG];
+
+	if (idx == SGXEMU_IDX_POWER_ON_RAW)
+		return false;
+	*bank = banks[FIELD_GET(USSE_IX_BANK_MASK, num)];
+	*n = idx + FIELD_GET(USSE_IX_OFF_MASK, num);
+	return true;
+}
+
 static bool rd(struct sgxemu *e, struct sgxemu_task *t, struct opnd o, uint32_t *v)
 {
 	switch (o.bank) {
@@ -1099,6 +1392,15 @@ static bool rd(struct sgxemu *e, struct sgxemu_task *t, struct opnd o, uint32_t 
 	case BANK_SA:
 		*v = e->sa[t->core][o.num % USSE_TEMPS];
 		return true;
+	case BANK_IX: {
+		struct opnd x;
+
+		if (!ix_resolve(e, t, o.num, &x.bank, &x.num)) {
+			*v = 0;
+			return true;
+		}
+		return rd(e, t, x, v);
+	}
 	case BANK_IMM:
 		*v = o.num;
 		return true;
@@ -1108,6 +1410,20 @@ static bool rd(struct sgxemu *e, struct sgxemu_task *t, struct opnd o, uint32_t 
 		 * settle it for the SGX544 (docs/porting/sgx544-emulator.md, "The facing
 		 * sense"); ISA.md "Fragment shaders" has an SGX545 capture's opposite
 		 * reading. The rest of the constant bank is not modeled here */
+		if (!t->pix && !t->ta) {
+			/* an EDM task's (see USSE_G21_NUM) */
+			switch (o.num) {
+			case USSE_G21_NUM:
+				*v = t->event ? USSE_G21_EVENT_RAW : USSE_G21_EMITTED_RAW;
+				return true;
+			case USSE_G16_NUM:
+			case USSE_G17_NUM:
+			case USSE_G22_NUM:
+				*v = 0;
+				return true;
+			}
+			return false;
+		}
 		if (o.num != USSE_G16_NUM || !t->pix)
 			return false;
 		*v = t->clockwise ? 0 : USSE_G16_CCW_FLAG;
@@ -1133,7 +1449,21 @@ static bool wr(struct sgxemu *e, struct sgxemu_task *t, struct opnd o, uint32_t 
 		t->dirty |= sgxemu_task_dirty_pa(o.num % USSE_TEMPS);
 		return true;
 	case BANK_SA:
+		if (sgxemu_sa_write_dropped(e, t))
+			return true;
 		e->sa[t->core][o.num % USSE_TEMPS] = v;
+		return true;
+	case BANK_IX: {
+		struct opnd x;
+
+		if (!ix_resolve(e, t, o.num, &x.bank, &x.num))
+			return true;
+		return wr(e, t, x, v);
+	}
+	case BANK_IDX:
+		if (o.num >= SGXEMU_IDX_REGS)
+			return false;
+		e->idx[t->core][o.num] = v;
 		return true;
 	default:
 		return false;
@@ -1219,6 +1549,7 @@ void sgxemu_usse_start(struct sgxemu *e, unsigned int core, uint32_t pc, bool ev
 	t->core = core;
 	t->event = event;
 	t->limited = limited;
+	t->entry = pc;
 	if (npa > USSE_TEMPS)
 		npa = USSE_TEMPS;
 	if (npa)
@@ -1257,10 +1588,19 @@ static enum sgxemu_req task_req(const struct sgxemu_task *t)
 	return t->pix ? SGXEMU_REQ_3D : t->ta ? SGXEMU_REQ_TA : SGXEMU_REQ_EDM;
 }
 
+/*
+ * Hardware (round 4): limited tasks share ten memory operations between resets, not ten
+ * each (round 1's reading): timer tasks of one, two and four stores ran ten, five and two
+ * times, and KICK2 tasks of six stores landed six, then four, then none. The eleventh
+ * stalls its task.
+ */
 static bool mem_op(struct sgxemu *e, struct sgxemu_task *t)
 {
-	if (t->limited && t->mem_ops >= USSE_LIMITED_MEM_OPS)
-		return stall(e, t, "the eleventh memory operation of a limited task");
+	if (t->limited) {
+		if (e->limited_ops >= SGXEMU_LIMITED_MEM_OPS)
+			return stall(e, t, "the eleventh memory operation of limited tasks since the reset");
+		e->limited_ops++;
+	}
 	t->mem_ops++;
 	return true;
 }
@@ -1393,7 +1733,8 @@ static bool testmask_write(struct sgxemu *e, struct sgxemu_task *t, uint32_t raw
 		t->dirty |= sgxemu_task_dirty_pa(num % USSE_TEMPS);
 		return true;
 	case 4:
-		e->sa[t->core][num % USSE_TEMPS] = v;
+		if (!sgxemu_sa_write_dropped(e, t))
+			e->sa[t->core][num % USSE_TEMPS] = v;
 		return true;
 	}
 	return stall(e, t, "testmask destination bank");
@@ -1475,8 +1816,12 @@ static bool integer(struct sgxemu *e, struct sgxemu_task *t, const struct insn *
 			return stall(e, t, "integer source bank");
 		if (in->k == K_IMA32) {
 			/* hardware: src0 x (src1's low half, zero-extended) + src2, the low word;
-			 * .sgn changes nothing */
-			v = a * (b & USSE_LO16_MASK) + (in->s2neg ? 0u - c : c);
+			 * .sgn changes nothing; h20: src0 x src1's high half, shifted up 16, + src2 */
+			if (in->f12)
+				v = (a * (b >> USSE_IMA32_HALF_SHIFT) << USSE_IMA32_HALF_SHIFT) +
+				    (in->s2neg ? 0u - c : c);
+			else
+				v = a * (b & USSE_LO16_MASK) + (in->s2neg ? 0u - c : c);
 			if (!wr(e, t, step(in->d, i), v))
 				return stall(e, t, "integer destination bank");
 			continue;
@@ -1498,29 +1843,69 @@ static bool integer(struct sgxemu *e, struct sgxemu_task *t, const struct insn *
 	return true;
 }
 
+/* the MOE's increment for operand @k (SGXEMU_MOE_*): 1 until an smlsi sets them */
+static int moe_inc(const struct sgxemu_task *t, unsigned int k)
+{
+	return t->moe_set ? t->moe_inc[k] : 1;
+}
+
+/* operand @o of iteration @i, stepped by @inc each */
+static struct opnd step_by(struct opnd o, unsigned int i, int inc)
+{
+	if (o.bank != BANK_IMM)
+		o.num = (uint32_t)((int64_t)o.num + (int64_t)i * inc);
+	return o;
+}
+
+/*
+ * Hardware (usse2-isa.md "Loads and stores from a pixel task", round 4): with moe the base,
+ * the data and the destination step by the MOE's increments (smlsi; 1 each by default) and
+ * the address is base + 4 off; without moe the address is base + 4 (off + 1 + i), a load's
+ * base register is held (round 4: a repeated load reads through its one base register) and
+ * its destination steps by 1 whatever smlsi set, and a store's base register and data step
+ * by the MOE's src0 and src2 increments as with moe (round 5, C 2026-12-26 on the S4 and the A31: after
+ * smlsi src0 0 the base was held, after src0 2 it stepped by two registers, after src2 0
+ * both stores carried the first data register). h8 and h9 (USSE_LDST_PREINC_POS) as there.
+ * A load without moe is one memory operation whatever its repeat; a store, or a load with
+ * moe, one per iteration.
+ */
 static bool ldst(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
 {
+	bool ld = in->k == K_LD;
+	int inc_base = ld && !in->moe ? 0 : moe_inc(t, SGXEMU_MOE_SRC0);
+	int inc_data = ld ? (in->moe ? moe_inc(t, SGXEMU_MOE_DST) : 1) :
+			    moe_inc(t, SGXEMU_MOE_SRC2);
+	bool wback = in->preinc || in->postinc;
+	struct opnd last = in->s0;
+	uint32_t off;
+
+	if (!rd(e, t, in->s1, &off))
+		return stall(e, t, "ld/st address bank");
+	if (ld && !in->moe && !mem_op(e, t))
+		return false;
 	for (unsigned int i = 0; i <= in->rpt; i++) {
-		uint32_t base, off, addr, v;
+		struct opnd bo = step_by(in->s0, i, inc_base);
+		uint32_t base, addr, v;
 		uint8_t buf[4];
 
-		/* hardware: a repeat steps the base register, not the offset */
-		if (!rd(e, t, step(in->s0, i), &base) || !rd(e, t, in->s1, &off))
+		if (!rd(e, t, bo, &base))
 			return stall(e, t, "ld/st address bank");
-		/* hardware: with moe base + 4i, without base + 4(i + 1) */
-		addr = base + 4 * (in->moe ? off : off + 1);
-		if (!mem_op(e, t))
+		if (in->moe)
+			addr = in->postinc ? base : base + 4 * off;
+		else
+			addr = base + 4 * (off + i + (in->postinc ? 0 : 1));
+		if ((!ld || in->moe) && !mem_op(e, t))
 			return false;
-		if (in->k == K_LD) {
+		if (ld) {
 			if (sgxemu_mmu_read(e, t->core, task_req(t), SGX544_BIF_REQ_USSE_DATA_SHIFT, addr,
 					    buf, sizeof(buf)))
 				return stall(e, t, "load fault");
 			v = (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 |
 			    (uint32_t)buf[3] << 24;
-			if (!wr(e, t, step(in->d, i), v))
+			if (!wr(e, t, step_by(in->d, i, inc_data), v))
 				return stall(e, t, "load destination bank");
 		} else {
-			if (!rd(e, t, step(in->s2, i), &v))
+			if (!rd(e, t, step_by(in->s2, i, inc_data), &v))
 				return stall(e, t, "store data bank");
 			buf[0] = (uint8_t)v;
 			buf[1] = (uint8_t)(v >> 8);
@@ -1530,6 +1915,15 @@ static bool ldst(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
 					     addr, buf, sizeof(buf)))
 				return stall(e, t, "store fault");
 		}
+		if (wback && in->moe && !wr(e, t, bo, base + 4 * off))
+			return stall(e, t, "ld/st base write-back bank");
+		last = bo;
+	}
+	if (wback && !in->moe) {
+		uint32_t base;
+
+		if (!rd(e, t, last, &base) || !wr(e, t, last, base + 4 * (in->rpt + 1)))
+			return stall(e, t, "ld/st base write-back bank");
 	}
 	return true;
 }
@@ -1537,7 +1931,7 @@ static bool ldst(struct sgxemu *e, struct sgxemu_task *t, const struct insn *in)
 /* Run one instruction; false when the task ended or stalled (e->task_live says which). */
 static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const struct insn *dec)
 {
-	uint32_t next = t->pc + USSE_INSN_BYTES, a, c;
+	uint32_t next = t->pc + USSE_INSN_BYTES, a, c, idx;
 	bool bad = false;
 	struct insn in = *dec;
 
@@ -1651,6 +2045,28 @@ static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const
 	case K_LAPC:
 		next = t->link;
 		break;
+	case K_SETL:
+		/* hardware: the value is an instruction index from the code base */
+		if (!rd(e, t, in.s1, &a))
+			return stall(e, t, "setl source");
+		t->link = t->code_base + a * USSE_INSN_BYTES;
+		break;
+	case K_SAVL:
+		if (!wr(e, t, in.d, (t->link - t->code_base) / USSE_INSN_BYTES))
+			return stall(e, t, "savl destination");
+		break;
+	case K_SUSPEND:
+		/* hardware (round 4): again from the first instruction, the temporaries kept and
+		 * the limited tasks' ten operations not counted against it */
+		t->suspended = true;
+		e->stats.suspends++;
+		if (t->limited)
+			e->limited_ops = 0;
+		next = t->entry;
+		break;
+	case K_SLCWAIT:
+		/* model: the model's memory has no SLC to wait for (USSE_SLCWAIT_RAW) */
+		break;
 	case K_NOP:
 		if (in.end)
 			return false;
@@ -1685,14 +2101,31 @@ static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const
 		next = t->phase1;
 		break;
 	}
+	case K_SMLSI:
+		/* model: the swizzle mode and the limits are not run */
+		if (in.moe_unmodeled)
+			return stall(e, t, "smlsi with a swizzle or a limit");
+		t->moe_set = true;
+		memcpy(t->moe_inc, in.moe_inc, sizeof(t->moe_inc));
+		break;
 	case K_LDR:
-		if (!wr(e, t, in.d, sgxemu_window_read(e, in.imm * 4, true)))
+		if (in.ldr_reg) {
+			if (!rd(e, t, in.s2, &a))
+				return stall(e, t, "ldr index");
+			idx = a;
+		} else {
+			idx = in.imm;
+		}
+		if (!wr(e, t, in.d, sgxemu_window_read(e, idx * 4, true)))
 			return stall(e, t, "ldr destination");
 		break;
 	case K_STR:
 		if (!rd(e, t, in.s1, &a))
 			return stall(e, t, "str source");
-		sgxemu_window_write(e, in.imm * 4, a, true);
+		idx = in.imm;
+		if (in.ldr_reg && !rd(e, t, in.s2, &idx))
+			return stall(e, t, "str index");
+		sgxemu_window_write(e, idx * 4, a, true);
 		break;
 	case K_EMIT:
 		if (in.tgt == EMIT_TGT_VAL_T0) {
@@ -1716,11 +2149,22 @@ static bool exec_insn(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, const
 		}
 		if (t->pix)
 			return stall(e, t, "a 3D task's emit.t2");
-		if (!rd(e, t, in.s0, &a) || !rd(e, t, in.s2, &c))
-			return stall(e, t, "emit source bank");
 		if (in.tgt != EMIT_TGT_VAL_T2 || !in.f12 || !in.f13)
 			return stall(e, t, "emit form not modeled (only the PDS start)");
-		sgxemu_edm_emit(e, c << EMIT_PDS_ADDR_SHIFT, a);
+		if (in.s0.bank != BANK_R || in.s1.bank != BANK_R || in.s2.bank != BANK_R)
+			return stall(e, t, "emit.t2 operand bank (only temporaries, in pairs)");
+		{
+			uint32_t third;
+			struct opnd o0 = in.s0, o1 = in.s1, o2 = in.s2;
+
+			o0.num *= USSE_EMIT_PAIR_REGS;
+			o1.num *= USSE_EMIT_PAIR_REGS;
+			o2.num *= USSE_EMIT_PAIR_REGS;
+			if (!rd(e, t, o0, &a) || !rd(e, t, o1, &c) || !rd(e, t, o2, &third))
+				return stall(e, t, "emit source bank");
+			sgxemu_edm_emit(e, c << EMIT_PDS_ADDR_SHIFT, a, third,
+					B(w, USSE_EMIT_SA_POS) ? SGXEMU_PDS_RUN_SA_FLAG : 0);
+		}
 		if (in.end)
 			return false;
 		break;
@@ -1737,9 +2181,9 @@ static bool exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
 	return exec_insn(e, t, w, &in);
 }
 
-bool sgxemu_usse_emit_limited(uint32_t ctrl)
+unsigned int sgxemu_usse_emit_data_words(uint32_t ctrl)
 {
-	return ctrl & EMIT_CTRL_LIMITED_FLAG;
+	return FIELD_GET(EMIT_CTRL_DATA_ROWS_MASK, ctrl) * EMIT_PDS_ROW_WORDS;
 }
 
 bool sgxemu_usse_step(struct sgxemu *e, uint64_t *budget)
@@ -1747,7 +2191,7 @@ bool sgxemu_usse_step(struct sgxemu *e, uint64_t *budget)
 	struct sgxemu_task *t = &e->task;
 
 	if (e->p->isa == SGXEMU_ISA_USSE1)
-		return sgxemu_usse1_step(e, budget);
+		return e->jit ? sgxemu_jit_usse_step(e, budget) : sgxemu_usse1_step(e, budget);
 	if (e->jit)
 		return sgxemu_jit_usse_step(e, budget);
 	while (*budget && e->task_live) {
@@ -1771,8 +2215,11 @@ int sgxemu_usse_task_step(struct sgxemu *e, struct sgxemu_task *t)
 	uint8_t b[USSE_INSN_BYTES];
 	uint64_t w = 0;
 
-	if (e->p->isa == SGXEMU_ISA_USSE1)
-		return sgxemu_usse1_task_step(e, t);
+	if (e->p->isa == SGXEMU_ISA_USSE1) {
+		int r = e->jit ? sgxemu_jit_task_step(e, t) : SGXEMU_JIT_NOT_CACHED;
+
+		return r != SGXEMU_JIT_NOT_CACHED ? r : sgxemu_usse1_task_step(e, t);
+	}
 	if (e->jit) {
 		int r = sgxemu_jit_task_step(e, t);
 
@@ -1794,7 +2241,7 @@ int sgxemu_usse_task_step(struct sgxemu *e, struct sgxemu_task *t)
 bool sgxemu_usse_run(struct sgxemu *e, struct sgxemu_task *t, uint64_t budget)
 {
 	if (e->p->isa == SGXEMU_ISA_USSE1)
-		return sgxemu_usse1_run(e, t, budget);
+		return e->jit ? sgxemu_jit_run(e, t, budget) : sgxemu_usse1_run(e, t, budget);
 	if (e->jit)
 		return sgxemu_jit_run(e, t, budget);
 	while (budget--) {
@@ -1865,7 +2312,7 @@ bool sgxemu_usse_describe(uint64_t w, struct sgxemu_usse_form *f)
 		[BANK_PA] = SGXEMU_USSE_BANK_PA, [BANK_SA] = SGXEMU_USSE_BANK_SA,
 		[BANK_IX] = SGXEMU_USSE_BANK_OTHER, [BANK_C] = SGXEMU_USSE_BANK_OTHER,
 		[BANK_IMM] = SGXEMU_USSE_BANK_IMM, [BANK_I] = SGXEMU_USSE_BANK_OTHER,
-		[BANK_NONE] = SGXEMU_USSE_BANK_OTHER,
+		[BANK_NONE] = SGXEMU_USSE_BANK_OTHER, [BANK_IDX] = SGXEMU_USSE_BANK_OTHER,
 	};
 	static const uint8_t ops[] = {
 		[BW_AND] = SGXEMU_USSE_BW_AND, [BW_OR] = SGXEMU_USSE_BW_OR,
@@ -1873,7 +2320,7 @@ bool sgxemu_usse_describe(uint64_t w, struct sgxemu_usse_form *f)
 		[BW_ROL] = SGXEMU_USSE_BW_ROL, [BW_SHR] = SGXEMU_USSE_BW_SHR,
 		[BW_ASR] = SGXEMU_USSE_BW_ASR, [BW_NONE] = SGXEMU_USSE_BW_NONE,
 	};
-	static const uint8_t kinds[] = {
+	static const uint8_t kinds[K_KINDS] = {
 		[K_LIMM] = SGXEMU_USSE_FORM_LIMM, [K_BITWISE] = SGXEMU_USSE_FORM_BITWISE,
 		[K_NOP] = SGXEMU_USSE_FORM_NOP, [K_WDF] = SGXEMU_USSE_FORM_WDF,
 		[K_IDF] = SGXEMU_USSE_FORM_IDF, [K_FA44] = SGXEMU_USSE_FORM_FA44,

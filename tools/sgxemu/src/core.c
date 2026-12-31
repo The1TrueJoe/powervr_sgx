@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "pixel.h"
+#include "sgx545.h"
 #include "usse2_jit.h"
 
 #define NS_PER_S			1000000000ull
@@ -96,6 +97,12 @@ static void set_b31(struct sgxemu_bank *b)
  * (a core's own enable raises its b31 but not the line: "The event timer and
  * the interrupt"). TI's wrapper holds it back until OCP_DEBUG_CONFIG b31.
  */
+/* TI's OCP wrapper is there: an SoC front end and a profile that has it (sgx544-omap4470.md) */
+static bool ocp_wrapper(const struct sgxemu *e)
+{
+	return e->p->wrapper == SGXEMU_WRAPPER_TI_OCP && !e->host.no_wrapper;
+}
+
 void sgxemu_update_irq(struct sgxemu *e)
 {
 	int level;
@@ -106,8 +113,7 @@ void sgxemu_update_irq(struct sgxemu *e)
 		set_b31(&e->core[c]);
 	level = !!(sgxemu_bank0(e)->w[SGX_CR_EVENT_STATUS / 4] &
 		   SGX_CR_EVENT_STATUS_MASTER_INTERRUPT_FLAG);
-	if (e->p->wrapper == SGXEMU_WRAPPER_TI_OCP &&
-	    !(e->ocp_debug_config & SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG))
+	if (ocp_wrapper(e) && !(e->ocp_debug_config & SGX_OCP_DEBUG_CONFIG_INT_BYPASS_FLAG))
 		level = 0;
 	if (level != e->irq_level) {
 		e->irq_level = level;
@@ -127,6 +133,7 @@ void sgxemu_raise(struct sgxemu *e, unsigned int core, uint32_t status_reg, uint
 	uint32_t rising = bits & ~e->core[core].w[status_reg / 4];
 	uint32_t mrising = e->p->master ? bits & ~e->master.w[status_reg / 4] : 0;
 
+	sgxemu_ring(e, SGXEMU_RING_RAISE, status_reg, bits);
 	e->core[core].w[status_reg / 4] |= bits;
 	if (e->p->master)
 		e->master.w[status_reg / 4] |= bits;
@@ -168,12 +175,27 @@ static void master_reset(struct sgxemu *e)
 	m->w[(SGX544_CR_MASTER_CORE_ID - SGX_MASTER_BANK_OFF) / 4] = e->p->master_core_id;
 	m->w[(SGX544_CR_MASTER_CORE_REVISION - SGX_MASTER_BANK_OFF) / 4] = e->p->master_core_rev;
 	m->w[(SGX544_CR_MASTER_CLKGATESTATUS_4008 - SGX_MASTER_BANK_OFF) / 4] =
-		SGX544_CR_MASTER_CLKGATESTATUS_4008_RAW;
+		e->p->master_clkgate_4008 ?: SGX544_CR_MASTER_CLKGATESTATUS_4008_RAW_FOR(e->p->cores);
 	m->w[(SGX544_CR_MASTER_4808 - SGX_MASTER_BANK_OFF) / 4] = SGX544_CR_MASTER_4808_RESET_RAW;
 	m->w[(SGX544_CR_MASTER_4144 - SGX_MASTER_BANK_OFF) / 4] = SGX544_CR_MASTER_4144_RESET_RAW;
 	m->w[(SGX544_CR_MASTER_SLC_CTRL - SGX_MASTER_BANK_OFF) / 4] = SGX544_CR_MASTER_SLC_CTRL_RESET_RAW;
 	m->w[(SGX544_CR_MASTER_SLC_CTRL_BYPASS - SGX_MASTER_BANK_OFF) / 4] =
 		SGX544_CR_MASTER_SLC_CTRL_BYPASS_RESET_RAW;
+	m->w[(SGX544_CR_MASTER_SLC_STATUS - SGX_MASTER_BANK_OFF) / 4] = SGX544_CR_MASTER_SLC_STATUS_RESET_RAW;
+	m->w[(SGX544_CR_MASTER_SLC_CMD - SGX_MASTER_BANK_OFF) / 4] = SGX544_CR_MASTER_SLC_CMD_RESET_RAW;
+}
+
+/*
+ * The cores MASTER_CORE's value enables: its field + 1 (the cores - 1, sgx544-a31.md), at
+ * most the part's; every core of a part with no master.
+ */
+static unsigned int master_cores_on(const struct sgxemu *e, uint32_t v)
+{
+	unsigned int n = FIELD_GET(SGX544_CR_MASTER_CORE_ENABLED_MASK, v) + 1;
+
+	if (!e->p->master || n > e->p->cores)
+		return e->p->cores;
+	return n;
 }
 
 /* What a reset does to the work in flight: the task stops, the queues empty, the EDM may start again. */
@@ -187,6 +209,12 @@ static void edm_reset(struct sgxemu *e)
 	e->emit_held = 0;
 	e->tasks_ended_fa44 = 0;
 	e->dcu_pending = 0;
+	e->doorbells = 0;
+	e->timer_starts = 0;
+	e->limited_ops = 0;
+	e->edm_refused = false;
+	/* the secondaries take an EDM task's writes again only after the next DOUTD load */
+	memset(e->sa_loaded, 0, sizeof(e->sa_loaded));
 }
 
 void sgxemu_power_on(struct sgxemu *e)
@@ -198,11 +226,15 @@ void sgxemu_power_on(struct sgxemu *e)
 	for (unsigned int c = 0; c < e->p->cores; c++)
 		core_reset(e, c);
 	e->clocks_on = !e->p->clocks_off_at_power_on;
+	e->cores_on = master_cores_on(e, e->master.w[(SGX544_CR_MASTER_CORE - SGX_MASTER_BANK_OFF) / 4]);
 	e->ocp_debug_config = 0;
 	e->timer_base_ns = e->now_ns;
 	for (unsigned int c = 0; c < SGX_MAX_CORES; c++)
 		e->event_timer_next_ns[c] = UINT64_MAX;
 	edm_reset(e);
+	for (unsigned int c = 0; c < SGX_MAX_CORES; c++)
+		for (unsigned int i = 0; i < SGXEMU_IDX_REGS; i++)
+			e->idx[c][i] = SGXEMU_IDX_POWER_ON_RAW;
 	e->err[0] = 0;
 	sgxemu_update_irq(e);
 }
@@ -248,7 +280,16 @@ void sgxemu_set_time(struct sgxemu *e, uint64_t now_ns)
 		/* one event however many periods passed: the host may have been away */
 		e->event_timer_next_ns[c] += period_ns ? ((now_ns - e->event_timer_next_ns[c]) /
 							  period_ns + 1) * period_ns : 0;
-		sgxemu_raise(e, c, SGX_CR_EVENT_STATUS, SGX_CR_EVENT_STATUS_TIMER_FLAG);
+		if (e->p->family != SGXEMU_FAMILY_SGX544) {
+			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS, SGX_CR_EVENT_STATUS_TIMER_FLAG);
+			continue;
+		}
+		/* hardware (round 3): each period starts the event program, b29 set or not */
+		e->core[c].w[SGX_CR_EVENT_STATUS / 4] |= SGX_CR_EVENT_STATUS_TIMER_FLAG;
+		if (e->p->master)
+			e->master.w[SGX_CR_EVENT_STATUS / 4] |= SGX_CR_EVENT_STATUS_TIMER_FLAG;
+		sgxemu_update_irq(e);
+		sgxemu_edm_timer(e, c);
 	}
 }
 
@@ -293,6 +334,7 @@ static void inv_done(struct sgxemu *e, unsigned int c, uint32_t v, uint32_t bits
 static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t v)
 {
 	struct sgxemu_bank *b = &e->core[c];
+	bool sgx530 = sgxemu_layout_530(e->p);
 
 	if (e->p->ops && e->p->ops->write(e, c, off, v))
 		return;
@@ -326,26 +368,47 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 		return;
 	case SGX544_CR_EVENT_KICK2:
 		if (e->p->family == SGXEMU_FAMILY_SGX544 && (v & SGX_CR_EVENT_KICK2_NOW_FLAG))
-			sgxemu_edm_kick(e, c);
+			sgxemu_edm_kick(e, c, SGXEMU_PDS_IN0_RAW_KICK2);
 		return;
 	case SGX545_CR_EVENT_KICK2:
 		if (e->p->family == SGXEMU_FAMILY_SGX545 && (v & SGX_CR_EVENT_KICK2_NOW_FLAG))
-			sgxemu_edm_kick(e, c);
+			sgxemu_edm_kick(e, c, 0);
 		else
 			b->w[off / 4] = v;
 		return;
 	case SGX_CR_EVENT_KICK:
-		/* the SGX545's and SGX530's doorbell; on the SGX544 it starts nothing ("One event task per reset without fa440700") */
+		/*
+		 * the SGX545's and SGX530's start, by its NOW bit; on the SGX544 the doorbell
+		 * (hardware, round 3: any value starts the event program, EVENT_KICKER mapped)
+		 */
 		if (e->p->family != SGXEMU_FAMILY_SGX544) {
 			if (v & SGX_CR_EVENT_KICK_NOW_FLAG)
-				sgxemu_edm_kick(e, c);
+				sgxemu_edm_kick(e, c, 0);
 			return;
 		}
-		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "EVENT_KICK on core %u: starts nothing", c);
+		sgxemu_edm_doorbell(e, c);
 		return;
 	case SGX_CR_SOFT_RESET:
 		b->w[off / 4] = v;
-		if (v && c == 0) {
+		if (c == 0 && e->p->isa == SGXEMU_ISA_USSE1) {
+			/*
+			 * model: on the USSE1 cores a soft reset of the USE is the kernel's
+			 * recovery (pvrsgx_reset()): the EDM starts tasks again, and the request
+			 * that faulted, which the model abandoned rather than stalled, is gone
+			 * with its fault, as the kernel expects once it completes on its scratch
+			 * page. The microkernel's own unit resets (the TA's at a first kick)
+			 * leave its task running.
+			 */
+			if (!(v & (sgx530 ? SGX530_CR_SOFT_RESET_USE_RESET_FLAG :
+					  SGX_CR_SOFT_RESET_USE_RESET_FLAG)))
+				return;
+			edm_reset(e);
+			if (e->p->family == SGXEMU_FAMILY_SGX535)
+				sgxemu_3d545_use_reset(e);
+			b->w[SGX_CR_BIF_INT_STAT / 4] &= ~(SGX_CR_BIF_INT_STAT_FAULT_REQ_MASK |
+							   SGX530_CR_BIF_INT_STAT_RW_FLAG |
+							   SGX_CR_BIF_INT_STAT_FAULT_TYPE_MASK);
+		} else if (v && c == 0) {
 			e->task_live = false;
 			e->edm_running = false;
 		}
@@ -356,13 +419,20 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 		b->w[off / 4] = v & ~(SGX_CR_BIF_CTRL_CLEAR_FAULT_FLAG | SGX_CR_BIF_CTRL_INVALDC_FLAG);
 		return;
 	case SGX_CR_PDS_INV0:
-		inv_done(e, c, v, SGX_CR_INV_DONE_PDS0_RAW);
+		inv_done(e, c, v, sgx530 ? SGX530_CR_INV_DONE_PDS0_RAW : SGX_CR_INV_DONE_PDS0_RAW);
 		return;
 	case SGX_CR_PDS_INV1:
-		inv_done(e, c, v, SGX_CR_INV_DONE_PDS1_RAW);
+		inv_done(e, c, v, sgx530 ? SGX530_CR_INV_DONE_PDS1_RAW : SGX_CR_INV_DONE_PDS1_RAW);
+		return;
+	case SGX_CR_PDS_INV2:
+	case SGX_CR_PDS_INV3:
+		if (!sgx530)
+			break;
+		inv_done(e, c, v, off == SGX_CR_PDS_INV2 ? SGX530_CR_INV_DONE_PDS2_RAW :
+							  SGX530_CR_INV_DONE_PDS3_RAW);
 		return;
 	case SGX_CR_PDS_INV_CSC:
-		inv_done(e, c, v, SGX_CR_INV_DONE_CSC_RAW);
+		inv_done(e, c, v, sgx530 ? SGX530_CR_INV_DONE_CSC_RAW : SGX_CR_INV_DONE_CSC_RAW);
 		return;
 	case SGX_CR_USE_INVAL:
 		inv_done(e, c, v, SGX_CR_INV_DONE_USE_RAW);
@@ -375,6 +445,14 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS2, SGX544_CR_EVENT_STATUS2_DCU_INVAL_FLAG);
 		return;
 	case SGX544_CR_0804:
+		/* SGX535: b28 invalidates the data cache (none modeled), done at once in b26 */
+		if (e->p->family == SGXEMU_FAMILY_SGX535) {
+			b->w[off / 4] = v & ~SGX535_CR_0804_DC_INVAL_FLAG;
+			if (v & SGX535_CR_0804_DC_INVAL_FLAG)
+				sgxemu_raise(e, c, SGX_CR_EVENT_STATUS,
+					     SGX535_CR_EVENT_STATUS_DC_INVAL_DONE_FLAG);
+			return;
+		}
 		b->w[off / 4] = v & ~SGX_CR_0804_MADD_INVAL_FLAG;
 		if (v & SGX_CR_0804_MADD_INVAL_FLAG)
 			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS, SGX_CR_EVENT_STATUS_TCU_INVAL_FLAG);
@@ -404,6 +482,8 @@ static void core_write(struct sgxemu *e, unsigned int c, uint32_t off, uint32_t 
 			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS, SGX_CR_EVENT_STATUS_OTPM_INVAL_FLAG);
 			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS2, SGX_CR_EVENT_STATUS2_OTPM_INVAL_FLAG);
 		}
+		if (v & SGX_CR_OTPM_LOAD_FLAG)
+			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS, SGX_CR_EVENT_STATUS_OTPM_LOADED_FLAG);
 		if (v & SGX_CR_OTPM_FLUSH_FLAG)
 			sgxemu_raise(e, c, SGX_CR_EVENT_STATUS, SGX_CR_EVENT_STATUS_OTPM_FLUSHED_FLAG);
 		if (v & SGX_CR_OTPM_CLEAR_FLAG)
@@ -436,11 +516,23 @@ static uint32_t core_read(struct sgxemu *e, unsigned int c, uint32_t off)
 		/* automatic gating at idle reads 0, and nothing is clocked between tasks */
 		return 0;
 	case SGX_CR_BIF_INT_STAT:
-		return b->w[off / 4] | SGX_CR_BIF_INT_STAT_FLUSH_COMPLETE_FLAG;
+		return b->w[off / 4] | (sgxemu_layout_530(e->p) ?
+					SGX530_CR_BIF_INT_STAT_FLUSH_COMPLETE_FLAG :
+					SGX_CR_BIF_INT_STAT_FLUSH_COMPLETE_FLAG);
 	case SGX544_CR_EDM_BUSY_A:
+		/*
+		 * hardware (round 4): b16 clears once an event comes while a stalled task holds
+		 * the EDM (a limited task past the ten operations, then the next timer start or
+		 * KICK2); the stall alone leaves it set
+		 */
 		if (e->p->family == SGXEMU_FAMILY_SGX544)
-			return SGX544_CR_EDM_BUSY_IDLE_RAW |
+			return (c == 0 && e->edm_refused ? 0 : SGX544_CR_EDM_BUSY_IDLE_RAW) |
 			       FIELD_PREP(SGX544_CR_EDM_BUSY_A_ENDS_MASK, c ? 0 : e->tasks_ended_fa44);
+		break;
+	case SGX544_CR_0B04:
+		/* hardware (round 3): b0 set in every bank, at rest and at once after an idf */
+		if (e->p->family == SGXEMU_FAMILY_SGX544)
+			return SGX544_CR_0B04_B0_FLAG;
 		break;
 	case SGX544_CR_EDM_BUSY_B:
 		if (e->p->family == SGXEMU_FAMILY_SGX544)
@@ -464,9 +556,16 @@ static void master_write(struct sgxemu *e, uint32_t off, uint32_t v)
 		return;
 	case SGX544_CR_MASTER_CORE:
 		m->w[moff / 4] = v;
-		/* the first of the three clock writes; the model takes it as the one that turns the cores on */
-		if (v == SGX544_CR_MASTER_CORE_CLOCKS_ON_RAW)
+		/*
+		 * the first of the three clock writes; the model takes it as the one that turns the
+		 * cores on: the A31's 1, the MP3's 2 (every core), or any count up to the part's
+		 * (a kernel may run fewer). The cores it enables are
+		 * the ones the TA marks arrays for.
+		 */
+		if (FIELD_GET(SGX544_CR_MASTER_CORE_ENABLED_MASK, v) < e->p->cores) {
 			e->clocks_on = true;
+			e->cores_on = master_cores_on(e, v);
+		}
 		return;
 	case SGX544_CR_MASTER_SOFT_RESET:
 		/* the pulse: the cores' banks go back to their reset values when it is released */
@@ -494,8 +593,15 @@ static void master_write(struct sgxemu *e, uint32_t off, uint32_t v)
 		if (!m->w[(SGX544_CR_MASTER_CMD_DONE - SGX_MASTER_BANK_OFF) / 4])
 			m->w[(SGX544_CR_MASTER_CMD_STATUS - SGX_MASTER_BANK_OFF) / 4] &= ~SGX544_CR_MASTER_CMD_STATUS_BUSY_FLAG;
 		return;
+	case SGX544_CR_MASTER_SLC_FLUSH:
+		/* hardware (round 4): the write sets the status's b1 at once, from the CPU or a
+		 * task's str; the value reads back */
+		m->w[moff / 4] = v;
+		m->w[(SGX544_CR_MASTER_SLC_STATUS - SGX_MASTER_BANK_OFF) / 4] |= SGX544_CR_MASTER_SLC_STATUS_FLUSHED_FLAG;
+		return;
 	case SGX544_CR_MASTER_SLC_ACK:
-		m->w[(SGX544_CR_MASTER_SLC_STATUS - SGX_MASTER_BANK_OFF) / 4] &= ~(v & SGX544_CR_MASTER_SLC_STATUS_DONE_FLAG);
+		/* hardware (round 4): clears the status bits written, b1 and b2 */
+		m->w[(SGX544_CR_MASTER_SLC_STATUS - SGX_MASTER_BANK_OFF) / 4] &= ~(v & SGX544_CR_MASTER_SLC_STATUS_ACK_MASK);
 		return;
 	}
 	if (master_only(moff) || moff == SGX_CR_EVENT_TIMER) {
@@ -548,12 +654,35 @@ static int window_bank(const struct sgxemu *e, uint32_t off)
 	return WIN_NONE;
 }
 
+/*
+ * A core's own bank with its 0x4004 field 0 hangs the bus (C on the MP3: 0xa, the MP2's,
+ * left core 2's stalling); ASSUMPTION: the same for every core of a virtual part. Only on
+ * a part whose clocks start off, as the hardware's do, and only for the core's own bank:
+ * bank 0's writes reach it.
+ */
+static bool core_gated(const struct sgxemu *e, int bank)
+{
+	if (bank < 0 || !e->p->master || !e->p->clocks_off_at_power_on)
+		return false;
+	return !(e->master.w[(SGX544_CR_MASTER_CLKGATECTL_4004 - SGX_MASTER_BANK_OFF) / 4] &
+		 SGX544_CR_MASTER_CLKGATECTL_4004_CORE_MASK((unsigned int)bank));
+}
+
 static bool hangs(struct sgxemu *e, int bank, uint32_t off, bool write)
 {
-	if (e->clocks_on || bank == WIN_MASTER || bank == WIN_NONE)
+	if (bank == WIN_MASTER || bank == WIN_NONE)
+		return false;
+	if (e->clocks_on && core_gated(e, bank)) {
+		e->stats.bus_hangs++;
+		sgxemu_fail(e, "bus hang: %s of 0x%05x, core %d's bank, with its 0x4004 field 0 "
+			    "(sgx544-emulator.md, \"Virtual parts\")",
+			    write ? "write" : "read", off, bank);
+		return true;
+	}
+	if (e->clocks_on)
 		return false;
 	e->stats.bus_hangs++;
-	sgxemu_fail(e, "bus hang: %s of 0x%04x with the cores' clocks off "
+	sgxemu_fail(e, "bus hang: %s of 0x%05x with the cores' clocks off "
 		    "(sgx544-a31.md, \"Core clocks before the first core access\")",
 		    write ? "write" : "read", off);
 	return true;
@@ -565,7 +694,7 @@ uint32_t sgxemu_window_read(struct sgxemu *e, uint32_t off, bool from_gpu)
 	uint32_t r = off & (SGX_BANK_BYTES - 1) & ~3u, v = 0;
 
 	(void)from_gpu;
-	if (e->p->wrapper == SGXEMU_WRAPPER_TI_OCP && off == SGX_OCP_DEBUG_CONFIG)
+	if (ocp_wrapper(e) && off == SGX_OCP_DEBUG_CONFIG)
 		return e->ocp_debug_config;
 	if (hangs(e, bank, off, false))
 		return 0;
@@ -589,16 +718,46 @@ uint32_t sgxemu_window_read(struct sgxemu *e, uint32_t off, bool from_gpu)
 	return v;
 }
 
+/* the last register traffic: host and microkernel writes, host status reads, raises */
+void sgxemu_ring(struct sgxemu *e, unsigned int kind, uint32_t off, uint32_t v)
+{
+	unsigned int i = e->ring_n++ % SGXEMU_RING_ENTRIES;
+
+	e->ring[i].kind = (uint8_t)kind;
+	e->ring[i].off = off;
+	e->ring[i].v = v;
+}
+
+void sgxemu_ring_dump(struct sgxemu *e, const char *why)
+{
+	static const char *const kind[] = { "host wr", "gpu wr", "host rd", "raise" };
+	unsigned int n = e->ring_n < SGXEMU_RING_ENTRIES ? e->ring_n : SGXEMU_RING_ENTRIES;
+
+	if (e->ring_dumps >= SGXEMU_RING_DUMPS_MAX)
+		return;
+	e->ring_dumps++;
+	sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "ring: %s, the last %u register events:", why, n);
+	for (unsigned int k = e->ring_n - n; k != e->ring_n; k++) {
+		unsigned int i = k % SGXEMU_RING_ENTRIES;
+
+		sgxemu_logf(e, SGXEMU_TRACE_TASKS_FLAG, "ring: %s 0x%04x 0x%08x",
+			    kind[e->ring[i].kind], e->ring[i].off, e->ring[i].v);
+	}
+}
+
 void sgxemu_window_write(struct sgxemu *e, uint32_t off, uint32_t v, bool from_gpu)
 {
 	int bank = window_bank(e, off);
 	uint32_t r = off & (SGX_BANK_BYTES - 1) & ~3u;
 
-	(void)from_gpu;
+	sgxemu_ring(e, from_gpu ? SGXEMU_RING_GPU_WR : SGXEMU_RING_HOST_WR, off, v);
+	/* the host's recovery after a job it saw no end of (#821): what led up to it */
+	if (!from_gpu && r == SGX_CR_SOFT_RESET && v && e->stats.renders)
+		sgxemu_ring_dump(e, "a host soft reset");
 	/* a register may move the code under its addresses (the MMU's, a reset) */
 	if (e->jit)
 		sgxemu_jit_epoch(e);
-	if (e->p->wrapper == SGXEMU_WRAPPER_TI_OCP && off == SGX_OCP_DEBUG_CONFIG) {
+	if (ocp_wrapper(e) && off == SGX_OCP_DEBUG_CONFIG) {
 		e->ocp_debug_config = v;
 		sgxemu_update_irq(e);
 		return;
@@ -617,8 +776,11 @@ void sgxemu_window_write(struct sgxemu *e, uint32_t off, uint32_t v, bool from_g
 		}
 		if (is_dir_list(r))
 			e->master.w[r / 4] = v;
-		/* the event kick reaches core 0 alone: a kick per core would start one task each */
-		if (r == SGX544_CR_EVENT_KICK2) {
+		/*
+		 * the event kick reaches core 0 alone: a kick per core would start one task each;
+		 * so do the doorbell and its address (hardware, round 3: 0xcac4 stayed 0)
+		 */
+		if (r == SGX544_CR_EVENT_KICK2 || r == SGX_CR_EVENT_KICK || r == SGX_CR_EVENT_KICKER) {
 			core_write(e, 0, r, v);
 			return;
 		}
@@ -651,8 +813,8 @@ struct sgxemu *sgxemu_create(const struct sgxemu_profile *p, const struct sgxemu
 	e->p = p;
 	e->host = *host;
 	sgxemu_power_on(e);
-	/* the code cache runs USSE2 words only */
-	e->jit = p->isa == SGXEMU_ISA_USSE2 ? sgxemu_jit_create(e) : NULL;
+	/* the code cache (usse2_jit.c; a USSE1 profile's words through usse1_jit.c) */
+	e->jit = sgxemu_jit_create(e);
 	sgxemu_time_create(e);
 	return e;
 }
@@ -673,6 +835,8 @@ uint32_t sgxemu_read(struct sgxemu *e, uint32_t off)
 {
 	uint32_t v = sgxemu_window_read(e, off, false);
 
+	if ((off & ~3u) == SGX_CR_EVENT_STATUS || (off & ~3u) == SGX_CR_EVENT_STATUS2)
+		sgxemu_ring(e, SGXEMU_RING_HOST_RD, off, v);
 	sgxemu_logf(e, SGXEMU_TRACE_REGS_FLAG, "rd 0x%04x = 0x%08x", off, v);
 	return v;
 }
@@ -696,6 +860,11 @@ void sgxemu_get_stats(const struct sgxemu *e, struct sgxemu_stats *s)
 const char *sgxemu_last_error(const struct sgxemu *e)
 {
 	return e->err;
+}
+
+void sgxemu_clear_error(struct sgxemu *e)
+{
+	e->err[0] = 0;
 }
 
 bool sgxemu_busy(const struct sgxemu *e)

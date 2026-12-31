@@ -1,0 +1,13 @@
+{
+  "about": "The kernels powervr_sgx is built for out of tree (docs/KERNELS.md). powervr-sgx-lts.yml builds the driver against the newest release of every supported longterm line here, for each of its architectures (and the last release of the minimum), and boots it on the emulated SGX on x86_64; docs/INSTALL.md's kernel table is generated from it (python3 tools/kernels/gen.py). A new longterm kernel is one more entry.",
+  "source": "https://www.kernel.org/category/releases.html",
+  "checked": "2026-12-25",
+  "minimum": "6.8",
+  "longterm": [
+    { "series": "7.3", "eol": "2028-10", "supported": true, "arches": ["x86_64", "i386", "arm"], "boot": true, "note": "Debian trixie-backports; our `linux-image-7.3.3-sgx` has the driver built in and needs no DKMS" },
+    { "series": "6.18", "eol": "2028-12", "supported": true, "arches": ["x86_64", "i386", "arm"], "boot": true, "note": "" },
+    { "series": "6.12", "eol": "2028-12", "supported": true, "arches": ["x86_64", "i386", "arm"], "boot": true, "note": "Debian 13's own kernel" },
+    { "series": "6.6", "eol": "2027-12", "supported": false, "note": "Too old: no `drm_gpuvm` helpers, a kthread scheduler" },
+    { "series": "6.1", "eol": "2027-12", "supported": false, "note": "Too old: no `drm_gpuvm` or `drm_exec`; Debian 12's own kernel" }
+  ]
+}

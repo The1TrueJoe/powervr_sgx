@@ -56,6 +56,8 @@
 #define PVRSGX_MAX_JOBS		64
 #define PVRSGX_MAX_SYNC_OPS	64
 #define PVRSGX_JOB_TIMEOUT_MS	2000
+/* The completion poll's backstop behind a counting microkernel's interrupt: 100 ms. */
+#define PVRSGX_JOB_POLL_BACKSTOP_JIFFIES	(HZ / 10)
 
 /*
  * SLC (System Level Cache) registers and invalidation bits (sgx544-a31.md, "Cache units").
@@ -138,7 +140,8 @@ static void pvrsgx_cache_invalidate_ta(struct pvrsgx_device *sdev)
  * one free list when the image leaves the 3D's pages for the host to return
  * and the TA's and the DPM's events to the host (PVRSGX_UKFW_FOR_ONE_LIST,
  * docs/porting/ta-3d-single-list.md §10-12), the form that has run without a
- * hang or a wrong frame; 0 with any other image.
+ * hang or a wrong frame; 0 with any other image, and 0 on a core without a
+ * master (the OMAP4470's one-core SGX544), where overlap hasn't run.
  */
 #define PVRSGX_OVL_AUTO			(-1)
 #define PVRSGX_OVL_OFF			0u
@@ -147,7 +150,7 @@ static void pvrsgx_cache_invalidate_ta(struct pvrsgx_device *sdev)
 #define PVRSGX_OVL_ANY_VM		3u
 static int sgx544_overlap = PVRSGX_OVL_AUTO;
 module_param(sgx544_overlap, int, 0444);
-MODULE_PARM_DESC(sgx544_overlap, "SGX544: TA/3D overlap: -1 by the microkernel image (default: 2 on the one free list with an image whose features return the 3D's pages by the host and give it the TA's events, else 0), 0 off, 1 TA and 3D stages run apart but serially, 2 a render's TA beside the previous render's 3D in the same VM, 3 in any VM (2 and 3 need sgx544_pb_halves=1 or sgx544_ovl_one_list=1)");
+MODULE_PARM_DESC(sgx544_overlap, "SGX544: TA/3D overlap: -1 by the microkernel image (default: 2 on the one free list with an image whose features return the 3D's pages by the host and give it the TA's events, else 0; 0 on a one-core SGX544), 0 off, 1 TA and 3D stages run apart but serially, 2 a render's TA beside the previous render's 3D in the same VM, 3 in any VM (2 and 3 need sgx544_pb_halves=1 or sgx544_ovl_one_list=1)");
 static unsigned int sgx544_ovl_ta_inval = 1;
 module_param(sgx544_ovl_ta_inval, uint, 0644);
 MODULE_PARM_DESC(sgx544_ovl_ta_inval, "SGX544 overlap: before a TA stage that a 3D runs beside, invalidate every cache as a serial job does (1, default) or the TA's side alone (0)");
@@ -671,6 +674,7 @@ static void context_release(struct kref *ref)
 	struct pvrsgx_context *ctx = container_of(ref, struct pvrsgx_context, ref);
 	struct pvrsgx_device *sdev = ctx->sdev;
 
+	pvrsgx_kobj_cache_fini(sdev, &ctx->kobjs);
 	pvrsgx_render_ctx_fini(sdev, ctx);
 	pvrsgx_transfer_ctx_fini(sdev, ctx);
 	/*
@@ -903,7 +907,7 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
 	dma_fence_end_signalling(cookie);
 	/* Queued under the lock, so a waiter that takes it can flush it. */
-	if (reap || !list_empty_careful(&sdev->inval_waits))
+	if ((reap && pvrsgx_kobj_reap_pending(sdev)) || !list_empty_careful(&sdev->inval_waits))
 		queue_work(sdev->free_wq, &sdev->reap_work);
 	mutex_unlock(&sdev->done_lock);
 
@@ -915,7 +919,25 @@ void pvrsgx_job_process_done(struct pvrsgx_device *sdev)
 	/* With a count the interrupt does it, and the poll is only a backstop. */
 	if (more)
 		mod_delayed_work(sdev->wq, &sdev->poll_work,
-				 sdev->fw.features & PVRSGX_UKFW_DONE_SEQ && locked ? HZ / 10 : 1);
+				 sdev->fw.features & PVRSGX_UKFW_DONE_SEQ && locked ?
+				 PVRSGX_JOB_POLL_BACKSTOP_JIFFIES : 1);
+}
+
+/*
+ * After a kick, the completion path's first look. A counting microkernel's
+ * interrupt signals the job (one per job, at its 3D's end), so only the
+ * backstop is armed, and not pushed back by every kick: a look at once found
+ * nothing on nearly every job and cost a pass of pvrsgx_job_process_done().
+ * Unless the count already covers the oldest job: it ended, and its interrupt
+ * came, before it was on the active list. Without a count, at once, as before.
+ */
+static void job_poll_after_kick(struct pvrsgx_device *sdev)
+{
+	if ((sdev->fw.features & PVRSGX_UKFW_DONE_SEQ) &&
+	    !pvrsgx_job_oldest_done(sdev))
+		queue_delayed_work(sdev->wq, &sdev->poll_work, PVRSGX_JOB_POLL_BACKSTOP_JIFFIES);
+	else
+		mod_delayed_work(sdev->wq, &sdev->poll_work, 0);
 }
 
 static void reap_work_fn(struct work_struct *work)
@@ -946,19 +968,24 @@ static void poll_work_fn(struct work_struct *work)
 }
 
 /*
- * SGX530: how long the USE reset above waits, spinning: for the ISP's and the
- * 2D's clocks to go off, a look every 1 us for 2 ms at most; and each half of
- * the reset pulse, 5 us.
+ * SGX530 and SGX535: how long the USE reset below waits, spinning: for the
+ * ISP's and the 2D's clocks to go off (or the BIF's reads to drain), a look
+ * every 1 us for 2 ms at most; and each half of the reset pulse, 5 us.
  */
 #define SGX530_USE_RESET_CLOCKS_POLL_US		1
 #define SGX530_USE_RESET_CLOCKS_TIMEOUT_US	2000
 #define SGX530_USE_RESET_PULSE_US		5
+/* The SGX530's and SGX535's USE reset: bit 3 is their TA's (sgx530.md) */
+#define SGX530_CR_SOFT_RESET_USE_RESET		BIT(4)
 
 /*
- * SGX530: a transfer leaves the USE holding a resource; reset until the
- * missing free is found. Only when idle: no job, and the ISP's (b4) and
+ * SGX530 and SGX535: a transfer leaves the USE holding a resource; reset until
+ * the missing free is found. Only when idle: no job, and the ISP's (b4) and
  * 2D's (b0) clocks off. The USE's, TSP's and TA's stay on with no job
- * (idle, after a copy, after a TA timeout). The USE reset is bit 4.
+ * (idle, after a copy, after a TA timeout). The USE reset is bit 4. With
+ * every clock forced on (PVRSGX_QUIRK_CLOCKS_ON), the BIF's reads drained
+ * instead: on the SGX535 a transfer after a completed one rendered nothing
+ * without this reset.
  *
  * A host-tiled frame is a transfer per 16 tiles, so this runs before each:
  * it spins rather than sleeps, as each sleep cost more than the transfer.
@@ -966,13 +993,18 @@ static void poll_work_fn(struct work_struct *work)
 static void sgx530_use_reset(struct pvrsgx_device *sdev)
 {
 	const struct pvrsgx_core_regs *cr = sdev->cr;
-	const u32 busy = BIT(4) | BIT(0);
+	u32 busy = BIT(4) | BIT(0), reg = cr->clkgatestatus;
 	unsigned long flags;
 	bool idle;
 	u32 gate;
 
-	if (sdev->family->core != PVRSGX_CORE_SGX530)
+	if (sdev->family->core != PVRSGX_CORE_SGX530 &&
+	    sdev->family->core != PVRSGX_CORE_SGX535)
 		return;
+	if (sdev->family->quirks & PVRSGX_QUIRK_CLOCKS_ON) {
+		reg = cr->bif_mem_req_stat;
+		busy = cr->bif_mem_req_stat_reads;
+	}
 	spin_lock_irqsave(&sdev->fence_lock, flags);
 	idle = list_empty(&sdev->active);
 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
@@ -980,12 +1012,12 @@ static void sgx530_use_reset(struct pvrsgx_device *sdev)
 		return;
 	if (read_poll_timeout_atomic(sgx_rd, gate, !(gate & busy), SGX530_USE_RESET_CLOCKS_POLL_US,
 				     SGX530_USE_RESET_CLOCKS_TIMEOUT_US, false,
-				     sdev, cr->clkgatestatus)) {
-		drm_dbg_ratelimited(&sdev->base, "SGX530 USE reset skipped: clocks 0x%08x\n",
-				    gate);
+				     sdev, reg)) {
+		drm_dbg_ratelimited(&sdev->base, "%s USE reset skipped: 0x%04x 0x%08x\n",
+				    sdev->family->name, reg, gate);
 		return;
 	}
-	sgx_wr(sdev, SGX_CR_SOFT_RESET, SGX_CR_SOFT_RESET_USE_RESET);
+	sgx_wr(sdev, SGX_CR_SOFT_RESET, SGX530_CR_SOFT_RESET_USE_RESET);
 	sgx_rd(sdev, SGX_CR_SOFT_RESET);
 	udelay(SGX530_USE_RESET_PULSE_US);
 	sgx_wr(sdev, SGX_CR_SOFT_RESET, 0);
@@ -1211,7 +1243,7 @@ static struct dma_fence *run_job_split(struct pvrsgx_job *job, struct dma_fence 
 	if (failed)
 		drm_sched_fault(&sdev->sched);
 	else
-		mod_delayed_work(sdev->wq, &sdev->poll_work, 0);
+		job_poll_after_kick(sdev);
 	drm_dev_exit(idx);
 	return fence;
 }
@@ -1450,7 +1482,7 @@ static struct dma_fence *pvrsgx_run_job(struct drm_sched_job *sched_job)
 		job->sent_in_part = true;
 		drm_sched_fault(&sdev->sched);
 	} else {
-		mod_delayed_work(sdev->wq, &sdev->poll_work, 0);
+		job_poll_after_kick(sdev);
 	}
 	drm_dev_exit(idx);
 	return fence;
@@ -1756,7 +1788,7 @@ int pvrsgx_job_init(struct pvrsgx_device *sdev)
 	if (sdev->family->core != PVRSGX_CORE_SGX544)
 		sdev->ovl.mode = PVRSGX_OVL_OFF;
 	else if (ovl < 0)
-		sdev->ovl.mode = safe ? PVRSGX_OVL_SAME_VM : PVRSGX_OVL_OFF;
+		sdev->ovl.mode = safe && sdev->family->mp ? PVRSGX_OVL_SAME_VM : PVRSGX_OVL_OFF;
 	else
 		sdev->ovl.mode = min_t(u32, ovl, PVRSGX_OVL_ANY_VM);
 	sdev->ovl.one_list = ovl < 0 && sdev->ovl.mode == PVRSGX_OVL_SAME_VM;
@@ -1980,6 +2012,7 @@ int pvrsgx_ioctl_create_context(struct drm_device *drm, void *data, struct drm_f
 	ctx->sdev = sdev;
 	ctx->type = args->type;
 	ctx->usage = pvrsgx_usage_get(sfile->usage);
+	pvrsgx_kobj_cache_init(&ctx->kobjs);
 	kref_init(&ctx->ref);
 	err = ctx->type == DRM_POWERVR_SGX_CTX_TYPE_RENDER ?
 	      pvrsgx_render_ctx_init(sdev, ctx, args->param_buffer_pages) :

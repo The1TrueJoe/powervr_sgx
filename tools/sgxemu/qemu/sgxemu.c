@@ -138,6 +138,7 @@ static bool core_realize(SgxEmuCore *c, Object *owner_obj, bool mmio_bus, Error 
     struct sgxemu_host host = {
         .opaque = c, .dma_read = core_dma_read, .dma_write = core_dma_write,
         .irq = core_irq, .log = core_log,
+        .no_wrapper = !mmio_bus,    /* a PCI function: no SoC wrapper around it */
     };
 
     c->profile = sgxemu_profile_find(name);
@@ -287,6 +288,9 @@ static void sgxemu_pci_realize(PCIDevice *pdev, Error **errp)
         /* the real function's ID: the driver binds it as that part, with no emulation build */
         pci_config_set_vendor_id(pdev->config, vendor);
         pci_config_set_device_id(pdev->config, device);
+    } else if (sgxemu_profile_emu_pci_device(s->core.profile)) {
+        /* the emulated core's own ID under QEMU's vendor ID (0x5300: the SGX530) */
+        pci_config_set_device_id(pdev->config, sgxemu_profile_emu_pci_device(s->core.profile));
     }
     /* a BAR is a power of two: a window that is not one sits in the next size up */
     memory_region_init(&s->bar, OBJECT(s), "sgxemu-bar",

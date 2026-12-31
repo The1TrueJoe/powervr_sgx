@@ -1,0 +1,19 @@
+# What tools/sgxemu/run-guest.sh's q35 guest needs to boot to its init: the
+# serial console, the initramfs, devtmpfs, MSI for the emulated SGX, and ACPI
+# for poweroff.
+CONFIG_PRINTK=y
+CONFIG_TTY=y
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+CONFIG_DEVTMPFS=y
+CONFIG_PROC_FS=y
+CONFIG_SYSFS=y
+CONFIG_TMPFS=y
+CONFIG_BINFMT_ELF=y
+CONFIG_BINFMT_SCRIPT=y
+CONFIG_FUTEX=y
+CONFIG_MULTIUSER=y
+CONFIG_PCI_MSI=y
+CONFIG_ACPI=y

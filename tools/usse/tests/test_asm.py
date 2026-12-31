@@ -294,6 +294,14 @@ class Directives(unittest.TestCase):
         self.assertEqual(p.text()[1:], ["limm r17, #900847", "limm r14, #900847"])
         self.assertEqual([(i, v) for i, v, _ in p.patches], [(1, "ta3dctl"), (2, "pdtable")])
 
+    def test_patch_temp_bank(self):
+        # a working register in the core's TEMP_BANK (the SGX535's pa) takes
+        # a patch; without TEMP_BANK it is refused
+        p = build('TEMP_BANK = "pa"\n.patch ta3dctl, pa17\n')
+        self.assertEqual(p.text(), ["limm pa17, #900847"])
+        with self.assertRaisesRegex(UsseError, "must be a temporary"):
+            build(".patch ta3dctl, pa17\n")
+
     def test_patch_bad_value(self):
         with self.assertRaisesRegex(UsseError, "not one of"):
             build(".patch nothing, r1\n")

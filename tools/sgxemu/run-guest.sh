@@ -11,9 +11,12 @@
 #   --profile NAME      the emulator's profile (tools/sgxemu/src/profile.c) [a31-mp2]
 #   --qemu DIR          where build-qemu.sh built QEMU                     [required]
 #   --kernel FILE       the guest kernel (bzImage or zImage)               [required]
-#   --modules DIR       a directory of .ko files: drm_exec, gpu-sched, drm_gpuvm, drm_shmem_helper
-#                       if they are modules, then powervr_sgx               [required]
+#   --modules DIR       a directory of .ko files: powervr_sgx and the helpers it needs where
+#                       they are modules, loaded in DIR/load.txt's order    [required]
 #   --firmware FILE     the profile core's microkernel, built from ukernel/ [required]
+#   --firmware-also FILE  another image, under its own name (a microkernel built for
+#                       another core count, for the driver to pick); may be given more
+#                       than once
 #   --test FILE         the static powervr_sgx_test for the guest's arch   [required]
 #   --module-args ARGS  powervr_sgx's options [sgx544=1 on an SGX544 profile, else none]
 #   --timeout SECONDS   for the whole run                                  [300]
@@ -40,7 +43,7 @@ set -eu
 
 die() { echo "run-guest.sh: $*" >&2; exit 2; }
 
-ARCH=x86_64 PROFILE=a31-mp2 QEMU='' KERNEL='' MODULES='' FW='' TEST='' MODARGS=- TIMEOUT=300 TRACE=0 KEEP='' EXTRA=''
+ARCH=x86_64 PROFILE=a31-mp2 QEMU='' KERNEL='' MODULES='' FW='' FW_ALSO='' TEST='' MODARGS=- TIMEOUT=300 TRACE=0 KEEP='' EXTRA=''
 DISPLAY_MODE='' HOST_ROOT=0 RUN=''
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -50,6 +53,7 @@ while [ $# -gt 0 ]; do
 	--kernel) KERNEL=$2; shift 2 ;;
 	--modules) MODULES=$2; shift 2 ;;
 	--firmware) FW=$2; shift 2 ;;
+	--firmware-also) FW_ALSO="$FW_ALSO $2"; shift 2 ;;
 	--test) TEST=$2; shift 2 ;;
 	--module-args) MODARGS=$2; shift 2 ;;
 	--timeout) TIMEOUT=$2; shift 2 ;;
@@ -70,7 +74,11 @@ done
 case $PROFILE in
 a31-mp2 | omap4470) FW_NAME=sgx544_ukernel.bin DEF_MODARGS=sgx544=1 ;;
 ce5300) FW_NAME=sgx545.usse DEF_MODARGS= ;;
-omap3630) FW_NAME=sgx530.usse DEF_MODARGS= ;;
+omap3630) FW_NAME=sgx530.usse DEF_MODARGS=allow_unisolated=1 ;;
+# the SGX535's switch: sgx535=1, or on the bring-up branch enable_sgx535=1 at gate 6 with
+# every clock forced on (a module ignores the options it doesn't have); FW_NAME2 too
+ce4100) FW_NAME=sgx535.usse FW_NAME2=sgx535_ukernel.bin
+	DEF_MODARGS='sgx535=1 enable_sgx535=1 bringup_gate=6 probe_clkgate=0x00111111' ;;
 *) die "no firmware name for profile $PROFILE" ;;
 esac
 [ "$MODARGS" != - ] || MODARGS=$DEF_MODARGS
@@ -88,9 +96,17 @@ cp "$BUSYBOX" "$WORK/root/bin/busybox"
 mkdir -p "$WORK/root/host"
 printf '%s\n' "$RUN" > "$WORK/root/run.cmd"
 cp "$FW" "$WORK/root/lib/firmware/powervr_sgx/$FW_NAME"
-for m in drm_exec gpu-sched drm_gpuvm drm_shmem_helper powervr_sgx; do
-	[ -f "$MODULES/$m.ko" ] && cp "$MODULES/$m.ko" "$WORK/root/lib/modules/"
+[ -z "${FW_NAME2:-}" ] || cp "$FW" "$WORK/root/lib/firmware/powervr_sgx/$FW_NAME2"
+for f in $FW_ALSO; do
+	cp "$f" "$WORK/root/lib/firmware/powervr_sgx/"
 done
+# MODULES/load.txt (guest-ci.sh's): the helpers to load, dependencies first; else the usual four
+cp "$MODULES"/*.ko "$WORK/root/lib/modules/"
+if [ -f "$MODULES/load.txt" ]; then
+	cp "$MODULES/load.txt" "$WORK/root/lib/modules/"
+else
+	printf '%s\n' drm_exec gpu-sched drm_gpuvm drm_shmem_helper > "$WORK/root/lib/modules/load.txt"
+fi
 [ -f "$WORK/root/lib/modules/powervr_sgx.ko" ] || die "no powervr_sgx.ko in $MODULES"
 cat > "$WORK/root/init" <<EOF
 #!/bin/busybox sh
@@ -101,7 +117,7 @@ mount -t devtmpfs dev /dev
 # without DEVTMPFS_MOUNT the kernel started init with no console
 exec < /dev/console > /dev/console 2>&1
 mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
-for m in drm_exec gpu-sched drm_gpuvm drm_shmem_helper; do
+for m in \$(cat /lib/modules/load.txt); do
 	[ -f /lib/modules/\$m.ko ] && insmod /lib/modules/\$m.ko
 done
 echo "sgxemu-guest: loading powervr_sgx"
@@ -156,6 +172,8 @@ arm)
 	;;
 *) die "unknown arch $ARCH" ;;
 esac
+# QEMU's firmware beside its binary (a build tree, or ci's copy of one)
+[ ! -d "$QEMU/pc-bios" ] || set -- "$@" -L "$QEMU/pc-bios"
 LOG=$WORK/console.log
 [ "$TRACE" = 0 ] || set -- "$@" -d unimp -D "$WORK/qemu.log"
 [ $HOST_ROOT = 0 ] || set -- "$@" -virtfs local,path=/,mount_tag=hostroot,security_model=none,readonly=on,multidevs=remap

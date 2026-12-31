@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Joseph Telaak
-"""Per-unit busy/idle split of a regsample CSV (tools/ddk/regsample.c), from CLKGATESTATUS.
+"""Per-unit busy/idle split of a regsample CSV (tools/regs/regsample.c), from CLKGATESTATUS.
 
     python3 tools/state/busysplit.py CSV[.gz]... [--dur-ms 30000] [--idle]
 

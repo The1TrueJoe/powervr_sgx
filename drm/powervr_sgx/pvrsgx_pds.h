@@ -63,6 +63,8 @@ void pvrsgx_pds_ds(struct pvrsgx_pds *p, unsigned int r, u32 v);
 void pvrsgx_pds_movs(struct pvrsgx_pds *p, unsigned int dest, unsigned int a,
 		     unsigned int b, unsigned int c, unsigned int d);
 void pvrsgx_pds_halt(struct pvrsgx_pds *p);
+bool pvrsgx_pds_interleave(const struct pvrsgx_device *sdev);
+unsigned int pvrsgx_pds_doutu_data(const struct pvrsgx_device *sdev);
 struct pvrsgx_pds pvrsgx_pds_prog(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b,
 				  unsigned int data);
 void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e);

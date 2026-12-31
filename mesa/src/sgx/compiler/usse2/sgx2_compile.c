@@ -482,8 +482,6 @@ struct s2_layout {
 #define S2_DEP_T0_MAG_LINEAR_FLAG BITFIELD_BIT(12)
 #define S2_DEP_T0_MIPS_MASK       BITFIELD_RANGE(17, 10)
 #define S2_DEP_T0_MIPS            0x07f80000u /* 0x3fc in the field */
-/* with those filters a level of detail up to this magnifies (OpenGL ES 2.0 3.7.8's c) */
-#define S2_VTX_LOD_MAG_MAX        0.5f
 
 enum s2_val_kind {
    S2_VAL_NONE = 0,
@@ -3535,12 +3533,22 @@ s2_round(struct s2_ctx *s, bool floor, const struct s2_dst *d, nir_alu_instr *al
       if (!floor) {
          s2_ffrc_word(s, out, px);
       } else {
+         /* fract of an infinity is NaN (a tablet run, 2026-12-24), and so x - fract(x); min(x, NaN)
+          * is x when the NaN is in src2 (the volume wrap's max(NaN, 0.5) gave 0.5 there), and
+          * x - fract(x) is never above x, so the min gives floor(+-inf) = +-inf for one more
+          * word */
          s2_ffrc_word(s, s2_vref(t, 0), px);
          struct s2_ins *i = s2_add(s, SGX2_ISA_OPC_FSUB);
          i->in.wmask = SGX2_ISA_WMASK_VAL_XY;
-         i->dst = out;
+         i->dst = s2_vref(t, 0);
          i->src[2] = px;
          i->src[1] = s2_vref(t, 0);
+         i->in.src[1].lane = i->in.src[2].lane = SGX2_ISA_LANE_XY;
+         i = s2_add(s, SGX2_ISA_OPC_FMIN);
+         i->in.wmask = SGX2_ISA_WMASK_VAL_XY;
+         i->dst = out;
+         i->src[2] = s2_vref(t, 0);
+         i->src[1] = px;
          i->in.src[1].lane = i->in.src[2].lane = SGX2_ISA_LANE_XY;
       }
       if (!direct)
@@ -4505,35 +4513,6 @@ s2_fma_into(struct s2_ctx *s, struct s2_ref d, struct s2_ref a, struct s2_ref b,
    i->in.src[1].lane = SGX2_ISA_LANE_XY;
    i->src[2] = pc;
    i->in.src[2].lane = SGX2_ISA_LANE_XY;
-}
-
-/*
- * With a LINEAR magnifying filter and a nearest minifying one of mipmaps, OpenGL ES 2.0 3.7.8
- * magnifies up to a level of detail of 0.5, and the SGX544 up to 0 (dEQP
- * texture.vertex.cube.filtering.nearest_mipmap_*_linear_*, the quarter at 0.19: nearest texels where
- * the reference has LINEAR ones). A vertex program's level of detail is its own, so one up to 0.5
- * is read as 0, which magnifies.
- */
-static bool
-s2_vtx_lod_magnifies_past_0(uint32_t t0)
-{
-   return (t0 & S2_DEP_T0_MAG_LINEAR_FLAG) && !(t0 & S2_DEP_T0_MIN_LINEAR_FLAG) &&
-          (t0 & S2_DEP_T0_MIPS_MASK) == S2_DEP_T0_MIPS;
-}
-
-static void
-s2_vtx_lod(struct s2_ctx *s, struct s2_ref d, struct s2_ref lod)
-{
-   struct s2_ref past = s2_vref(s2_new_vreg(s, 1), 0), mask = s2_vref(s2_new_vreg(s, 1), 0);
-   struct s2_ins *i;
-
-   /* negative past 0.5; its sign over the word keeps the level of detail, or makes it 0 */
-   s2_fma_into(s, past, lod, s2_ref(S2_K, fui(-1.0f)), s2_ref(S2_K, fui(S2_VTX_LOD_MAG_MAX)));
-   i = s2_add(s, SGX2_ISA_OPC_ASR);
-   i->dst = mask;
-   i->src[1] = past;
-   i->src[2] = s2_ref(S2_IMM, S2_F32_SIGN_SHIFT);
-   s2_bitwise(s, SGX2_ISA_OPC_AND, d, lod, mask, false);
 }
 
 static struct s2_ref
@@ -6265,10 +6244,9 @@ s2_emit_dep_tex(struct s2_ctx *s, nir_tex_instr *tex, int ci)
       if (lod_i >= 0) {
          nir_legacy_src lsrc = nir_legacy_chase_src(&tex->src[lod_i].src);
 
-         if (s2_vtx_lod_magnifies_past_0(words[S2_DEP_T0_WORD]))
-            s2_vtx_lod(s, s2_vref((unsigned)lv, 0), s2_src_comp(s, &lsrc, 0));
-         else
-            s2_copy(s, s2_vref((unsigned)lv, 0), s2_src_comp(s, &lsrc, 0));
+         /* (GLES 2.0's magnification up to 0.5 is the driver's, in an ES 2.0 context only:
+          * sgx_program.c lower_es2_mag) */
+         s2_copy(s, s2_vref((unsigned)lv, 0), s2_src_comp(s, &lsrc, 0));
       } else {
          s2_limm(s, s2_vref((unsigned)lv, 0), S2_VTX_TEX_LOD_ZERO_BITS);
       }
@@ -6296,8 +6274,9 @@ s2_emit_dep_tex(struct s2_ctx *s, nir_tex_instr *tex, int ci)
    }
    if (by_level)
       s2_level_state(s, tex, level);
-   bool state_sa = c->opts->dep_state_sa && !vtx && base_i < 0 && !by_level;
-   const bool state_pa = c->opts->dep_state_in_pa && !vtx && base_i < 0 && !by_level;
+   const bool no_mip = tex->backend_flags & SGX_TEX_NO_MIP_LINEAR;
+   bool state_sa = c->opts->dep_state_sa && !vtx && base_i < 0 && !by_level && !no_mip;
+   const bool state_pa = c->opts->dep_state_in_pa && !vtx && base_i < 0 && !by_level && !no_mip;
    unsigned t = 0;
    struct s2_ref state;
 
@@ -6372,7 +6351,8 @@ s2_emit_dep_tex(struct s2_ctx *s, nir_tex_instr *tex, int ci)
          continue;
       }
       s2_limm(s, state_pa ? s2_ref(S2_PA, c->opts->dep_state_pa + k) : s2_vref(t, k),
-              words[k] | (unorm && k == S2_DEP_T3_WORD ? S2_DEP_T3_UNORM_FLAG : 0));
+              (words[k] & (no_mip && k == S2_DEP_T0_WORD ? ~SGX_T0_MIP_LINEAR_FLAG : ~0u)) |
+                 (unorm && k == S2_DEP_T3_WORD ? S2_DEP_T3_UNORM_FLAG : 0));
       struct s2_ins *l = list_last_entry(&s->ins, struct s2_ins, link);
 
       l->in.nosched |= !!(var & SGX_DEP_VARIANT_NOSCHED);

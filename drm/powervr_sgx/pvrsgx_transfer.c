@@ -120,20 +120,6 @@
 #define XFER_RENDER_TYPE_VAL_REGIONS	0
 
 /*
- * Word 101 (+0x194), which the microkernel ORs into DMS_CTRL's partition fields
- * (b22-26). Its bits are not understood beyond the counts below: on the SGX530,
- * 7 pixel partitions stall a transfer after a few tiles, and 3 vertex and
- * 3 pixel do not.
- */
-#define XFER_UNK194_RAW_SGX530		0x06c00000
-#define XFER_UNK194_RAW_DEFAULT		0x07c00000
-/*
- * The SGX544's field is b22-25, and a plain transfer's is b25 alone, which
- * starts the pixel side's PDS fetch (sgx544-a31.md, "Cache units").
- */
-#define XFER_UNK194_RAW_SGX544		0x02000000
-
-/*
  * An empty SGX544 region array: one entry, outside the target (no tile, no
  * stream), marked first and last (sgx544-a31.md: the TA marks a one-tile
  * array's entry 0 with both, b26 and b31|b28; b9 is an entry past the
@@ -257,9 +243,12 @@ int pvrsgx_transfer_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	cctx.priv = vm;
 
 	err = pvrsgx_cmd_copy(def, in->cmd, &tj->xfer, &present);
-	/* Host tiling: bring-up only while SGX530 client isolation is open, or the core's. */
+	/*
+	 * Host tiling: on a single-context core only while client isolation is
+	 * open; a core with a directory per client takes it.
+	 */
 	if (!err && (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_TRANSFER)) &&
-	    !pvrsgx_allow_unisolated && !sdev->family->unisolated)
+	    pvrsgx_core_single_context(sdev->family) && !pvrsgx_allow_unisolated)
 		err = -EOPNOTSUPP;
 	/* ZLS needs a microkernel that programs it. */
 	if (!err && (present & BIT_ULL(DRM_POWERVR_SGX_EXT_SGX530_ZLS)) &&
@@ -268,7 +257,7 @@ int pvrsgx_transfer_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	err = err ?: pvrsgx_cmd_take(sdev, def, &cctx, vm, &tj->xfer, present);
 	if (err)
 		return err;
-	err = pvrsgx_check_transfer(&tj->xfer);
+	err = pvrsgx_check_transfer(sdev->family->cmds, &tj->xfer);
 	/* The TA's context, sized from the tile range; NULL when the job named none. */
 	return err ?: pvrsgx_ta_job_init(job);
 }
@@ -456,12 +445,14 @@ int pvrsgx_transfer_sgx544_from_render(const struct pvrsgx_cmd_render_all *r, u6
 }
 
 /*
- * SGX544 (default 0 until it has run on the tablet): 4x multisampled renders. 0 reports one sample
- * a pixel, and a 4x RT dataset is refused.
+ * SGX544: 4x multisampled renders, on by default since they run on the SGX544MP2 and the SGX544MP3
+ * (OpenGL ES 3.0 asks for GL_MAX_SAMPLES of at least 4). Only an RT dataset made with 4 samples
+ * renders at 4x; every other render is as before. 0 reports one sample a pixel, and a 4x RT dataset
+ * is refused.
  */
-static bool pvrsgx_sgx544_msaa;
+static bool pvrsgx_sgx544_msaa = true;
 module_param_named(sgx544_msaa, pvrsgx_sgx544_msaa, bool, 0444);
-MODULE_PARM_DESC(sgx544_msaa, "SGX544: 4x multisampled renders (default 0: one sample a pixel)");
+MODULE_PARM_DESC(sgx544_msaa, "SGX544: 4x multisampled renders (default 1; 0: one sample a pixel)");
 
 u32 pvrsgx_transfer_sgx544_max_samples(void)
 {
@@ -623,7 +614,7 @@ int pvrsgx_transfer_sgx544_render_init(struct drm_file *file, struct pvrsgx_job 
 						 rj->nkicks ? &rj->kick[0].base : NULL,
 						 width, height, &tj->xfer, &present);
 	err = err ?: pvrsgx_cmd_take(sdev, tdef, &cctx, vm, &tj->xfer, present);
-	err = err ?: pvrsgx_check_transfer(&tj->xfer);
+	err = err ?: pvrsgx_check_transfer(sdev->family->cmds, &tj->xfer);
 	err = err ?: pvrsgx_ta_job_init(job);
 	if (err)
 		return err;
@@ -643,11 +634,11 @@ int pvrsgx_transfer_sgx544_render_init(struct drm_file *file, struct pvrsgx_job 
 }
 
 /*
- * Bring-up (SGX530 and SGX544, default off): idx,value pairs that replace words
- * 0-16 of every transfer command, the ones the microkernel programs into the
- * 3D, word 101 (+0x194), the partition bits it ORs into 0xa74, or words 43 and
+ * Bring-up (SGX530, SGX531 and SGX544, default off): idx,value pairs that
+ * replace words 0-16 of every transfer command, the ones the microkernel
+ * programs into the 3D, word 101 (+0x194), the partition bits it ORs into 0xa74, or words 43 and
  * 44 (+0xac, +0xb0), values to test on the SGX544 that no microkernel reads yet.
- * Words 43, 44 and 101 are the SGX544's only.
+ * Words 43 and 44 are the SGX544's only, word 101 the SGX531's and SGX544's.
  */
 /* A reg,value pair is two words; the parameter takes 32 of them, 16 pairs. */
 #define PROBE_XFER_PAIR_WORDS		2
@@ -658,7 +649,7 @@ int pvrsgx_transfer_sgx544_render_init(struct drm_file *file, struct pvrsgx_job 
 static unsigned int probe_xfer[PROBE_XFER_WORDS];
 static int probe_xfer_n;
 module_param_array(probe_xfer, uint, &probe_xfer_n, 0444);
-MODULE_PARM_DESC(probe_xfer, "Bring-up (SGX530, SGX544): idx,value pairs for transfer command words 0-16, 43, 44 and 101 (default none)");
+MODULE_PARM_DESC(probe_xfer, "Bring-up (SGX530, SGX531, SGX544): idx,value pairs for transfer command words 0-16, 43, 44 and 101 (default none)");
 
 #define PROBE_XFER_DMS	(offsetof(struct pvrsgx_fw_transfer_cmd, unk_194) / sizeof(u32))
 #define PROBE_XFER_AC	(offsetof(struct pvrsgx_fw_transfer_cmd, pad_ac) / sizeof(u32))
@@ -669,14 +660,17 @@ static void probe_xfer_words(struct pvrsgx_device *sdev, struct pvrsgx_fw_transf
 	u32 core = sdev->family->core;
 	int n = READ_ONCE(probe_xfer_n);
 
-	for (int i = 0;
-	     (core == PVRSGX_CORE_SGX530 || core == PVRSGX_CORE_SGX544) &&
-	     i + PROBE_XFER_PAIR_WORDS <= n; i += PROBE_XFER_PAIR_WORDS) {
-		u32 w = probe_xfer[i];
-		bool sgx544_word = w == PROBE_XFER_DMS || w == PROBE_XFER_AC ||
-				   w == PROBE_XFER_AC + 1;
+	if (core != PVRSGX_CORE_SGX530 && core != PVRSGX_CORE_SGX531 &&
+	    core != PVRSGX_CORE_SGX544)
+		return;
 
-		if (w < PROBE_XFER_WORDS_3D || (core == PVRSGX_CORE_SGX544 && sgx544_word))
+	for (int i = 0; i + PROBE_XFER_PAIR_WORDS <= n; i += PROBE_XFER_PAIR_WORDS) {
+		u32 w = probe_xfer[i];
+
+		if (w < PROBE_XFER_WORDS_3D ||
+		    (w == PROBE_XFER_DMS && core != PVRSGX_CORE_SGX530) ||
+		    (core == PVRSGX_CORE_SGX544 &&
+		     (w == PROBE_XFER_AC || w == PROBE_XFER_AC + 1)))
 			((u32 *)cmd)[w] = probe_xfer[i + 1];
 	}
 }
@@ -1143,12 +1137,7 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
 	}
 	cmd->size = sizeof(*cmd);
 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
-	/* The microkernel ORs this into DMS_CTRL's partition fields (b22-26). */
-	cmd->unk_194 = job->ctx->sdev->family->core == PVRSGX_CORE_SGX530 ?
-			      XFER_UNK194_RAW_SGX530 : XFER_UNK194_RAW_DEFAULT;
-	/* The SGX544's field is b22-25, and a plain transfer's is b25 alone. */
-	if (job->ctx->sdev->family->core == PVRSGX_CORE_SGX544)
-		cmd->unk_194 = XFER_UNK194_RAW_SGX544;
+	cmd->unk_194 = job->ctx->sdev->family->xfer_dms_ctl;
 	probe_xfer_words(job->ctx->sdev, cmd);
 
 	/* No source syncs; one destination, the kernel's completion sync. */

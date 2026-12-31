@@ -1,0 +1,23 @@
+SPDX-License-Identifier: MIT
+Copyright © 2026 Andrew Haines
+
+egl/drm: advertise EGL_EXT_swap_buffers_with_damage on the GBM platform
+
+dri2_swap_buffers_with_damage() calls the platform's swap_buffers when its
+vtbl has no swap_buffers_with_damage entry, and the DRM/GBM swap presents the
+whole back buffer. The damage rectangles are a hint, so the extension is
+supported: Weston's gl-renderer takes its damage path instead of logging
+swap buffers with damage: no.
+
+--- a/src/egl/drivers/dri2/platform_drm.c
++++ b/src/egl/drivers/dri2/platform_drm.c
+@@ -710,6 +710,9 @@ dri2_initialize_drm(_EGLDisplay *disp)
+ 
+    disp->Extensions.KHR_image_pixmap = EGL_TRUE;
+    disp->Extensions.EXT_buffer_age = EGL_TRUE;
++   /* the DRM/GBM swap path presents the whole back buffer; the damage
++    * rectangles are a hint it ignores, so the extension is supported */
++   disp->Extensions.EXT_swap_buffers_with_damage = EGL_TRUE;
+ 
+ #ifdef HAVE_WAYLAND_PLATFORM
+    dri2_dpy->device_name =

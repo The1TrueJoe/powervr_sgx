@@ -15,5 +15,5 @@ bring-up stage. Build scripts expect
 | `pds/` | PDS disassembler and example listings |
 | `state/` | Render-state decoder (`decode.py`, `--usse` disassembles the programs), per-draw statistics (`vdmstats.py`), the per-unit busy/idle split of a register sample (`busysplit.py`), the formulas that rebuild it (`build.py --check`) |
 | `probe/` | GLES2 (`probe.c`) and GLES1 (`probe1.c`) programs driven by environment variables, for one-change captures |
-| `ddk/` | Helpers for the Intel DDK userspace, kept for A/B testing: `sgxinit`, `gles2tri`, `gpubench`, `busidshim`, `sgxregs.sh` |
+| `regs/` | `sgxregs.sh` (read the identity registers on a board) and `regsample.c` (poll named registers, record transitions) |
 | `usse2/` | The SGX544's own shader compiler as a USSE2 oracle, under `qemu-arm` with libraries the user brings: `usse2c`, the corpus, `fieldmap.sh` and its manifests (`docs/porting/cores/usse2-isa.md`) |

@@ -61,8 +61,12 @@ def needs(cfg, files, labels, diff_cores, globs):
     gates = cfg["gate"]
     kp = cores_touched.compile_globs(cfg["kernel_paths"])
     kn = cores_touched.compile_globs(cfg.get("kernel_paths_not", []))
+    ng = cores_touched.compile_globs(cfg.get("no_gate_paths", []))
+    ngn = cores_touched.compile_globs(cfg.get("no_gate_paths_not", []))
     regs = {c: cores_touched.compile_globs(globs.get(c, [])) for c in cores_touched.CORES}
     out = {}
+    no_gate = bool(files) and all(cores_touched.matches(f, ng) and not cores_touched.matches(f, ngn)
+                                  for f in files)
 
     def add(core, why):
         if core in gates and why not in out.setdefault(core, []):
@@ -83,6 +87,10 @@ def needs(cfg, files, labels, diff_cores, globs):
             for c in hit:
                 if c in gates and c not in DIFF_CORES:
                     add(c, "its Mesa files")
+    # the emulator, its workflows and docs alone: the kernel and driver checks above still
+    # apply, the diffs' results don't
+    if no_gate:
+        diff_cores = set()
     for c in diff_cores:
         add(c, "output changed")
     for c, g in gates.items():
@@ -280,6 +288,18 @@ SELFTEST = [
     (["mesa/src/gallium/drivers/sgx/sgx_state535.c"], set(), set(), {"sgx535"}),
     (["mesa/src/sgx/isa/sgx2.xml"], set(), set(), set()),                                   # sgx544 only: no gate
     ([".github/workflows/lint.yml"], {"gate: sgx545"}, set(), {"sgx545"}),
+    # the emulator, its workflows and docs: no gate even when the diffs say output changed
+    (["tools/sgxemu/src/core.c", ".github/workflows/sgxemu-deqp.yml", "docs/porting/x.md"],
+     set(), {"sgx545", "sgx530"}, set()),
+    (["tools/sgxemu/ci/guest-ci.sh"], {"gate: sgx545"}, set(), {"sgx545"}),
+    # ... but a kernel or driver file beside them still gates
+    (["tools/sgxemu/src/core.c", "drm/powervr_sgx/pvrsgx_drv.c"], set(), set(),
+     {"sgx545", "sgx530", "sgx535"}),
+    (["tools/sgxemu/src/core.c", "ukernel/src/x.usasm"], set(), set(), {"sgx545", "sgx530", "sgx535"}),
+    (["tools/sgxemu/src/core.c", "docs/uapi/powervr_sgx_drm.h"], set(), set(),
+     {"sgx545", "sgx530", "sgx535"}),
+    (["tools/sgxemu/src/core.c", ".github/workflows/lint.yml"], set(), {"sgx545"}, {"sgx545", "sgx535"}),
+    (["docs/uapi/cmd/pvrsgx_cmd_defs.c"], set(), {"sgx545"}, {"sgx545", "sgx535"}),        # uAPI isn't docs
 ]
 
 

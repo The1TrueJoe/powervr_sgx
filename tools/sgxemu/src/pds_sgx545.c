@@ -180,6 +180,7 @@ static int doutd(struct pds545 *s, uint32_t src, uint32_t ctrl)
 	unsigned int n = FIELD_GET(PDS_DOUTD_COUNT_MASK, ctrl) + 1;
 	unsigned int reg = FIELD_GET(PDS_DOUTD_REG_MASK, ctrl);
 
+	sgxemu_logf(s->e, SGXEMU_TRACE_TASKS_FLAG, "PDS: DOUTD 0x%08x 0x%08x", src, ctrl);
 	for (unsigned int i = 0; i < n; i++) {
 		uint8_t b[4];
 		uint32_t v;
@@ -219,6 +220,8 @@ static int movs(struct pds545 *s, uint32_t w)
 		pa_put(s, FIELD_GET(PDS_DOUTA_REG_MASK, v[1]), v[0]);
 		return 0;
 	case PDS_DEST_VAL_DOUTU:
+		sgxemu_logf(s->e, SGXEMU_TRACE_TASKS_FLAG, "PDS: DOUTU %08x %08x %08x", v[0], v[1],
+			    v[2]);
 		memcpy(o->doutu, v, sizeof(o->doutu));
 		o->launched = true;
 		return 0;
@@ -227,6 +230,7 @@ static int movs(struct pds545 *s, uint32_t w)
 			sgxemu_fail(s->e, "PDS: more than %u DOUTIs", SGXEMU_PDS_DOUTIS_MAX);
 			return -1;
 		}
+		sgxemu_logf(s->e, SGXEMU_TRACE_TASKS_FLAG, "PDS: DOUTI %08x %08x", v[0], v[1]);
 		o->douti[o->ndouti].word = v[0];
 		o->douti[o->ndouti].next = v[1];
 		o->douti[o->ndouti].regs = 0;
@@ -238,6 +242,8 @@ static int movs(struct pds545 *s, uint32_t w)
 			sgxemu_fail(s->e, "PDS: more than %u DOUTTs", SGXEMU_PDS_DOUTTS_MAX);
 			return -1;
 		}
+		sgxemu_logf(s->e, SGXEMU_TRACE_TASKS_FLAG, "PDS: DOUTT %08x %08x %08x %08x (pa from %u)",
+			    v[0], v[1], v[2], v[3], o->npa);
 		memcpy(o->doutt[o->ndoutt], v, sizeof(o->doutt[o->ndoutt]));
 		o->doutt_ret[o->ndoutt] = 0;	/* the return form is T3's (sgx545_tex.c) */
 		o->ndoutt++;
@@ -336,11 +342,10 @@ int sgxemu_pds545_run(struct sgxemu *e, unsigned int core, uint32_t addr, unsign
 			    rows);
 		return -1;
 	}
-	/* a row is DS0's pair, then DS1's (the 2-dword interleave) */
-	for (unsigned int i = 0; i < start; i++) {
-		unsigned int row = i / PDS_ROW_WORDS, at = i % PDS_ROW_WORDS;
-
-		s.ds[at / PDS_DS_PER_ROW][PDS_DS_PER_ROW * row + at % PDS_DS_PER_ROW] = w[i];
+	/* the data segment: on the SGX545 a row is DS0's pair, then DS1's (the 2-dword interleave) */
+	for (unsigned int i = 0, bank, k; i < start; i++) {
+		sgxemu_pds_ds_place(e, i, &bank, &k);
+		s.ds[bank][k % PDS_DS_WORDS] = w[i];
 	}
 	if (in)
 		memcpy(s.in, in, sizeof(s.in));
