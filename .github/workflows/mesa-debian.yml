@@ -140,6 +140,8 @@ jobs:
             -Dgallium-drivers=sgx -Dvulkan-drivers=$V -Dplatforms= -Dglx=disabled \
             -Degl=disabled -Dgbm=disabled -Dllvm=disabled -Dopengl=true -Dgles2=enabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled
+          # the tskip test, where its source is
+          T=; [ ! -e mesa/src/gallium/winsys/sgx/drm/sgx_tskip.c ] || T=src/gallium/winsys/sgx/drm/sgx_tskip_test
           ninja -C build/mesa/debian/check src/sgx/isa/tests/sgx_isa_test \
             src/sgx/pds/tests/sgx_pds_test src/sgx/csbgen/tests/sgx_csb_test \
             src/sgx/compiler/sgx_compiler_test src/sgx/isa/sgx-asm src/sgx/isa/sgx-disasm \
@@ -150,7 +152,7 @@ jobs:
             src/gallium/winsys/sgx/drm/sgx_frame544_test src/gallium/winsys/sgx/drm/sgx_fprint_test \
             src/gallium/drivers/sgx/sgx_prim_test src/gallium/drivers/sgx/sgx_tex544_test \
             src/gallium/drivers/sgx/sgx_damage_test src/gallium/drivers/sgx/sgx_native_loops \
-            src/gallium/drivers/sgx/sgx_disk_cache_test src/gallium/drivers/sgx/sgx_drawbench \
+            src/gallium/drivers/sgx/sgx_disk_cache_test src/gallium/drivers/sgx/sgx_drawbench $T \
             ${V:+src/sgx/vulkan/libvulkan_sgx.so src/sgx/vulkan/sgxv_props_test}
           LC_ALL=C.UTF-8 meson test -C build/mesa/debian/check --suite sgx --no-rebuild --print-errorlogs
           # the texture layout rules' native test (mesa/tests/sgx_depth_cube_layout.c), no GPU

@@ -299,11 +299,23 @@ struct sgxws_ctx {
    struct sgxws_rt *pre_rt;
    struct sgxws_bo pre_color;
    unsigned pre_kicks; /* stats */
-   /* frames in flight: the ring slot recording now, and the kick that last
-    * used each slot */
+   /* The plane lanes (sgxws_lane_begin): a planar color buffer's planes 1 to
+    * SGXWS_LANES, each a frame of its own recorded beside the frame's (plane
+    * 0) and kicked after it in the same flush, so each of a draw's plane
+    * passes needs no render of its own.  lane: the one recording now (0: the
+    * frame); a lane's frame state and VDM ring wait in lanes[n - 1] while
+    * another records, as the pre-pass lane's do. */
+   unsigned lane;
+   struct {
+      void *frame;
+      struct sgxws_ring vdm;
+   } lanes[SGXWS_LANES];
+   unsigned lane_kicks; /* stats */
+   /* frames in flight: the ring slot recording now, and the kicks that last
+    * used each slot (first to seq: a pre-pass, the frame, its lanes) */
    unsigned slot, slots;
    struct {
-      uint32_t seq;
+      uint32_t first, seq;
       uint64_t kicked_ns;
       bool scanout;
    } slot_kick[SGXWS_MAX_SLOTS];
