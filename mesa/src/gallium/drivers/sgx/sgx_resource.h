@@ -150,7 +150,9 @@ struct sgx_resource {
     * and is sampled from this twiddled one (sgx_tex544_shadow), made again when
     * write_gen544 has moved on from shadow544_gen.  A shared/imported buffer
     * has no CPU copy: its twiddled sampled copy (sgx_tex544_shared_shadow) is
-    * made here from the mapped BO when the linear layout can't serve the sampler. */
+    * made here from the mapped BO when the linear layout can't serve the sampler.
+    * A host-tiled core's mipmapped render target keeps its sampled chain here
+    * too (sgx_tex_ht_chain). */
    struct sgxws_bo shadow544;
    uint32_t shadow544_gen, write_gen544;
    uint32_t shadow544_seq; /* the last kick that sampled shadow544 */

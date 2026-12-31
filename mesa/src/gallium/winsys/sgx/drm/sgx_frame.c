@@ -95,11 +95,23 @@ u8(float x)
 
 /* ------------------------------------------------------------------ memory */
 
+/* The host tiler's parameter buffers, which each slot keeps, take the general
+ * heap's addresses. When it is full the idle ones are released
+ * (sgxws_ht_trim) and the allocation is tried again. The caller holds the
+ * screen lock. */
 int
 sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
                     enum sgx_heap heap, uint32_t attribs, uint32_t size,
                     uint32_t align)
 {
+   if (heap == SGX_HEAP_GENERAL && d->ht_ctx) {
+      int e = d->kif->bo_alloc(d, bo, heap, attribs | SGXWS_ALLOC_RECOVERS, size, align);
+
+      if (e != -ENOMEM)
+         return e;
+      if (sgxws_ht_trim(d->ht_ctx) && d->verbose)
+         mesa_logi("sgx: trimmed idle parameter buffers for %#x bytes", size);
+   }
    return d->kif->bo_alloc(d, bo, heap, attribs, size, align);
 }
 
@@ -210,8 +222,14 @@ int
 sgxws_bo_import(struct sgxws_dev *d, struct sgxws_bo *bo, int dmabuf_fd,
                 uint32_t size)
 {
-   return d->kif->bo_import ? d->kif->bo_import(d, bo, dmabuf_fd, size)
-                            : -ENOTSUP;
+   if (!d->kif->bo_import)
+      return -ENOTSUP;
+   int e = d->kif->bo_import(d, bo, dmabuf_fd, size);
+
+   /* (its addresses may be the general heap's: sgxws_bo_alloc_heap) */
+   if (e == -ENOMEM && d->ht_ctx && sgxws_ht_trim(d->ht_ctx))
+      e = d->kif->bo_import(d, bo, dmabuf_fd, size);
+   return e;
 }
 
 int

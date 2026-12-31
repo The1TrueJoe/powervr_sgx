@@ -81,6 +81,7 @@ struct zombie {
  * another device or process has seen; handed out again only once the
  * timeline is past every job submitted before it was freed. */
 #define PSGX_CACHE_BYTES (32u << 20)
+#define PSGX_CACHE_MAX_BO (PSGX_CACHE_BYTES / 4)
 #define PSGX_CACHE_NS 1000000000ull /* idle for longer: released */
 
 struct cached_bo {
@@ -521,7 +522,7 @@ static bool
 cache_put(struct psgx_dev *dd, struct psgx_bo *impl)
 {
    if (impl->seen || impl->shared || impl->dmabuf_fd >= 0 || impl->code || impl->contig ||
-       impl->base.size > PSGX_CACHE_BYTES / 4)
+       impl->base.size > PSGX_CACHE_MAX_BO)
       return false;
    if (dd->n_cache == dd->max_cache) {
       unsigned max = dd->max_cache ? 2 * dd->max_cache : 64;
@@ -629,7 +630,9 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
    if (heap >= 16 || !dd->has_heap[heap])
       return -EINVAL;
    d->bo_allocs++;
-   if (!code && !contig) {
+   /* Only reusable allocations need a size class. Larger buffers
+    * never enter cache_put and padding them costs contiguous GPU VA. */
+   if (!code && !contig && bytes <= PSGX_CACHE_MAX_BO) {
       bytes = bucket_size(bytes);
       simple_mtx_lock(&dd->lock);
       impl = cache_take(dd, heap, bytes, align > 0x1000 ? align : 0x1000);
@@ -700,7 +703,11 @@ psgx_bo_alloc(struct sgxws_dev *d, struct sgxws_bo *bo, enum sgx_heap heap,
       goto fail_bo;
 
    simple_mtx_lock(&dd->lock);
+   /* Keep aligned per-slot scratch out of the middle of the resource
+    * range. The heap lock covers placement as well as the allocation. */
+   dd->vma[heap].alloc_high = attribs & SGXWS_ALLOC_HIGH;
    va = va_alloc(dd, heap, bytes, align > 0x1000 ? align : 0x1000);
+   dd->vma[heap].alloc_high = false;
    simple_mtx_unlock(&dd->lock);
    if (!va) {
       /* (a full texture heap is the caller's to fall back from, and a full code heap to empty) */

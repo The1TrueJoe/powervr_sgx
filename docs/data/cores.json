@@ -153,13 +153,13 @@
       "platforms": "An MT8377 tablet (rev 1.1.0); MT6513, MT6573, MT6575 and MT6577 untried",
       "kernel": "Powers, identifies and runs the core; one memory context, so clients aren't isolated",
       "microkernel": "Boots and runs 3D transfers from the open image",
-      "mesa": "None yet",
+      "mesa": "Host-tiled OpenGL ES 2.0 on an MT8377, including 1,473 dEQP-GLES2 fragment operator cases",
       "gating": "`DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1` and `powervr_sgx.sgx531=1`",
-      "tests": "`ukernel/golden/sgx531.sha256`; `ukernel/test_sgx531.py`; `drm/tests/powervr_sgx_blit.c`",
+      "tests": "`ukernel/golden/sgx531.sha256`; `ukernel/test_sgx531.py`; `mesa/tests/sgx_hwt530.c`; dEQP-GLES2 on rev 1.1.0",
       "readme": [
         {
           "hardware": "MediaTek MT8377, MT6513, MT6573, MT6575, MT6577",
-          "note": "off by default; 3D transfers on an MT8377 tablet ([notes](docs/porting/cores/sgx531.md))"
+          "note": "off by default; host-tiled OpenGL ES 2.0 in part on an MT8377 tablet ([notes](docs/porting/cores/sgx531.md))"
         }
       ]
     },
@@ -415,7 +415,7 @@
     },
     {
       "name": "MediaTek MT8377",
-      "devices": "A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel and 3D transfers",
+      "devices": "A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel, 3D transfers and host-tiled rendering",
       "core": "sgx531",
       "family": null,
       "tested": true

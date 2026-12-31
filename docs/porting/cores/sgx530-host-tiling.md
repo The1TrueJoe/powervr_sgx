@@ -151,9 +151,10 @@ the levels. T0 b21-26 is the LOD bias, in eighths of a level, with 32 meaning no
 level finer, and 48 two levels coarser. The SGX545 has no bias at 0x3f, and 0 on this core
 reads level 0 up to LOD 4. That also picks the min or mag filter from the biased LOD, so before
 this, a texture whose min and mag filters differed filtered wrongly too. A mipmapped 2D texture
-stays twiddled even when something may render into it, so it isn't a render target on this
-core. glGenerateMipmap fills its levels on the CPU. Cube maps keep their levels in each face's
-chain, the faces `sgx_tex_offset` apart, and read right (C,
+that something may render into is rows, and is sampled from a separate twiddled chain
+(`sgx_tex_ht_chain`). The rows are made at the first render into it. glGenerateMipmap fills
+its levels on the CPU. Cube maps keep their levels in each face's chain, the faces
+`sgx_tex_offset` apart, and read right (C,
 [log](../../log/entries/2026-12-07-2330-sgx530-mipmaps.md)).
 A cube with levels that's sampled without mipmaps reads its level-0 copy
 (`sgx_resource_cube0`), as on the SGX545. A sampler without mipmaps steps from face to face as
@@ -267,8 +268,8 @@ draw through the pipeline.
   correct images.
 - Vertex texture fetch is the draw module's too: gallivm samples each vertex unit from the
   texture's linear CPU copy, or a render target's rows, after any render into it has landed
-  (`ht_vs_textures`). So the vertex units are advertised only with LLVM's draw module
-  (`sgx_draw530_vtf`); with `DRAW_USE_LLVM=0` or `SGX_DEBUG=novtf` there are none.
+  (`ht_vs_textures`). Without LLVM the draw module's interpreter samples through
+  `ht_vs_samples`. With `SGX_DEBUG=novtf` there are no vertex units (`sgx_draw530_vtf`).
   dEQP-GLES2's vertex texture cases all pass. Two carried Mesa patches make gallivm
   sample as GL ES 2.0 says: 0029, the min/mag switch at lod 0.5 for a LINEAR mag
   and a NEAREST_MIPMAP_* min, and 0030, a non-seamless cube's wrap modes.
