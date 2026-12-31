@@ -274,10 +274,12 @@ open_screen(struct sgx_screen *screen)
    sgx_disk_cache_attach(screen, disk_cache_create(CACHE_DRIVER, CACHE_BUILD, 0));
 }
 
-/* a cache filled in one process is read in the next: the program comes back for the same options,
- * and not with any one of them changed */
+/* a cache filled in one process is read in the next: the program comes back for
+ * the same options, and not with any one of them changed. @read_wait:
+ * SGX_CACHE_READ_WAIT_MS ("0": the draw reads the disk itself; NULL: the
+ * default, the reader thread) */
 static void
-test_filled(const nir_shader *nir)
+test_filled(const nir_shader *nir, const char *read_wait)
 {
    static struct sgx_screen screen;
    uint64_t code[] = {0x0123456789abcdefull, 0xfedcba9876543210ull};
@@ -295,7 +297,14 @@ test_filled(const nir_shader *nir)
    sgx_disk_cache_store(&screen, key, &in);
    sgx_disk_cache_fini(&screen);
 
+   if (read_wait)
+      setenv("SGX_CACHE_READ_WAIT_MS", read_wait, 1);
    open_screen(&screen);
+   unsetenv("SGX_CACHE_READ_WAIT_MS");
+   CHECK(screen.cache_reader_ok == !read_wait,
+         "the reader thread is %s with SGX_CACHE_READ_WAIT_MS=%s",
+         screen.cache_reader_ok ? "on" : "off",
+         read_wait ? read_wait : "(unset)");
    cache = screen.disk_cache;
    key_of(nir, key);
    memset(&out, 0, sizeof(out));
@@ -442,7 +451,8 @@ main(void)
    disk_cache_destroy(cache);
    /* (first: a fork's child has none of the threads made later) */
    test_endings(nir);
-   test_filled(nir);
+   test_filled(nir, NULL);
+   test_filled(nir, "0");
    ralloc_free(nir);
    glsl_type_singleton_decref();
 

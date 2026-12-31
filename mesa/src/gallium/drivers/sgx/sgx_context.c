@@ -235,6 +235,19 @@ stats_report(struct sgx_context *ctx, bool last)
       ctx->stats.draw_ns * ms,
       ctx->stats.flush_ns * ms, ctx->stats.tex_ns * ms, ctx->stats.tex_copy_ns * ms,
       ctx->stats.compile_ns * ms);
+   if (p_atomic_read(&sgx_screen(ctx->base.screen)->cache_reads)) {
+      struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+
+      fprintf(
+         stderr,
+         "sgx stats: disk cache so far: %u reads, %u found, %u given up after %.0f ms (compiled "
+         "instead); the longest wait %.1f ms\n",
+         p_atomic_read(&screen->cache_reads),
+         p_atomic_read(&screen->cache_read_hits),
+         p_atomic_read(&screen->cache_reads_late),
+         screen->cache_read_wait_ns * ms,
+         p_atomic_read(&screen->cache_read_max_ns) * ms);
+   }
    if (p_atomic_read(&sgx_screen(ctx->base.screen)->rows544_bytes)) {
       struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 

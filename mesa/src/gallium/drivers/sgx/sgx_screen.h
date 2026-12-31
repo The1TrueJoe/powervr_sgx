@@ -10,9 +10,10 @@
 
 #include "pipe/p_screen.h"
 #include "util/list.h"
-#include "util/simple_mtx.h"
 #include "util/pb_slab.h"
+#include "util/simple_mtx.h"
 #include "util/slab.h"
+#include "util/u_queue.h"
 
 #include "sgxws.h"
 
@@ -260,6 +261,16 @@ struct sgx_screen {
    size_t cache_held_max_bytes; /* past it they all go (CACHE_HELD_MAX_BYTES) */
    int64_t cache_used_ns;  /* the last lookup or store */
    int64_t cache_quiet_ns; /* SGX_CACHE_QUIET_MS */
+   /* the reads of the disk cache: a thread of their own, so that a draw waits
+    * for one at most cache_read_wait_ns (SGX_CACHE_READ_WAIT_MS) and then
+    * compiles the program itself */
+   struct util_queue cache_reader;
+   bool cache_reader_ok;
+   int64_t cache_read_wait_ns;
+   /* (SGX_DEBUG=stats, from the start) reads asked of the disk, found there,
+    * given up waiting for, and the longest wait */
+   uint32_t cache_reads, cache_read_hits, cache_reads_late;
+   uint64_t cache_read_max_ns;
    char name[48];
 };
 
