@@ -10857,7 +10857,7 @@ struct sgx_pipe_shader *
 sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool tris)
 {
    const struct pipe_rasterizer_state *rs = ctx->rasterizer ? &ctx->rasterizer->base : NULL;
-   /* filled triangles under a polygon stipple: it's discarded by in the
+   /* filled triangles under a polygon stipple: it's discarded in the
     * program (sgx_lower_stipple_fs) */
    const struct sgx_stipple *stipple =
       tris && rs && rs->poly_stipple_enable && ctx->stipple &&
