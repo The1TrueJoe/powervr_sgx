@@ -160,6 +160,9 @@ struct sgxws_target {
    /* no ZLS load (zls_load false) and no store: depth and stencil live only
     * within the render (sgxws_zls_nostore) */
    bool zls_nostore;
+   /* zls_va is loaded (zls_load) and never stored: a plane lane's, kicked
+    * before the frame that stores it (sgxws_lane_begin sets it) */
+   bool zls_load_only;
    /* the zls_va buffer's, kept by the winsys across its renders, or NULL: always stored */
    struct sgxws_zls_flat *zls_flat;
    /* 4: the render target is 4x multisampled (its rt made with 4 samples):
@@ -834,12 +837,13 @@ int sgxws_pre_draw(struct sgxws_ctx *c, const struct sgxws_draw *d);
 /*
  * Plane lanes: lane n (1 to SGXWS_LANES) is a frame of its own, into
  * another plane of the frame's color buffer, recorded beside the frame's
- * and kicked right after it by every flush (sgxws_lanes_seq: the last
- * kick).  sgxws_lane_begin begins lane n's frame (rt, into t) while the
- * frame records; -EBUSY when it records into another.  sgxws_lane picks
- * where begins, clears and draws go: lane n, begun, or the frame (0).  A
- * flush from a lane flushes the frame and every lane, and leaves the frame
- * recording (lane 0).  SGX545 only: -ENOTSUP elsewhere.
+ * and kicked right before it by every flush: a lane loads the frame's depth
+ * and stencil buffer and stores none (the frame's render, after it, stores
+ * it; sgxws_lanes_seq: the frame's kick).  sgxws_lane_begin begins lane n's
+ * frame (rt, into t) while the frame records; -EBUSY when it records into
+ * another.  sgxws_lane picks where begins, clears and draws go: lane n, begun,
+ * or the frame (0).  A flush from a lane flushes the frame and every lane, and
+ * leaves the frame recording (lane 0).  SGX545 only: -ENOTSUP elsewhere.
  */
 #define SGXWS_LANES 3
 int sgxws_lane_begin(struct sgxws_ctx *c, unsigned n, struct sgxws_rt *rt,
@@ -847,8 +851,8 @@ int sgxws_lane_begin(struct sgxws_ctx *c, unsigned n, struct sgxws_rt *rt,
 int sgxws_lane(struct sgxws_ctx *c, unsigned n);
 /* lane n's frame records into t_va (0: it records nothing) */
 uint32_t sgxws_lane_target(const struct sgxws_ctx *c, unsigned n);
-/* the kick that ends the frame's lanes too: sgxws_next_seq and one more a
- * lane that records */
+/* the frame's kick, after its lanes': sgxws_next_seq and one more a lane
+ * that records */
 uint32_t sgxws_lanes_seq(const struct sgxws_ctx *c);
 /* a core that bins frames on the CPU (sgx_core.host_tiled): a triangle the
  * driver shaded and clipped, in window coordinates (x and y in pixels from

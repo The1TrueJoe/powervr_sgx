@@ -1861,11 +1861,13 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
       }
    }
    if (c->target.zls_va && !c->target.zls_nostore &&
+       (c->target.zls_load || !c->target.zls_load_only) &&
        (dd->render_exts & BITFIELD64_BIT(DRM_POWERVR_SGX_EXT_SGX545_RENDER))) {
       /* the kernel adds the tile count and the ZLS base */
       render.depth_addr = c->target.zls_va;
       render.stencil_addr = c->target.zls_va + pad * 4;
-      zls.zls_control = SGXWS_ZLS_BASE | SGXWS_ZLS_STORE |
+      zls.zls_control = SGXWS_ZLS_BASE |
+                        (c->target.zls_load_only ? 0 : SGXWS_ZLS_STORE) |
                         (c->target.zls_load ? SGXWS_ZLS_LOAD : 0);
       /* the 3D flags of a render with a depth buffer (kick b19-20) [D] */
       zls.flags_3d = 0x180;

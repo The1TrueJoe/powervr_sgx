@@ -3656,9 +3656,11 @@ int
 sgxws_lane_begin(struct sgxws_ctx *c, unsigned n, struct sgxws_rt *rt,
                  const struct sgxws_target *t)
 {
+   struct sgxws_target lt = *t;
    struct sgxws_ring *r;
    int e;
 
+   lt.zls_load_only = true; /* (the frame, after it, stores) */
    if (c->dev->core->host_tiled || c->dev->core->usse == SGX_USSE2)
       return -ENOTSUP;
    if (!n || n > SGXWS_LANES || c->lane || !c->rt || c->in_pre)
@@ -3678,8 +3680,9 @@ sgxws_lane_begin(struct sgxws_ctx *c, unsigned n, struct sgxws_rt *rt,
       ring_use_slot(r, c->slot);
    }
    sgxws_lane(c, n);
-   e = c->rt && (c->rt != rt || c->target.va != t->va) ? -EBUSY
-                                                       : sgxws_begin(c, rt, t);
+   e = c->rt && (c->rt != rt || c->target.va != t->va)
+          ? -EBUSY
+          : sgxws_begin(c, rt, &lt);
    sgxws_lane(c, 0);
    return e;
 }
@@ -3707,8 +3710,9 @@ sgxws_lanes_seq(const struct sgxws_ctx *c)
    return seq;
 }
 
-/* the lanes' frames, after the frame's (from the frame, lane 0): kicked as
- * the next kicks, or dropped (an error, or a core the lanes aren't for) */
+/* the lanes' frames (from the frame, lane 0): kicked as the next kicks,
+ * before the frame's, whose render stores the depth and stencil each loads;
+ * or dropped (an error, or a core the lanes aren't for) */
 static int
 lanes_end(struct sgxws_ctx *c, uint32_t *seq, bool kick)
 {
@@ -3725,11 +3729,11 @@ lanes_end(struct sgxws_ctx *c, uint32_t *seq, bool kick)
       if (kick) {
          target_wait(c);
          sgxws_vdm_end(c);
-         ++*seq;
          k = c->dev->nosubmit ? 0 : c->dev->kif->kick(c, *seq);
          rt->seq = *seq;
          rt->seq_slot = c->slot;
          rt->frames++;
+         c->kicks = (*seq)++;
          c->lane_kicks++;
       }
       c->rt = NULL;
@@ -3790,7 +3794,7 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
 {
    const struct sgxws_kif *kif = c->dev->kif;
    struct sgxws_rt *s;
-   uint32_t first = c->kicks + 1, seq = first, frame_seq;
+   uint32_t first = c->kicks + 1, seq = first;
    int e, built = 0;
 
    sgxws_lane(c, 0); /* (from a lane: the frame and every lane) */
@@ -3816,18 +3820,15 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    else if (built)
       e = built == -ENOTSUP ? 0 : built; /* nothing this core renders yet */
    else if (c->dev->nosubmit)
-      e = 0; /* built (and fingerprinted) only: never kicked */
+      e = lanes_end(c, &seq, true); /* built (and fingerprinted) only */
    else {
       int pe = pre_kick(c, &seq);
-      e = kif->kick(c, seq);
-      e = e ? e : pe;
-   }
-   frame_seq = seq;
-   {
-      int le = lanes_end(c, &seq, !e && !built);
+      int le = lanes_end(c, &seq, true);
 
-      e = e ? e : le;
+      e = kif->kick(c, seq);
+      e = e ? e : pe ? pe : le;
    }
+   lanes_end(c, &seq, false); /* (the ones not kicked) */
    ht = sgxws_host_lap(c, SGXWS_HOST_PHASE_KICK, ht);
    c->kicks = seq;
    if (c->dev->nosubmit)
@@ -3836,7 +3837,7 @@ sgxws_flush_(struct sgxws_ctx *c, unsigned timeout_ms)
    c->slot_kick[c->slot].seq = seq;
    c->slot_kick[c->slot].kicked_ns = sgxws_now_ns();
    c->slot_kick[c->slot].scanout = c->target.scanout;
-   s->seq = frame_seq;
+   s->seq = seq;
    s->seq_slot = c->slot;
    if (!e && timeout_ms && !c->dev->nosubmit) {
       uint64_t t0 = sgxws_now_ns();
