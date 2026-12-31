@@ -10859,12 +10859,12 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool tris)
    const struct pipe_rasterizer_state *rs = ctx->rasterizer ? &ctx->rasterizer->base : NULL;
    /* filled triangles under a polygon stipple: it's discarded by in the
     * program (sgx_lower_stipple_fs) */
-   const struct sgx_stipple *stip =
+   const struct sgx_stipple *stipple =
       tris && rs && rs->poly_stipple_enable && ctx->stipple &&
             rs->fill_front == PIPE_POLYGON_MODE_FILL && rs->fill_back == PIPE_POLYGON_MODE_FILL
          ? ctx->stipple
          : NULL;
-   const uint32_t stip_id = stip ? stip->id : 0;
+   const uint32_t stipple_id = stipple ? stipple->id : 0;
    const struct sgx_core *core = sgx_screen(ctx->base.screen)->core;
    struct sgx_pipe_shader **slot;
    uint8_t cmp[PIPE_MAX_SAMPLERS] = {0};
@@ -10911,13 +10911,13 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool tris)
                v->u.tex.last_level > v->u.tex.first_level)
          dep_mip |= 1u << unit;
    }
-   if (!m && !depth && !dep_mip && !keyed && !stip_id)
+   if (!m && !depth && !dep_mip && !keyed && !stipple_id)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
       struct sgx_pipe_shader *v = fs->variants_srgb[i];
 
       if (v && v->npot_cube == m && v->depth == depth && v->dep_mip == dep_mip &&
-          v->ht_stipple == stip_id && !memcmp(v->compare, cmp, sizeof(cmp)) &&
+          v->ht_stipple == stipple_id && !memcmp(v->compare, cmp, sizeof(cmp)) &&
           !memcmp(v->swz, swz, sizeof(swz)))
          return v->failed ? NULL : v;
    }
@@ -10933,12 +10933,12 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool tris)
    v->dep_mip = dep_mip;
    memcpy(v->compare, cmp, sizeof(cmp));
    memcpy(v->swz, swz, sizeof(swz));
-   v->ht_stipple = stip_id;
+   v->ht_stipple = stipple_id;
    nir_shader *nir = fs->ht_nir;
 
-   if (stip) {
+   if (stipple) {
       nir = nir_shader_clone(NULL, fs->ht_nir);
-      sgx_lower_stipple_fs(nir, stip->rows);
+      sgx_lower_stipple_fs(nir, stipple->rows);
    }
    v->ht_compiled = compile_shader(ctx, v, nir, NULL, 0, 0, keyed ? swz : NULL, 0, NULL, false,
                                    depth, keyed ? cmp : NULL, 0, 0, dep_mip, 0, false, false);
