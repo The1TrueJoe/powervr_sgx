@@ -20,7 +20,9 @@
 # QEMU's build dependencies (ninja, glib, pixman, python3-venv), and QEMU_TARBALL or the
 # network for QEMU's release. JOBS caps the parallel build jobs (default: every CPU).
 # Exit code: run-guest.sh's (0 every test passed, 1 one failed, 2 the guest never got
-# there), or 3 if a build failed.
+# there), or 3 if a build failed. GUEST_BUILD_ONLY=1 stops after the builds (QEMU in
+# WORK/qemu, the modules in WORK/modules, the microkernel in WORK/ukernel/CORE.fw), for
+# ci/guest-deqp.sh to run later; TEST is then not used ("-").
 set -eu
 
 QEMU_VERSION=8.2.2
@@ -37,7 +39,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 TOP=$(cd "$HERE/../../.." && pwd)
 LINUX=$(cd "$1" && pwd)
 LINUX_SRC=${LINUX_SRC:-$LINUX}
-TEST=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+BUILD_ONLY=${GUEST_BUILD_ONLY:-0}
+[ "$BUILD_ONLY" = 1 ] || TEST=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 mkdir -p "${3:-build-guest}"
 W=$(cd "${3:-build-guest}" && pwd)
 JOBS=${JOBS:-$(nproc)}
@@ -61,22 +64,37 @@ cp -RL "$TOP/drm/powervr_sgx" "$W/powervr_sgx"
 sh "$TOP/drm/ci/compat.sh" "$LINUX_SRC" "$W/powervr_sgx" > "$W/compat.log" 2>&1 ||
 	{ cat "$W/compat.log"; die "drm/ci/compat.sh failed"; }
 make -C "$LINUX" ARCH=x86_64 M="$W/powervr_sgx" CONFIG_DRM_POWERVR_SGX=m CONFIG_DRM_POWERVR_SGX_EMU=y \
+	CONFIG_DRM_POWERVR_SGX_SGX535=y \
 	W=1 -j"$JOBS" modules > "$W/module.log" 2>&1 || { cat "$W/module.log"; die "the module build failed"; }
 if grep -E 'warning:|error:' "$W/module.log"; then
 	die "the module built with warnings"
 fi
 rm -rf "$W/modules" && mkdir -p "$W/modules"
 cp "$W/powervr_sgx/powervr_sgx.ko" "$W/modules/"
-# the DRM helpers the driver takes, where this kernel has them as modules
-for m in drivers/gpu/drm/drm_exec drivers/gpu/drm/drm_gpuvm drivers/gpu/drm/drm_shmem_helper \
-	drivers/gpu/drm/scheduler/gpu-sched; do
-	[ ! -f "$LINUX/$m.ko" ] || cp "$LINUX/$m.ko" "$W/modules/"
+# the modules powervr_sgx needs, where this kernel has them as modules, and theirs in turn
+# (drm_shmem_helper takes drm_kms_helper on kernels with the shmem fbdev): load.txt
+# lists them dependencies first
+: > "$W/modules/load.txt"
+need() {
+	grep -qx "$1" "$W/modules/load.txt" && return 0
+	set -- "$1" "$(find "$LINUX" -name "$1.ko" -o -name "$(echo "$1" | tr _ -).ko" | head -n 1)"
+	[ -n "$2" ] || return 0
+	for d in $(modinfo -F depends "$2" | tr , ' '); do
+		need "$d"
+	done
+	cp "$2" "$W/modules/$1.ko"
+	echo "$1" >> "$W/modules/load.txt"
+}
+for d in $(modinfo -F depends "$W/powervr_sgx/powervr_sgx.ko" | tr , ' '); do
+	need "$d"
 done
+echo "guest-ci: modules $(tr '\n' ' ' < "$W/modules/load.txt")"
 
 case $PROFILE in
 a31-mp2 | omap4470) CORE=sgx544 ;;
 ce5300) CORE=sgx545 ;;
 omap3630) CORE=sgx530 ;;
+ce4100) CORE=sgx535 ;;
 *) die "no microkernel core for profile $PROFILE" ;;
 esac
 echo "guest-ci: the $CORE microkernel from ukernel/"
@@ -86,6 +104,10 @@ python3 "$TOP/ukernel/build.py" $CORE "$W/ukernel/$CORE.img" "$W/ukernel/$CORE.j
 python3 "$TOP/drm/tools/mkukfw.py" "$W/ukernel/$CORE.img" -o "$W/ukernel/$CORE.fw" \
 	--manifest "$W/ukernel/$CORE.json" >> "$W/ukernel.log" 2>&1 ||
 	{ cat "$W/ukernel.log"; die "packing the microkernel failed"; }
+if [ "$BUILD_ONLY" = 1 ]; then
+	echo "guest-ci: built in $W"
+	exit 0
+fi
 
 echo "guest-ci: the guest, profile $PROFILE"
 set +e

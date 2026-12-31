@@ -24,6 +24,7 @@ void sgxemu_ta545_free(struct sgxemu *e);
 /* sgx545_3d.c: the same for the 3D, whose side of an emit is t0 (the pixel event's) */
 bool sgxemu_3d545_write(struct sgxemu *e, unsigned int core, uint32_t off, uint32_t v);
 bool sgxemu_3d545_pending(const struct sgxemu *e);
+void sgxemu_3d545_use_reset(struct sgxemu *e);
 void sgxemu_3d545_run(struct sgxemu *e);
 bool sgxemu_3d545_emit(struct sgxemu *e, struct sgxemu_task *t, const struct usse1_emit *em);
 void sgxemu_3d545_free(struct sgxemu *e);

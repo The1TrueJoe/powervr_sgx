@@ -59,6 +59,10 @@
 #define   T1_FORMAT_VAL_F16		0x0b
 #define   T1_FORMAT_VAL_F16F16		0x11
 #define   T1_FORMAT_VAL_F16X4		0x1b
+#define   T1_FORMAT_VAL_F32		0x12	/* one 32-bit word, every bit kept */
+#define   T1_FORMAT_VAL_F32F32		0x1e
+#define   T1_FORMAT_VAL_UNORM16		0x09
+#define   T1_FORMAT_VAL_UNORM16X2	0x0f
 #define T1_LAYOUT_MASK			GENMASK(31, 29)
 #define   T1_LAYOUT_VAL_2D		0	/* twiddled */
 #define   T1_LAYOUT_VAL_CUBE		2
@@ -78,6 +82,9 @@
 #define T3_NORMALIZED_FLAG		BIT(T3_NORMALIZED_SHIFT)
 
 #define F16_BYTES			2
+#define F32_BYTES			4
+#define UNORM16_BYTES			2
+#define UNORM16_MAX			65535.0f
 #define F16_SIGN_SHIFT			15
 #define F16_SIGN_FLAG			BIT(F16_SIGN_SHIFT)
 #define F16_EXP_MASK			GENMASK(14, 10)
@@ -238,6 +245,14 @@ static int fmt_bytes(unsigned int fmt)
 		return 2 * F16_BYTES;
 	case T1_FORMAT_VAL_F16X4:
 		return SGXEMU_TEX_CHANNELS * F16_BYTES;
+	case T1_FORMAT_VAL_F32:
+		return F32_BYTES;
+	case T1_FORMAT_VAL_F32F32:
+		return 2 * F32_BYTES;
+	case T1_FORMAT_VAL_UNORM16:
+		return UNORM16_BYTES;
+	case T1_FORMAT_VAL_UNORM16X2:
+		return 2 * UNORM16_BYTES;
 	}
 	return -1;
 }
@@ -491,6 +506,21 @@ static int texel(struct sgxemu *e, unsigned int core, const struct tex *t, unsig
 		}
 		return 0;
 	}
+	case T1_FORMAT_VAL_UNORM16:
+	case T1_FORMAT_VAL_UNORM16X2:
+		c[0] = c[1] = c[2] = 0.0f;
+		c[3] = 1.0f;
+		for (unsigned int k = 0; k < t->bytes / UNORM16_BYTES; k++)
+			c[k] = (float)(b[UNORM16_BYTES * k] |
+				       b[UNORM16_BYTES * k + 1] << BYTE_BITS) / UNORM16_MAX;
+		return 0;
+	case T1_FORMAT_VAL_F32:
+	case T1_FORMAT_VAL_F32F32:
+		c[0] = c[1] = c[2] = 0.0f;
+		c[3] = 1.0f;
+		for (unsigned int k = 0; k < t->bytes / F32_BYTES; k++)
+			memcpy(&c[k], b + F32_BYTES * k, F32_BYTES);
+		return 0;
 	case T1_FORMAT_VAL_L8_A8:
 		if (t->select == T3_SELECT_VAL_A_ALONE) {
 			c[0] = c[1] = c[2] = 0.0f;
@@ -542,6 +572,9 @@ static int filter(struct sgxemu *e, unsigned int core, const struct tex *t, unsi
 	u = coord_cut(u);
 	v = coord_cut(v);
 	level_size(t, lv, &w, &h);
+	/* 32-bit words are returned as they are: the model samples them nearest */
+	if (t->fmt == T1_FORMAT_VAL_F32 || t->fmt == T1_FORMAT_VAL_F32F32)
+		linear = false;
 	if (!linear) {
 		int x = wrap((int)floorf(u * (float)w), w, ws), y = wrap((int)floorf(v * (float)h), h, wt);
 

@@ -27,6 +27,7 @@
  *    lrp1, sop3x, dot's alpha ops, the k18/k19/x4/x5/x7 selects, fpma sat, efo f3_10,
  *    pck's o8, the ima32 and fmad16 halves of fdual.
  */
+#include <float.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1146,6 +1147,20 @@ static uint32_t f32_put(float f)
 	return b;
 }
 
+static float f16_get(uint16_t h);
+static uint16_t f16_put(double x, bool to_zero);
+
+/* for usse1.c: an IEEE half as f32 bits, and f32 bits as a half (to nearest even) */
+uint32_t sgxemu_usse1_f16_bits(uint16_t h)
+{
+	return f32_put(f16_get(h));
+}
+
+uint16_t sgxemu_usse1_f16_of_bits(uint32_t f)
+{
+	return f16_put(f32_get(f), false);
+}
+
 /* an IEEE half, exactly (subnormals included) */
 static float f16_get(uint16_t h)
 {
@@ -1462,6 +1477,25 @@ static int fl_deriv(struct sgxemu *e, struct sgxemu_task *t, const char *name,
 	return 0;
 }
 
+/*
+ * hw 0's result. One function for exec_float() and the code cache's sgxemu_usse1_fmad(),
+ * never inlined: which NaN a sum or product of two NaNs keeps is the compiled code's, so
+ * both must run the same code.
+ */
+static __attribute__((noinline)) float fl0_value(unsigned int sub, float v0, float v1, float v2)
+{
+	switch (sub) {
+	case FL0_SUBOP_VAL_FMAD:
+		return f32_add(f32_mul(v0, v1), v2);
+	case FL0_SUBOP_VAL_FADM:
+		return f32_mul(f32_add(v0, v1), v2);
+	case FL0_SUBOP_VAL_FMSA:
+		return f32_add(f32_mul(v0, v0), f32_mul(v1, v2));
+	default:
+		return f32_add(v1, -floorf(v2));
+	}
+}
+
 static int exec_float(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, unsigned int cls)
 {
 	static const char *const n0[] = { "fmad", "fadm", "fmsa", "fsubflr" };
@@ -1556,20 +1590,7 @@ static int exec_float(struct sgxemu *e, struct sgxemu_task *t, uint64_t w, unsig
 				return SGXEMU_FLOAT_FAILED;
 			switch (cls) {
 			case USSE1_CLASS_VAL_FMAD:
-				switch (sub) {
-				case FL0_SUBOP_VAL_FMAD:
-					r = f32_add(f32_mul(v[0], v[1]), v[2]);
-					break;
-				case FL0_SUBOP_VAL_FADM:
-					r = f32_mul(f32_add(v[0], v[1]), v[2]);
-					break;
-				case FL0_SUBOP_VAL_FMSA:
-					r = f32_add(f32_mul(v[0], v[0]), f32_mul(v[1], v[2]));
-					break;
-				default:
-					r = f32_add(v[1], -floorf(v[2]));
-					break;
-				}
+				r = fl0_value(sub, v[0], v[1], v[2]);
 				break;
 			case USSE1_CLASS_VAL_FDP:
 				/*
@@ -2623,4 +2644,98 @@ int sgxemu_usse1_float_exec(struct sgxemu *e, struct sgxemu_task *t, uint64_t w)
 		return exec_fdual(e, t, w);
 	}
 	return SGXEMU_FLOAT_NOT_MINE;
+}
+
+/* ---- the code cache's part (usse1.h) -------------------------------------- */
+
+#define JIT_ITERS_BITS		32u	/* the iterations' mask, a bit each */
+
+_Static_assert(FL0_SUBOP_VAL_FMAD == SGXEMU_USSE1_JIT_FMAD_MAD &&
+	       FL0_SUBOP_VAL_FADM == SGXEMU_USSE1_JIT_FMAD_ADM &&
+	       FL0_SUBOP_VAL_FMSA == SGXEMU_USSE1_JIT_FMAD_MSA, "fmad's sub-ops");
+
+static uint8_t jit_step(enum step s)
+{
+	switch (s) {
+	case STEP_NONE: return SGXEMU_USSE1_JIT_STEP_NONE;
+	case STEP_ONE: return SGXEMU_USSE1_JIT_STEP_ONE;
+	default: return SGXEMU_USSE1_JIT_STEP_MOE;
+	}
+}
+
+/* exec_float()'s decode of an fmad, fadm or fmsa word; fsubflr and the F16 sources are its own */
+bool sgxemu_usse1_float_describe(const struct sgxemu *e, uint64_t w, struct sgxemu_usse1_jit_form *jf)
+{
+	unsigned int sub = USSE1_F(w, FL_SUBOP_LO, FL_SUBOP_HI);
+	unsigned int iters = USSE1_F(w, FL_RPT_LO, FL_RPT_HI) + 1, mask = ~0u;
+	bool moe = USSE1_B(w, FL_MOE_POS);
+	struct fl_ops f;
+
+	/*
+	 * Where floats are evaluated wider than f32 (x87: FLT_EVAL_METHOD 2), a NaN's bits
+	 * depend on where the compiled code keeps each value, so the cache's run of a word
+	 * could keep another NaN than exec_float()'s: those hosts leave fmad to the interpreter
+	 */
+	if (FLT_EVAL_METHOD != 0)
+		return false;
+	if (USSE1_F(w, USSE1_CLASS_LO, USSE1_CLASS_HI) != USSE1_CLASS_VAL_FMAD ||
+	    sub == FL0_SUBOP_VAL_FSUBFLR || float_smode(w) != USSE1_MODE_PLAIN)
+		return false;
+	memset(&f, 0, sizeof(f));
+	f.s0abs = USSE1_B(w, FL_S0ABS_POS);
+	f.s1neg = USSE1_B(w, FL_S1NEG_POS);
+	f.s1abs = USSE1_B(w, FL_S1ABS_POS);
+	f.s2neg = USSE1_B(w, FL_S2NEG_POS);
+	f.s2abs = USSE1_B(w, FL_S2ABS_POS);
+	if (sgx530(e)) {
+		unsigned int rm = USSE1_F(w, FL530_RPTMASK_LO, FL530_RPTMASK_HI);
+
+		if (moe) {
+			iters = rm + 1;
+		} else {
+			iters = RM_ITERS;
+			mask = rm;
+		}
+		for (unsigned int i = 0; i < SGXEMU_USSE1_JIT_SRCS; i++)
+			f.step[i] = STEP_MOE;
+		f.dstep = STEP_MOE;
+		f.s0neg = f.s0abs;
+		f.s0abs = false;
+	} else {
+		f.step[0] = moe ? STEP_MOE : USSE1_B(w, FL_INC0_POS) ? STEP_ONE : STEP_NONE;
+		f.step[1] = moe ? STEP_MOE : USSE1_B(w, FL_INC1_POS) ? STEP_ONE : STEP_NONE;
+		f.step[2] = moe ? STEP_MOE : USSE1_B(w, FL_INC2_POS) ? STEP_ONE : STEP_NONE;
+		f.dstep = moe ? STEP_MOE : STEP_ONE;
+	}
+	jf->kind = SGXEMU_USSE1_JIT_FMAD;
+	jf->sub = (uint8_t)sub;
+	jf->pred = (uint8_t)USSE1_F(w, USSE1_PRED3_LO, USSE1_PRED3_HI);
+	jf->iters = (iters >= JIT_ITERS_BITS ? ~0u : BIT(iters) - 1) & mask;
+	jf->mods = (f.s0abs ? SGXEMU_USSE1_JIT_S0ABS_FLAG : 0) |
+		   (f.s0neg ? SGXEMU_USSE1_JIT_S0NEG_FLAG : 0) |
+		   (f.s1abs ? SGXEMU_USSE1_JIT_S1ABS_FLAG : 0) |
+		   (f.s1neg ? SGXEMU_USSE1_JIT_S1NEG_FLAG : 0) |
+		   (f.s2abs ? SGXEMU_USSE1_JIT_S2ABS_FLAG : 0) |
+		   (f.s2neg ? SGXEMU_USSE1_JIT_S2NEG_FLAG : 0);
+	for (unsigned int i = 0; i < SGXEMU_USSE1_JIT_SRCS; i++)
+		jf->step[i] = jit_step(f.step[i]);
+	jf->dstep = jit_step(f.dstep);
+	jf->d = usse1_dst(usse1_dst_raw(w), USSE1_MODE_PLAIN);
+	jf->s0 = usse1_src0(usse1_src0_raw(w, USSE1_SRC0_EXT_NONE), USSE1_MODE_PLAIN);
+	jf->s1 = usse1_src(usse1_src1_raw(w), USSE1_MODE_PLAIN);
+	jf->s2 = usse1_src(usse1_src2_raw(w), USSE1_MODE_PLAIN);
+	return true;
+}
+
+/* exec_float()'s fmad, fadm and fmsa on one repeat's source bits */
+uint32_t sgxemu_usse1_fmad(unsigned int sub, unsigned int mods, uint32_t a, uint32_t b, uint32_t c)
+{
+	float v0 = fl_mods(f32_get(a), mods & SGXEMU_USSE1_JIT_S0ABS_FLAG,
+			   mods & SGXEMU_USSE1_JIT_S0NEG_FLAG);
+	float v1 = fl_mods(f32_get(b), mods & SGXEMU_USSE1_JIT_S1ABS_FLAG,
+			   mods & SGXEMU_USSE1_JIT_S1NEG_FLAG);
+	float v2 = fl_mods(f32_get(c), mods & SGXEMU_USSE1_JIT_S2ABS_FLAG,
+			   mods & SGXEMU_USSE1_JIT_S2NEG_FLAG);
+
+	return f32_put(fl0_value(sub, v0, v1, v2));
 }

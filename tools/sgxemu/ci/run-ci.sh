@@ -30,9 +30,9 @@ bad() { note "FAIL $*"; FAILS=$((FAILS + 1)); }
 note "build in $O"
 make -s -C "$TOP" O="$O" all fakegpu "$O/sgxemu-float-test" "$O/sgxemu-lowp-test" "$O/sgxemu-jit-test" \
 	"$O/sgxemu-usse1-test" "$O/sgxemu-usse1-float-test" "$O/sgxemu-sgx545-ta-test" \
-	"$O/sgxemu-sgx545-3d-test" || { bad build; exit 1; }
+	"$O/sgxemu-sgx545-3d-test" "$O/sgxemu-usse1-jit-test" || { bad build; exit 1; }
 for t in sgxemu-test sgxemu-float-test sgxemu-lowp-test sgxemu-jit-test sgxemu-usse1-test \
-	sgxemu-usse1-float-test sgxemu-sgx545-ta-test sgxemu-sgx545-3d-test; do
+	sgxemu-usse1-float-test sgxemu-sgx545-ta-test sgxemu-sgx545-3d-test sgxemu-usse1-jit-test; do
 	out=$("$O/$t" | tail -n 1)
 	case "$out" in
 	*" 0 failed" | *" 0 failures") note "$t: $out" ;;

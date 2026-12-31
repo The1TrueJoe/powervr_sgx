@@ -1,0 +1,7 @@
+# x86 (the PCI parts): what the carried gma500 needs on top of lts.fragment.
+CONFIG_ACPI=y
+CONFIG_FB=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_PVRSGX_LTS_GMA500=m
+CONFIG_X86_PLATFORM_DEVICES=y
+CONFIG_ACPI_WMI=y

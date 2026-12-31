@@ -59,7 +59,7 @@ static void transfer_test_render_ta(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, x->sgx544_ta.width, T_WIDTH_PX);
 	KUNIT_EXPECT_EQ(test, x->sgx544_ta.height, T_HEIGHT_PX);
 	/* What the transfer's own cross-field checks say of it. */
-	KUNIT_EXPECT_EQ(test, pvrsgx_check_transfer(x), 0);
+	KUNIT_EXPECT_EQ(test, pvrsgx_check_transfer(&pvrsgx_cmd_core_sgx544, x), 0);
 }
 
 /* No TA kick: a 3D-only render, the region extension alone. */
@@ -77,7 +77,7 @@ static void transfer_test_render_3d_only(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, xp, BIT_ULL(DRM_POWERVR_SGX_EXT_SGX544_TRANSFER_REGIONS));
 	KUNIT_EXPECT_EQ(test, x->sgx544_ta.vdm_addr, 0);
 	KUNIT_EXPECT_EQ(test, x->sgx544_transfer_regions.region_headers_addr, T_REGIONS);
-	KUNIT_EXPECT_EQ(test, pvrsgx_check_transfer(x), 0);
+	KUNIT_EXPECT_EQ(test, pvrsgx_check_transfer(&pvrsgx_cmd_core_sgx544, x), 0);
 }
 
 /* What the core cannot run yet, and a render without its extension. */

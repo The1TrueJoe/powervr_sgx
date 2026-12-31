@@ -19,13 +19,13 @@ SRCS := src/core.c src/profile.c src/mmu.c src/pds.c src/usse2.c src/edm.c \
         src/sgx544_tex.c src/sgx544_time.c \
         src/usse2_lowp.c src/usse2_jit.c src/usse2_jit_x86.c \
         src/sgx545.c src/sgx545_ta.c src/sgx545_3d.c \
-        src/usse1.c src/usse1_opnd.c src/usse1_float.c src/usse1_smp.c \
+        src/usse1.c src/usse1_opnd.c src/usse1_float.c src/usse1_smp.c src/usse1_jit.c \
         src/pds_sgx545.c src/sgx545_tex.c
 OBJS := $(SRCS:src/%.c=$(O)/%.o)
 HDRS := include/sgxemu.h src/sgxemu_int.h src/sgxemu_hw.h src/pixel.h src/usse2_jit.h src/usse2_jit_x86.h \
-        src/usse1.h src/sgx545.h src/sgx545_3d.h
+        src/usse1.h src/usse1_jit.h src/sgx545.h src/sgx545_3d.h
 
-all: $(O)/libsgxemu.a $(O)/sgxemu-dis $(O)/sgxemu-dis1 $(O)/sgxemu-test
+all: $(O)/libsgxemu.a $(O)/sgxemu-dis $(O)/sgxemu-dis1 $(O)/sgxemu-test $(O)/sgxemu-edm
 
 $(O):
 	mkdir -p $(O)
@@ -58,6 +58,9 @@ $(O)/sgxemu-sgx545-3d-test: tests/sgx545-3d-test.c tests/testmem.h $(O)/libsgxem
 $(O)/sgxemu-test: tests/sgxemu-test.c tests/testmem.h $(O)/libsgxemu.a
 	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
 
+$(O)/sgxemu-edm: tests/sgxemu-edm.c tests/testmem.h $(O)/libsgxemu.a
+	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
+
 $(O)/sgxemu-float-test: tests/usse2-float-test.c $(O)/libsgxemu.a
 	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
 
@@ -65,6 +68,9 @@ $(O)/sgxemu-lowp-test: tests/usse2-lowp-test.c $(O)/libsgxemu.a
 	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
 
 $(O)/sgxemu-jit-test: tests/usse2-jit-test.c tests/testmem.h $(O)/libsgxemu.a
+	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
+
+$(O)/sgxemu-usse1-jit-test: tests/usse1-jit-test.c tests/testmem.h $(O)/libsgxemu.a
 	$(CC) $(CFLAGS) -o $@ $< $(O)/libsgxemu.a $(LDLIBS)
 
 # libfakegpu-emu.so: tools/usc/fakegpu's drop-in with the model drawing (fakegpu/fakegpu-emu.c).
@@ -85,7 +91,7 @@ lowp-test: $(O)/sgxemu-lowp-test
 
 test: $(O)/sgxemu-test $(O)/sgxemu-float-test $(O)/sgxemu-lowp-test $(O)/sgxemu-jit-test \
       $(O)/sgxemu-usse1-test $(O)/sgxemu-usse1-float-test $(O)/sgxemu-sgx545-ta-test \
-      $(O)/sgxemu-sgx545-3d-test
+      $(O)/sgxemu-sgx545-3d-test $(O)/sgxemu-usse1-jit-test $(O)/sgxemu-edm
 	$(O)/sgxemu-test
 	$(O)/sgxemu-float-test
 	$(O)/sgxemu-lowp-test
@@ -94,6 +100,11 @@ test: $(O)/sgxemu-test $(O)/sgxemu-float-test $(O)/sgxemu-lowp-test $(O)/sgxemu-
 	$(O)/sgxemu-usse1-float-test
 	$(O)/sgxemu-sgx545-ta-test
 	$(O)/sgxemu-sgx545-3d-test
+	$(O)/sgxemu-usse1-jit-test
+	$(O)/sgxemu-edm tests/edm-round4.lines | diff -u tests/edm-round4.expect - && \
+		echo "edm-round4: as expected"
+	$(O)/sgxemu-edm tests/edm-round5.lines | diff -u tests/edm-round5.expect - && \
+		echo "edm-round5: as expected"
 
 # The decoder against sgx2-disasm's text of the same program.
 check-dis: $(O)/sgxemu-dis

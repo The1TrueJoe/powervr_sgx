@@ -19,6 +19,7 @@
 #include "../src/sgx545.h"
 #include "../src/sgx545_3d.h"
 #include "../src/usse1.h"
+#include "../src/usse2_jit.h"
 #include "testmem.h"
 
 #define W(lo, hi)		((uint64_t)(hi) << 32 | (lo))
@@ -432,6 +433,10 @@ static bool render(void)
 {
 	struct sgxemu *e = rig.e;
 
+	/* the test writes memory as the host does, but not through sgxemu_write(): the code
+	 * cache's epoch starts here, as a register write would start it */
+	if (e->jit)
+		sgxemu_jit_epoch(e);
 	CHECK(sgxemu_3d545_write(e, 0, T_CR_3D_KICK, 1), "0x0428 is the 3D's");
 	CHECK(sgxemu_3d545_pending(e), "a kick is pending");
 	sgxemu_3d545_run(e);

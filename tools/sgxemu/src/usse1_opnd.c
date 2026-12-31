@@ -310,6 +310,11 @@ static uint32_t moe_step(const struct sgxemu_task *t, unsigned int slot, unsigne
 	return n + (uint32_t)((int32_t)k * t->moe_inc[slot]);
 }
 
+uint32_t usse1_moe_step(const struct sgxemu_task *t, unsigned int slot, unsigned int k, uint32_t n)
+{
+	return moe_step(t, slot, k, n);
+}
+
 /* a g register: the ones a fragment or vertex program read back as constants or per place */
 static bool greg(const struct sgxemu_task *t, unsigned int n, uint32_t *v)
 {

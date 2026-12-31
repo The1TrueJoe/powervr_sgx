@@ -71,7 +71,7 @@ uint32_t sgxtex_twiddle(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 
 	if (log2u(h) < n)
 		n = log2u(h);
-	/* the SGX530 twiddles the whole level, as the SGX535 (L, img-sgx); C on an SGX530 */
+	/* the SGX530 twiddles the whole level (C: the texture size cases pass) */
 	if (log2u(TILE) < n && !core.sgx530)
 		n = log2u(TILE);
 	for (uint32_t b = 0; b < n; b++)
@@ -160,12 +160,15 @@ void sgxpbe_words(struct sgxpbe *p, uint32_t w, uint32_t h, uint32_t pitch, uint
 	p->side = SGXPBE_SIDE_ALWAYS | (fmt & 0x3f) | (twiddled ? SGXPBE_SIDE_TWIDDLED : 0) |
 		  (dither ? SGXPBE_SIDE_DITHER : 0);
 	p->pitch = 0;
-	if (core.sgx530) {	/* the extent at 12 bits a field, the pitch in the emits (C, 2026-11-29) */
+	if (core.sgx530 && !core.pbe_words_545) {	/* the extent at 12 bits a field, the pitch in the emits (C, 2026-11-29) */
 		p->w[1] = (h - 1) << 12 | (w - 1);
 		p->w[2] = 0x8000;
 		p->pitch = (pitch - 1) >> 1;
-		p->side |= 4;	/* BGRA8888 as the SGX530 takes it [C for BGRA8888 only] */
 	}
+	if (core.sgx530)	/* BGRA8888 as the SGX530 and SGX535 take it [C for BGRA8888 only] */
+		p->side |= 4;
+	if (core.sgx530 && core.pbe_words_545)	/* b9 is no field on the SGX535 (sgx535.md) */
+		p->side &= ~SGXPBE_SIDE_ALWAYS;
 }
 
 /* LIMM rN, #v */
@@ -250,8 +253,8 @@ void sgxtex_blit_bg(uint32_t *b, const struct sgxtex_blit_ctx *x, uint32_t w, ui
 	memset(b, 0, SGXTEX_BLIT_BG_WORDS * 4);
 	b[0] = sgxtex_pds_rows(1) << 26 | (x->pds_secondary - PDS_BASE) >> 4;
 	/* the pixel control word; the SGX530 needs a PDS task size (b25-29, 8 blocks) or its
-	 * 3D stalls (docs/log 2026-11-29) */
-	b[1] = core.sgx530 ? 0x10030001 : 0x00030001;
+	 * 3D stalls (docs/log 2026-11-29), the SGX535 2 blocks (sgx535.md, 2026-12-25) */
+	b[1] = core.pbe_words_545 ? 0x04030001 : core.sgx530 ? 0x10030001 : 0x00030001;
 	b[2] = sgxtex_pds_rows(3) << 26 | (x->pds_primary - PDS_BASE) >> 4;
 	b[5] = b[8] = 0x3f800000;
 	b[10] = 0x202;
@@ -313,9 +316,10 @@ void sgxtex_blit_source(uint32_t tex[4], const struct sgxtex_surface *src, int f
 	tex[2] = src->addr;
 	tex[3] = 0xa0800000;
 	if (core.sgx530) {
-		/* The SGX535's texture words (img-sgx, L): no stride field (a linear
-		 * surface's rows are its width rounded up to 32); type 3 is the linear
-		 * form, type 0 the twiddled one with log2 sizes */
+		/* The SGX530's texture words (C: copies and texture reads come out
+		 * exact): no stride field (a linear surface's rows are its width
+		 * rounded up to 32); type 3 is the linear form, type 0 the twiddled
+		 * one with log2 sizes */
 		uint32_t lw = 0, lh = 0;
 
 		while ((1u << lw) < src->w)
@@ -354,7 +358,7 @@ static void pixel_program_tex(uint32_t *p, const struct sgxtex_blit_ctx *x, cons
 	memcpy(p + 12, code, sizeof code);
 	if (core.sgx530) {
 		/*
-		 * The SGX535's primary program (img-sgx, L): DOUTU ds0[0], ds0[1], ds1[0];
+		 * The primary program (C: copies and texture reads come out exact): DOUTU ds0[0], ds0[1], ds1[0];
 		 * DOUTI ds1[1] with the texture words ds0[2], ds0[3]; DOUTT of those and the
 		 * address ds1[2]. DOUTU waits on the texture (w0 b20); the DOUTI word samples
 		 * coordinate set 0 (2D, gouraud, the last issue) and sends nothing to the USE.
@@ -422,7 +426,7 @@ int sgxtex_blit_build_rect(struct sgxtex_blit *b, const struct sgxtex_blit_ctx *
 	sgxpbe_words(&p, dst->w, dst->h, tw ? dst->w : dst->pitch, dst->addr, dst->pbefmt, tw, 0);
 	p.w[0] = dr->y << 16 | dr->x;
 	p.w[1] = y1 << 16 | x1;
-	if (core.sgx530) {	/* the SGX530's 12-bit fields, as its extent [G for the minimum] */
+	if (core.sgx530 && !core.pbe_words_545) {	/* the SGX530's 12-bit fields, as its extent [G for the minimum] */
 		p.w[0] = dr->y << 12 | dr->x;
 		p.w[1] = y1 << 12 | x1;
 	}
@@ -573,11 +577,11 @@ static void pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use, uint32
 		/* 27 */ PDS_HALT,
 	};
 
-	/* The SGX535's end-of-tile word (img-sgx, L): b28, the tile from in0 << 11, in1 b2 at b27;
+	/* The end-of-tile word (C, log 2026-11-27-0900): b28, the tile from in0 << 11, in1 b2 at b27;
 	 * no emit task (ds1[4], ds1[5] = 0: in1 b2/b8 launch nothing); ptoff runs emit_use */
 	if (core.pe_tile535 || core.sgx530) {
 		data[0] = emit;
-		data[8] = 0x07f7f800;
+		data[8] = core.pbe_words_545 ? 0x07fff800 : 0x07f7f800;	/* the SGX535: every y bit */
 		data[9] = 0x08000000;
 		data[10] = 0;
 		data[11] = 0;
@@ -599,7 +603,7 @@ static void pixel_event(uint32_t *p, uint32_t eot_use, uint32_t emit_use, uint32
 	data[2] |= core.pe_eot_w0_or;
 	if (core.pe_ptoff_eot)
 		data[0] = eot;
-	if (core.pe_dma[0]) {	/* ds0[6..7]: the SGX535's DOUTD of the PBE words (L) */
+	if (core.pe_dma[0]) {	/* ds0[6..7]: the DOUTD of the PBE words (C, log 2026-12-01-1000) */
 		data[12] = core.pe_dma[0];
 		data[13] = core.pe_dma[1];
 		code[13] = PDS_MOVS(3, 0, 0, 1, 3);
