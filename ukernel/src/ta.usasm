@@ -301,7 +301,7 @@ skip_bif_invaldc:
         .if !UK530_NOINV
             invalidate CR_PDS_INV0, INV_DONE_TA
         .endif
-        ; 0xa74's TA-flags field (b27-31) is written below, read-modify-write so
+        ; 0xa74's TA fields (outside TA_A74_KEEP) are written below, read-modify-write so
         ; srvinit's init bits (0x00208200, b9/b15/b21 — TA/ISP config the 3D needs)
         ; are PRESERVED. We used to clear 0xa74 to 0 first, which dropped 0x208200:
         ; the TA still ran but the 3D stalled after the kick (TRIG_3D, lockup_3d, no
