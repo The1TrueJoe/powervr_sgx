@@ -246,7 +246,7 @@ int main(int argc, char **argv)
 		setvbuf(stdout, NULL, _IOLBF, 0);
 		fresh = 1;
 	}
-	if ((e = fd < 0 ? sgx_dev_open(&dev, NULL, NULL) : sgx_dev_open_fd(&dev, fd))) {
+	if ((e = readback ? sgx_dev_open_fd(&dev, fd) : sgx_dev_open(&dev, NULL, NULL))) {
 		fprintf(stderr, "powervr_sgx_frame: open: %d\n", e);
 		return 77;
 	}
@@ -298,7 +298,7 @@ int main(int argc, char **argv)
 			fss[i] = sgx_shader_builtin(cs[i], SGX_FS_UNIFORM);
 			sgx_ctx_mark(cs[i]);
 		} else if (fresh && n) {
-			if (fd < 0)
+			if (!readback)
 				sgx_surface_destroy(cs[i], ss[i]);
 			ss[i] = sgx_surface_create(cs[i], w, h, 0);
 		}
@@ -333,15 +333,15 @@ int main(int argc, char **argv)
 		if (dump)
 			dump_rt(s);
 		/* In retained mode, even a completed frame keeps all its storage. */
-		if (fd < 0)
+		if (!readback)
 			sgx_ctx_rewind(c);
 		if (dump)
 			dump_render(f);
-		if (fd >= 0 && bad)
+		if (readback && bad)
 			return 1;
 	}
 
-	if (out && s) {
+	if (out) {
 		FILE *fp = fopen(out, "wb");
 
 		if (fp) {
@@ -349,12 +349,13 @@ int main(int argc, char **argv)
 			fclose(fp);
 		}
 	}
-	for (int i = 0; fd < 0 && i < nctx; i++) {
-		sgx_surface_destroy(cs[i], ss[i]);
-		sgx_ctx_destroy(cs[i]);
-	}
-	if (fd < 0)
+	if (!readback) {
+		for (int i = 0; i < nctx; i++) {
+			sgx_surface_destroy(cs[i], ss[i]);
+			sgx_ctx_destroy(cs[i]);
+		}
 		sgx_dev_close(&dev);
+	}
 	printf("%u/%u frames right\n", frames - bad, frames);
 	return bad ? 1 : 0;
 }

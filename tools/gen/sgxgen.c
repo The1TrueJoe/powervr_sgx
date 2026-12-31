@@ -76,6 +76,11 @@ static uint32_t u8(float x)
 	return x <= 0 ? 0 : x >= 1 ? 255 : (uint32_t)lrintf(x * 255.0f);
 }
 
+static uint32_t argb8888(const float rgba[4])
+{
+	return u8(rgba[3]) << 24 | u8(rgba[0]) << 16 | u8(rgba[1]) << 8 | u8(rgba[2]);
+}
+
 /* ------------------------------------------------------------------ memory */
 
 #ifdef SGXGEN_DRM
@@ -1159,6 +1164,7 @@ struct sgx_surface *sgx_surface_create(struct sgx_ctx *c, uint32_t w, uint32_t h
 	s->flags = flags;
 	s->stride = (w + 31) & ~31u;
 	rt_numbers(r, w, h);
+	/* Leave guard words for -P even if the last row ends on a page boundary. */
 	bo_alloc(d, &s->color, H_GENERAL, 0x10000003,
 		 d->sgx531 ? (s->stride * h * 4 + 0x1000) & ~0xfffu : s->stride * h * 4, 0x1000);
 #ifdef SGXGEN_DRM
@@ -1649,7 +1655,7 @@ void sgx_clear(struct sgx_ctx *c, const float rgba[4], float depth)
 {
 	struct sgx_surface *s = c->fb;
 	struct sgx_ptr v = ring_alloc(&c->gen, 3 * 16, DMA_ALIGN);
-	uint32_t argb = u8(rgba[3]) << 24 | u8(rgba[0]) << 16 | u8(rgba[1]) << 8 | u8(rgba[2]);
+	uint32_t argb = argb8888(rgba);
 	float xy[3][2] = { { 0, 0 }, { 2.0f * s->w, 0 }, { 0, 2.0f * s->h } };
 	uint32_t blk[12];
 
@@ -1757,8 +1763,7 @@ int sgx_draw(struct sgx_ctx *c, const struct sgx_draw *d)
 	if (zn == 0 && zf == 0)
 		zf = 1.0f;
 	if (c->dev->sgx531) {
-		uint32_t color = u8(d->color[3]) << 24 | u8(d->color[0]) << 16 |
-				 u8(d->color[1]) << 8 | u8(d->color[2]);
+		uint32_t color = argb8888(d->color);
 
 		if (d->prim != SGX_TRIANGLES || d->count != 3 || vs->code != c->clear_vs ||
 		    fs->code != c->copy_fs || vs->attr_dwords != 2 ||

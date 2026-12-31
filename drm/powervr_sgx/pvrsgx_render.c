@@ -791,10 +791,10 @@ static void rtds_init(struct pvrsgx_rt_dataset *s)
 			/* Three XY/Z pairs. X is high, in sixteenths from 0x4000. */
 			b[9] = 2;
 			b[11] = 0x40004000;
-			b[13] = (0x4000 + 16 * w) << 16 | 0x4000;
-			b[15] = 0x40000000 | (0x4000 + 16 * ALIGN(h, 16));
 			b[12] = f32_one();
+			b[13] = (0x4000 + 16 * w) << 16 | 0x4000;
 			b[14] = f32_one();
+			b[15] = 0x40000000 | (0x4000 + 16 * ALIGN(h, 16));
 			b[16] = f32_one();
 			continue;
 		}
