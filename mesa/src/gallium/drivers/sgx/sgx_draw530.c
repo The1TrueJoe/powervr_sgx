@@ -1409,9 +1409,24 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_color_epilogue(ctx, &epi);
    struct sgxws_ht_isp isp[2];
 
+   /* glLogicOp, on an 8-bit RGBA target's packed color, in place of the
+    * blend; an alphaless texture keeps its alpha byte's 1 */
+   if (sgx_cbuf(ctx)->texture && ctx->blend && ctx->blend->base.logicop_enable &&
+       ctx->blend->base.logicop_func != PIPE_LOGICOP_COPY &&
+       !util_format_is_srgb(sgx_cbuf(ctx)->format) &&
+       util_format_is_rgba8_variant(util_format_description(sgx_cbuf(ctx)->format))) {
+      const bool keep_a = !util_format_has_alpha(sgx_cbuf(ctx)->format) &&
+                          sgx_resource(sgx_cbuf(ctx)->texture)->texture;
+
+      epi = (struct sgxws_blend){.logicop = ctx->blend->base.logicop_func + 1,
+                                 .wmask = keep_a ? epi.wmask & ~8u : epi.wmask,
+                                 .visible = epi.visible};
+      epilogue = true;
+   }
+
    sgx_draw_build_state(ctx, &hs);
    isp[0].a = 0x200 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) << 22 |
-              (hs.depth_write ? 0 : 1u << 20) | (epi.blend ? 1u << 25 : 0) |
+              (hs.depth_write ? 0 : 1u << 20) | (epi.blend || epi.logicop ? 1u << 25 : 0) |
               (hs.color_mask ? 0 : 1u << 21);
    isp[0].b = hs.color_mask << 4;
    isp[0].c = 0;
