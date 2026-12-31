@@ -179,6 +179,8 @@ struct sgx_cache_read {
    int owners;
    int abandoned; /* the draw stopped waiting: the job reads nothing if it has
                      not begun */
+   int ready;     /* data and size written (a release store after them, read
+                     with an acquire, see cache_read) */
 };
 
 static void
@@ -198,6 +200,7 @@ cache_read_execute(void *job, void *gdata, int thread_index)
 
    if (!p_atomic_read(&r->abandoned))
       r->data = disk_cache_get(r->cache, r->key, &r->size);
+   p_atomic_set(&r->ready, 1);
 }
 
 static void
@@ -241,8 +244,14 @@ cache_read(struct sgx_screen *screen, const cache_key key, size_t *size)
       r->owners = CACHE_READ_OWNERS;
       util_queue_add_job(&screen->cache_reader, r, &r->done, cache_read_execute,
                          cache_read_cleanup, 0);
+      /* (the fence's wait gives no ordering when it finds the job done at
+       * once: its first look is a relaxed load. On the ARM cores the draw
+       * could then see the job's data, size, or the entry's bytes behind
+       * them, as they were before. So the job's last store, ready, is a
+       * release and this load of it an acquire) */
       if (util_queue_fence_wait_timeout(&r->done,
-                                        t + screen->cache_read_wait_ns)) {
+                                        t + screen->cache_read_wait_ns) &&
+          p_atomic_read(&r->ready)) {
          data = r->data;
          *size = r->size;
          r->data = NULL;

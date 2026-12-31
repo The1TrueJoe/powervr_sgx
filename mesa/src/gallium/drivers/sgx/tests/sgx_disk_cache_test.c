@@ -17,14 +17,16 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "c11/threads.h"
 #include "compiler/glsl_types.h"
 #include "gallium/drivers/sgx/sgx_disk_cache.h"
 #include "gallium/drivers/sgx/sgx_screen.h"
+#include "util/ralloc.h"
+#include "util/u_atomic.h"
 #include "nir.h"
 #include "nir_builder.h"
 #include "sgx_compiler.h"
 #include "sgx_core.h"
-#include "util/ralloc.h"
 
 #define N_UNIFORM_DWORDS 4u
 #define TEST_TEX_UNIT    6u /* past the fourth, whose state goes in temporaries */
@@ -372,6 +374,102 @@ test_filled(const nir_shader *nir, const char *read_wait)
    cache = NULL;
 }
 
+/* The reader thread under load: draws on several threads look up a program on
+ * the disk, and with a wait of 1 ms some reads are given up on while the reader
+ * is in them (a read given up on is left to finish, and its two owners free
+ * it). Each lookup that finds it must give the program whole; a key not there
+ * finds nothing. (For a race detector: SGX_CACHE_READ_WAIT_MS=1) */
+#define STRESS_THREADS   16
+#define STRESS_LOOKUPS   500
+#define STRESS_READ_WAIT "1"
+#define STRESS_KEY_FLIP  0x5au
+
+struct stress {
+   struct sgx_screen *screen;
+   const uint8_t *key;
+   const uint64_t *code;
+   unsigned n_code;
+   unsigned found, wrong;
+};
+
+static int
+stress_thread(void *data)
+{
+   struct stress *st = data;
+   cache_key absent;
+
+   memcpy(absent, st->key, sizeof(absent));
+   absent[0] ^= STRESS_KEY_FLIP;
+   for (unsigned i = 0; i < STRESS_LOOKUPS; i++) {
+      struct sgx_shader out;
+
+      memset(&out, 0, sizeof(out));
+      if (sgx_disk_cache_load(st->screen, st->key, &out)) {
+         st->found++;
+         if (out.n_code != st->n_code ||
+             memcmp(out.code, st->code, st->n_code * sizeof(*st->code)))
+            st->wrong++;
+         sgx_shader_free(&out);
+      }
+      if (sgx_disk_cache_load(st->screen, absent, &out)) {
+         st->wrong++;
+         sgx_shader_free(&out);
+      }
+   }
+   return 0;
+}
+
+static void
+test_reader_stress(const nir_shader *nir)
+{
+   static struct sgx_screen screen;
+   uint64_t code[] = {0x0123456789abcdefull, 0xfedcba9876543210ull,
+                      0x0f1e2d3c4b5a6978ull};
+   struct sgx_shader in = {.n_code = ARRAY_SIZE(code), .code = code};
+   struct stress st[STRESS_THREADS];
+   thrd_t t[STRESS_THREADS];
+   unsigned found = 0, wrong = 0;
+   cache_key key;
+
+   open_screen(&screen);
+   if (!screen.disk_cache) {
+      CHECK(false, "no cache on disk");
+      return;
+   }
+   code[0] ^= (uint64_t)getpid(); /* (an entry of this run's own) */
+   cache = screen.disk_cache;
+   key_of(nir, key);
+   key[1] ^= STRESS_KEY_FLIP;
+   sgx_disk_cache_store(&screen, key, &in);
+   sgx_disk_cache_fini(&screen);
+
+   setenv("SGX_CACHE_READ_WAIT_MS", STRESS_READ_WAIT, 1);
+   open_screen(&screen);
+   unsetenv("SGX_CACHE_READ_WAIT_MS");
+   CHECK(screen.cache_reader_ok, "no reader thread");
+   for (unsigned i = 0; i < STRESS_THREADS; i++) {
+      st[i] = (struct stress){.screen = &screen,
+                              .key = key,
+                              .code = code,
+                              .n_code = ARRAY_SIZE(code)};
+      CHECK(thrd_create(&t[i], stress_thread, &st[i]) == thrd_success,
+            "no thread %u", i);
+   }
+   for (unsigned i = 0; i < STRESS_THREADS; i++) {
+      thrd_join(t[i], NULL);
+      found += st[i].found;
+      wrong += st[i].wrong;
+   }
+   CHECK(!wrong, "%u lookups under load gave a wrong program", wrong);
+   CHECK(found, "no lookup under load found the program");
+   printf(
+      "reader under load: %u of %u lookups found it, %u given up after %s ms\n",
+      found, STRESS_THREADS * STRESS_LOOKUPS,
+      p_atomic_read(&screen.cache_reads_late), STRESS_READ_WAIT);
+   sgx_disk_cache_fini(&screen);
+   cache = NULL;
+}
+
 /* how a process that stored a program ends */
 enum ending {
    END_EXIT,         /* exit(), its screen still there */
@@ -491,6 +589,7 @@ main(void)
    test_endings(nir);
    test_filled(nir, NULL);
    test_filled(nir, "0");
+   test_reader_stress(nir);
    ralloc_free(nir);
    glsl_type_singleton_decref();
 
