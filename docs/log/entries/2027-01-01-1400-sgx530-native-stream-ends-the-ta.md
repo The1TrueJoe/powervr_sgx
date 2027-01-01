@@ -103,6 +103,12 @@ objects' PDS task size (1, 2, 4 against 16); the SGX535's end-of-tile form; ever
 on; the triangle (a clear-only frame stalls the same way). The SGX530's own end-of-tile and
 background programs under this stream fail worse.
 
+Also no change at 128x128 (each C): the macrotile size forced to 4x4 tiles (`mt_n=4`; 2x2 tiles
+faults at address 0 instead), the microkernel's 3D start with 0x63c (the DPM register the 545's
+render writes 3) at 0, 1 or 2 (at 0 and 1 the 3D's free event b0 never comes, so the job never
+signals, yet a 64x64 frame is pixel-right), and the pixel partitions in 0xa74 at 1, 2, 3, 6, 7.
+So the DPM's freeing after the first macrotile and the macrotile layout aren't the cause.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
