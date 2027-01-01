@@ -118,6 +118,15 @@ stall vary from none to about 18 tiles, and the ISP's position (`0x4e0`, `0x4e4`
 runs a few tiles ahead of them, so the stall is a deadlock in the 3D (the USE is busy), not a
 fixed count of tiles or bytes.
 
+A live sweep of 0x800-0x97c, 0xa00-0xafc, 0xb00-0xbfc and 0xc00-0xc7c (three samples a second apart,
+then after the reset; the USE clock on) finds only two registers that differ from idle:
+`0xa74` (the microkernel's own DMS write, 0x07e08200 while a job runs) and 0xb08-0xb18. In
+0xb08-0xb18 0xb08 and 0xb14 hold the same count, 0x131 (305) when 16 tiles' pixels were written and
+0x155 (341) at 18, exactly 17 + 18 per tile, and 0xb0c, 0xb10 and 0xb18 hold 4, 3 and 2 in every
+run. They don't move between samples, so the 3D is waiting, not looping; 0xb2c blinks. No USE
+program counter register turned up. The stalled frame's pixel event PDS, its end-of-tile program and
+its ptoff program dump the same on a passing 64x64 frame.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
