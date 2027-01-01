@@ -651,6 +651,10 @@ static int pvrsgx_sgx535_ta_nval;
 module_param_array_named(sgx535_ta_val, pvrsgx_sgx535_ta_val, uint, &pvrsgx_sgx535_ta_nval, 0444);
 MODULE_PARM_DESC(sgx535_ta_val, "Bring-up: values for sgx535_ta_probe's writes (0: the default)");
 
+static unsigned int pvrsgx_sgx535_pb_dump;
+module_param_named(sgx535_pb_dump, pvrsgx_sgx535_pb_dump, uint, 0444);
+MODULE_PARM_DESC(sgx535_pb_dump, "Bring-up: PB pages the render debugfs file dumps on the SGX535 native path (default 0)");
+
 static bool native_ta(const struct pvrsgx_core_family *fam)
 {
 	return fam->core == PVRSGX_CORE_SGX531 ||
@@ -1544,6 +1548,10 @@ static void render_dump(struct seq_buf *sb, struct pvrsgx_device *sdev, struct p
 		}
 	}
 #endif
+	/* Bring-up (SGX535 native): the PB's first pages, what the TA wrote for the 3D */
+	if (sdev->family->core == PVRSGX_CORE_SGX535 && native_ta(sdev->family))
+		for (u32 pg = 0; pg < pvrsgx_sgx535_pb_dump && pg < r->pb->pages; pg++)
+			pvrsgx_kobj_dump(sb, "pb", r->pb->buf, pg << PAGE_SHIFT, PAGE_SIZE);
 	pvrsgx_kobj_dump(sb, "ta40", s->ta40, 0, 0x40);
 	pvrsgx_kobj_dump(sb, "ta50", s->ta50, 0, 0x50);
 	pvrsgx_kobj_dump(sb, "ta88[0]", s->ta88[0], 0, 0x88);
