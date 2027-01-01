@@ -1532,8 +1532,8 @@ static void render_dump(struct seq_buf *sb, struct pvrsgx_device *sdev, struct p
 	pvrsgx_kobj_dump(sb, "done", s->done, 0, SYNC_DATA_BYTES);
 	pvrsgx_kobj_dump(sb, "bgblock", s->bgblock[p], 0, 0x60);
 	/* what the TA wrote for the 3D */
-	pvrsgx_kobj_dump(sb, "rgn0", s->rgn[0], 0, 0x60);
-	pvrsgx_kobj_dump(sb, "rgn1", s->rgn[1], 0, 0x60);
+	pvrsgx_kobj_dump(sb, "rgn0", s->rgn[0], 0, pvrsgx_sgx535_pb_dump ? 0xc00 : 0x60);
+	pvrsgx_kobj_dump(sb, "rgn1", s->rgn[1], 0, pvrsgx_sgx535_pb_dump ? 0xc00 : 0x60);
 	pvrsgx_kobj_dump(sb, "tailptr", s->tailptr, 0, 0x40);
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES)
 	if (native_ta(sdev->family)) {
