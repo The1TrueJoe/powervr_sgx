@@ -182,6 +182,11 @@ against 16 to 19; clearing single bits of it, and 0x8ffe, 0xcffe and 0x6ffe, sta
 0xa2 (ours 0x1a2): 16, 16 and one fault. The DMS pixel-task field of 0xa74 at 63 (the 530's
 own 0x3f0) instead of 32: 17 and 16 tiles; at 16 tasks, 3 tiles. None of these lifts the limit.
 
+The 3D start's DPM state, against the SGX545's path (microkernel variants, 128x128 clear only, three
+runs each): the 3D free list loaded at TA time instead of at the 3D start (16, 16, 16 tiles); the
+3D start without the TA page-counter stash (16, 16, 17); without the 0x660 write (0, 17, 18);
+without the 0x64c write (16, 16, 16); the unchanged image (0, 17, 19). None moves the stall.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
