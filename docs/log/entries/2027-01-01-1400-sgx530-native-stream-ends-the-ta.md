@@ -167,6 +167,14 @@ outside the clip get headers with b27 set and no list pointer, and the last one 
 b31 and b28, so that last "empty" tile may never raise the end of render. This test is therefore
 confounded and doesn't show that a one-macrotile frame stalls.
 
+Two whole macro blocks in header order (a clip of 4 x 8 tiles, 32 tiles, no empty header before
+the second b28) render 16 or 17 tiles in three runs and then stop (`render NOT done`); 8 x 4 (blocks
+0 and 2) and 4 x 5 stop at 16 too, once each; one 4 x 6 run rendered nothing and completed. So
+the clipped stops are not the empty headers: they are at the first b28, the end of the first macro
+block, as full frames are (12 to 18 tiles). `mt_n=4` on the 128x128 target gives the same 4 x 4
+tile blocks in the region headers as the default, so the earlier "macrotile size" test did not
+change the layout this core's TE writes.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
