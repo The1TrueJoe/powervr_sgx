@@ -44,7 +44,7 @@ taken page reads 0x3fff) and the two region-header arrays. One run per fresh mod
 | the 530's own (`R2.env`) | 530 | 3 of 3 | none (entry 0 stays 0xffff0001) | none | timeout, `EVENT_STATUS2` 0x8 |
 | native | 530 (`sgx535_native=0`) | 4 of 4 | yes | yes: 12-byte entries, lists at PB offsets 0x1000, 0x1040, 0x1080... | timeout, `EVENT_STATUS2` 0x10 |
 | native | native (`sgx535_native=1`) | 5 of 6 | yes | yes | timeout, or a cache-requestor fault at 0 |
-| native, `tabase`, `nob24` or both | 530 | 3 of 3 each (four variants, twelve runs) | yes | yes | timeout, or the fault at 0 |
+| native, `tabase`, `nob24` or both images | 530 | 3 of 3 each (three images, nine runs) | yes | yes | timeout, or the fault at 0 |
 
 So the stream does it. The kernel's native packing, the request-base order, `vdm_ctl` and TA flags
 2 bit 24 (`UK530_VAR=nob24`) change nothing. This is the SGX535 result too (its TA takes PB
