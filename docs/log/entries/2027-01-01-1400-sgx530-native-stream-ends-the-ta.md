@@ -203,6 +203,21 @@ written): 0x01004008 17; 0x02004004 17, 18; 0x01008004 16, 16; 0x04010010 16, 16
 macrotile end and the count follows the words: with 1 in each field it stops after one tile,
 with 2 after two, with 4 or 16 after 16. No value lets a second block start.
 
+Against the host-tiled path on this core (a dEQP colour clear at 128x128 through Mesa completes; the
+probe registers read after it, and after a native stall):
+- The region headers the TE writes are the host's format. 64 contiguous 12-byte entries in four
+  16-tile blocks, each block's last with b28, the frame's last with b31, lists at 0x40 steps, each
+  list `0x44a8ffff`, the object's dword offset, `0xc0000000` (all four list pages dumped and valid).
+  The TE numbers the blocks 0, 1, 2, 3 (b12, b13); the host layout numbers them 0, 3, 12, 15.
+- 3D registers that differ, host against native: 0x410 (render box last tile) 0x00070007 against 0;
+  0x414 0x000f0100 against 0x000f0000; 0x418 0 against 1; 0x48c/0x490 0 against 0x80000000; 0x4c4
+  0x02000000 against 0x02106400; 0x50c 0 against the other array. The TE registers 0x208-0x248 are
+  all 0 on the host path (no TA).
+- Writing the host's values into the native render after the state table (new microkernel options
+  UK530_Wn_REG/VAL), 0x410, 0x414, 0x418, 0x48c/0x490, 0x4c4 and all of 0x410, 0x414, 0x4c4 together:
+  16 to 17 tiles, as before.
+- The 3D's 0x63c at 0, 1 or 2 at 128x128: 16 to 19 tiles.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
