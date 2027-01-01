@@ -781,7 +781,7 @@ struct sgx_ctx *sgx_ctx_create(struct sgx_dev *d)
 			die("CREATE_CONTEXT failed");
 		c->ctx = cc.handle;
 		c->syncobj = sc.handle;
-		c->ta_kicks = d->sgx531 ? 1 : 2;
+		c->ta_kicks = getenv("SGXGEN_TA_KICKS") ? atoi(getenv("SGXGEN_TA_KICKS")) : d->sgx531 ? 1 : 2;
 	}
 #else
 	ctx_pb(c, 0x400000);
@@ -1653,10 +1653,14 @@ static void close531(struct sgx_ctx *c, int terminate)
 	struct pds p = { 0 };
 	uint32_t rows, va, x = (c->fb->w - 1) >> 4, y = (c->fb->h - 1) >> 4;
 
+	/* SGXGEN_C531_HDR/_LAST/_D5 (bring-up probes): the terminate's header word, its
+	 * last-tile word and its d5 (0x2000, x << 16 | y, 0x100) */
+	if (terminate && getenv("SGXGEN_C531_LAST") && sscanf(getenv("SGXGEN_C531_LAST"), "%i,%i", (int *)&x, (int *)&y) != 2)
+		die("SGXGEN_C531_LAST=<x>,<y>");
 	pds_d0(&p, 0, doutu_w0(c, c->state_emit[2], 1, 0));
-	pds_d0(&p, 2, terminate ? 0x2000 : 0x800);
+	pds_d0(&p, 2, terminate ? (getenv("SGXGEN_C531_HDR") ? env_u32("SGXGEN_C531_HDR") : 0x2000) : 0x800);
 	pds_d0(&p, 4, terminate ? x << 16 | y : 0);
-	pds_d0(&p, 5, 0x100);
+	pds_d0(&p, 5, terminate && getenv("SGXGEN_C531_D5") ? env_u32("SGXGEN_C531_D5") : 0x100);
 	CODE(&p, MOVS(MV, 1, 0, 0, 1, 0, 0, DOUTA));
 	CODE(&p, MOVS(MV, 2, 0, 0, 1, 0, 0, DOUTA));
 	CODE(&p, MOVS(MV, 0, 0, 0, 1, 2, 0, DOUTU));
@@ -1875,9 +1879,14 @@ static uint32_t vdm_end(struct sgx_ctx *c)
 	uint32_t at = c->vdm.bo.va + c->vdm.used;
 
 	if (c->dev->sgx531) {
-		vdm(c, 0x40000000 | vdm_pds(c, c->empty_state));
-		vdm(c, c->empty_rows << 26 | 0xe100);
-		close531(c, 0);
+		/* SGXGEN_C531_NOEMPTY/_NOPRE (bring-up probes): leave out the empty secondary
+		 * update / the pre-terminate */
+		if (!getenv("SGXGEN_C531_NOEMPTY")) {
+			vdm(c, 0x40000000 | vdm_pds(c, c->empty_state));
+			vdm(c, c->empty_rows << 26 | 0xe100);
+		}
+		if (!getenv("SGXGEN_C531_NOPRE"))
+			close531(c, 0);
 		close531(c, 1);
 		vdm(c, 0xc0000000);
 		return at;
