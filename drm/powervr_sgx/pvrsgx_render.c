@@ -757,6 +757,10 @@ void pvrsgx_rtds_put(struct pvrsgx_rt_dataset *rtds)
 
 /* The dataset's structures as new, frame count 0. */
 /* One RT-data entry's render details and dependency block, as new. */
+static unsigned int pvrsgx_pe_cfg;
+module_param_named(pe_cfg, pvrsgx_pe_cfg, uint, 0444);
+MODULE_PARM_DESC(pe_cfg, "Bring-up: the render details' pixel event word (0xa64) in place of the core's (default 0, off)");
+
 static unsigned int pvrsgx_rd_parts;
 module_param_named(rd_parts, pvrsgx_rd_parts, uint, 0444);
 MODULE_PARM_DESC(rd_parts, "Bring-up: the render details' partition word (0x13c) in place of the core's (default 0, off)");
@@ -782,7 +786,7 @@ static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 			 XTR_BG_OBJECT_BLOCK_MASK);
 	rd->rt_flags = s->n.rt_flags;
 	rd->unk_58 = 0x30;
-	rd->unk_64 = s->ctx->sdev->family->core != PVRSGX_CORE_SGX531 &&
+	rd->unk_64 = pvrsgx_pe_cfg ?: s->ctx->sdev->family->core != PVRSGX_CORE_SGX531 &&
 		     native_ta(s->ctx->sdev->family) &&
 		     !(pvrsgx_sgx535_ta_probe & NATIVE_PROBE_PE_CFG) ? 0x4ffe :
 		     s->ctx->sdev->family->pixel_event_cfg;
