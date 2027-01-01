@@ -1559,9 +1559,14 @@ static void vdm_draw(struct sgx_ctx *c, uint32_t prim, uint32_t count, uint32_t 
 	pds_d0(&p, 2, vs_w0);
 	pds_d0(&p, 3, 0);
 	if (c->dev->sgx531) {
-		/* One vertex per task. The address adder reads DS1[48]. */
-		CODE(&p, ALU(OP_MUL16, 0, S1_IN(0), S2_DS1(0), U_DS1(0x30)));
-		CODE(&p, MOVS(MV_X, 0, 0x18, 0, 1, 2, 2, DOUTD));
+		/* One vertex per task. The address adder reads DS1[48].
+		 * SGXGEN_NAT_FETCH (SGX535 bring-up probe): 1 fetches every vertex from
+		 * the buffer's start (index * 0), 2 drops the fetch, to place a fault. */
+		uint32_t nf = env_u32("SGXGEN_NAT_FETCH");
+
+		CODE(&p, ALU(OP_MUL16, 0, S1_IN(0), S2_DS1(nf == 1 ? 1 : 0), U_DS1(0x30)));
+		if (nf != 2)
+			CODE(&p, MOVS(MV_X, 0, 0x18, 0, 1, 2, 2, DOUTD));
 		CODE(&p, MOVS(MV_CC3, 1, 0, 0, 1, 3, 0, DOUTU));
 		CODE(&p, HALT);
 		va = pds_emit(&c->pds_vtx, &p, &rows);
