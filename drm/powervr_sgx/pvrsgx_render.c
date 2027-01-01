@@ -633,14 +633,15 @@ MODULE_PARM_DESC(sgx535_native, "Bring-up: run the SGX535's TA as the SGX531's n
 static bool native_ta(const struct pvrsgx_core_family *fam)
 {
 	return fam->core == PVRSGX_CORE_SGX531 ||
-	       (fam->core == PVRSGX_CORE_SGX535 && pvrsgx_sgx535_native);
+	       ((fam->core == PVRSGX_CORE_SGX535 || fam->core == PVRSGX_CORE_SGX530) &&
+		pvrsgx_sgx535_native);
 }
 
 static u32 core_tile_w_log2(const struct pvrsgx_core_family *f)
 {
 	if (pvrsgx_ta_revert & PVRSGX_TA_REVERT_TILE32_FLAG)
 		return 5;
-	return f->core == PVRSGX_CORE_SGX535 && native_ta(f) ? 4 : f->tile_w_log2;
+	return f->core != PVRSGX_CORE_SGX531 && native_ta(f) ? 4 : f->tile_w_log2;
 }
 
 static void rt_numbers(struct pvrsgx_rt_numbers *r, u32 w, u32 h, u32 samples, u32 tile_w_log2)
@@ -746,7 +747,7 @@ static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 			 XTR_BG_OBJECT_BLOCK_MASK);
 	rd->rt_flags = s->n.rt_flags;
 	rd->unk_58 = 0x30;
-	rd->unk_64 = s->ctx->sdev->family->core == PVRSGX_CORE_SGX535 &&
+	rd->unk_64 = s->ctx->sdev->family->core != PVRSGX_CORE_SGX531 &&
 		     native_ta(s->ctx->sdev->family) ? 0x4ffe :
 		     s->ctx->sdev->family->pixel_event_cfg;
 	rd->unk_68 = 1;
@@ -1415,7 +1416,7 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 
 	cmd->te_aa = s->n.te_aa |
 		     (pvrsgx_ta_revert & PVRSGX_TA_REVERT_TE_AA_FLAG ? 0x20000000 :
-		      fam->core == PVRSGX_CORE_SGX535 && native_ta(fam) ? 0 : fam->te_aa);
+		      fam->core != PVRSGX_CORE_SGX531 && native_ta(fam) ? 0 : fam->te_aa);
 	cmd->te_mtile[0] = s->n.mtile1;
 	cmd->te_mtile[1] = s->n.mtile2;
 	cmd->te_screen = s->n.te_screen;
@@ -1429,7 +1430,7 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 	cmd->eps[0] = F32_1E_6;
 	cmd->eps[1] = F32_1E_6;
 	cmd->screen_size = (s->h - 1) << (pvrsgx_ta_revert & PVRSGX_TA_REVERT_SCREEN_SHIFT_FLAG ?
-					 16 : fam->core == PVRSGX_CORE_SGX535 && native_ta(fam) ?
+					 16 : fam->core != PVRSGX_CORE_SGX531 && native_ta(fam) ?
 					 12 : fam->screen_y_shift) |
 			   (s->w - 1);
 	cmd->params_base = r->pb->base;
