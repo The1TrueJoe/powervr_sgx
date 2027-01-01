@@ -53,10 +53,25 @@ pages 0-4 and writes the same 12-byte region headers).
 What still fails: the pass doesn't end. `EVENT_STATUS` reads 0 at the timeout, `EVENT_STATUS2`
 0x10, and TA finished never reaches the microkernel. The SGX535's completes (b13).
 
+## What the TA wrote (C)
+
+With the module's bring-up probes built in, the render dump shows the PB after a run
+(`sgx535_native=1`): the region's list at PB offset 0x1000 holds `0x44a8ffff 0x00000009`, a stream
+header and an ISP-dword pointer, and PB offset 0 holds the clear's ISP state, its color
+(0xff000080, the background) and the triangle's vertices (0x48004000, 0x40004800, 0x40004000 as
+floats with their fixed-point offsets). The SGX535 session reads the same format there. So the TA
+bins the scene correctly; what's missing is its end.
+
+Read live during a 6 s hang (job timeout raised, sampled each second, four samples): `EVENT_STATUS`
+0, `EVENT_STATUS2` 0x10, 0x6a8 0, 0x738 1, and two DPM state registers that the old stream never
+moves: 0x700 = 0x10210003 and 0x724 = 0x00030003 (0 on the old stream). Nothing changes over the 4 s.
+
 ## What isn't shown
 
-The job's end: no `EVENT_STATUS` b13 on the SGX530, and the tile lists the TA wrote (the dump's
-PB probe is off in this build) haven't been read.
+Why TA finished (`EVENT_STATUS` b13 on the SGX535) never comes. The 3D pass's pixel PDS words
+in the TA state carry one data row where the 8-word interleave has four (the SGX535 session's
+finding, merged on the experiment branch); the runs above were made with and without that fix and
+it changed nothing for the hang.
 
 ## Also read at the hang, on the old stream
 
