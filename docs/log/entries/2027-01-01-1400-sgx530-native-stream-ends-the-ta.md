@@ -153,6 +153,13 @@ tiles or none); the host-tiled end of tile (PBE words by LIMM, no DMA, `SGXGEN_E
 this stream hangs from the first tile, so the DMA form is the only one that renders at all. The
 stall is not a per-task USE temporaries or attributes pool that the task size resizes.
 
+The end-of-tile DMA (DOUTD, five dwords a tile) isn't the cause. Its control word at 128x128, two
+runs each: 0x80000004 (ours), 0x00000004, 0x40000004, 0xc0000004, 0x80000003, 0x82000004,
+0x80400004 and 0x80000804 all stall or fault at 0 to 18 tiles. A form with no DMA at all, the five
+PBE words loaded by LIMM into pa0-pa4 inside the end-of-tile task and the DOUTD dropped from the
+pixel PDS (`SGXGEN_EOT_NODMA`), renders a 16x16 frame pixel-right (so that LIMM encoding is
+right) and stalls at 128x128 (0 to 18 tiles).
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
