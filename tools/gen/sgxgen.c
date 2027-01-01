@@ -383,6 +383,13 @@ static void usse_limm(uint32_t *w, uint32_t v, uint32_t reg)
 	w[1] = 0xfca00000 | ((v >> 21) & 0x1f) << 4 | (v >> 26) << 12;
 }
 
+/* LIMM paN, #v: the same fields with the primary bank's destination bits (bring-up) */
+static void usse_limm_pa(uint32_t *w, uint32_t v, uint32_t reg)
+{
+	w[0] = (v & 0x1fffff) | reg << 21;
+	w[1] = 0xfc200002 | ((v >> 21) & 0x1f) << 4 | (v >> 26) << 12;
+}
+
 /* ------------------------------------------------------------------ PDS */
 
 struct pds {
@@ -1054,7 +1061,9 @@ static uint32_t pixel_event(struct sgx_ctx *c, uint32_t eot, uint32_t *rows)
 	/* 10 */ CODE(&p, BRA_P0(13));
 	/* 11 */ CODE(&p, MOVS(MV, 1, 0, 0, 1, 0, 0, DOUTU));	/* emit */
 	/* 12 */ CODE(&p, HALT);
-	/* 13 */ CODE(&p, native ? MOVS(MV, 3, 0, 0, 1, 0, 0, DOUTD) :
+	/* 13 */ CODE(&p, native && getenv("SGXGEN_EOT_NODMA") ?
+				   ALU(OP_ANDOR, 1, S1_IN(1), S2_DS1(2), U_DS1(0x30)) :	/* no DMA: a no-op */
+				   native ? MOVS(MV, 3, 0, 0, 1, 0, 0, DOUTD) :
 				   MOVS(MV, 0x21, 0, 0, 3, 0, 0, DOUTA));
 	/* 14 */ CODE(&p, SHL(U_IN(0), native ? 11 : 3, U_DS1(0x30)));
 	/* 15 */ CODE(&p, ALU(OP_ANDOR, 1, S1_DS0(4), S2_DS1(0x30), U_DS0(0x30)));
@@ -1183,6 +1192,19 @@ static struct sgx_surface *surface_finish(struct sgx_ctx *c, struct sgx_surface 
 		}
 		data.p[3] = s->color.va;
 		data.p[4] = (s->stride - 1) >> 1;
+		if (getenv("SGXGEN_EOT_NODMA")) {
+			/* bring-up: the five PBE words by LIMM into pa0-pa4 inside the task, no DOUTD */
+			static uint32_t w[14];
+			static struct usse_prog pr = { .name = "eot_nodma", .w = w, .n = 14 };
+
+			for (unsigned i = 0; i < 5; i++)
+				usse_limm_pa(w + 2 * i, data.p[i], i);
+			w[10] = usse_eot_531_w[0];
+			w[11] = usse_eot_531_w[1];
+			w[12] = usse_eot_531_w[2];
+			w[13] = usse_eot_531_w[3];
+			c->pe_emit = usse_load(c, &pr, 0);
+		}
 		s->eot = c->pe_emit;
 		s->pixev = pixel_event(c, data.va, &s->pixev_rows);
 		return s;
