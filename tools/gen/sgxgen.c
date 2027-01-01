@@ -1019,6 +1019,11 @@ static uint32_t pixel_event(struct sgx_ctx *c, uint32_t eot, uint32_t *rows)
 	pds_d0(&p, 0, doutu_w0(c, c->pe_ptoff, 0, 0));	/* the ptoff task */
 	pds_d0(&p, 1, 0);
 	pds_d0(&p, 2, doutu_w0(c, c->pe_emit, 0, 4));	/* the emit task, w1 b22 | b23 */
+	if (native && getenv("SGXGEN_PIXEV_HT")) {
+		/* (bring-up probe) the SGX535 host tiling's words: ptoff for both, w1 b23 */
+		pds_d0(&p, 1, 0x00800000);
+		pds_d0(&p, 2, doutu_w0(c, c->pe_ptoff, 0, 0));
+	}
 	pds_d0(&p, 3, 0x00c00000);
 	pds_d1(&p, 1, 0);				/* DOUTA's control */
 	pds_d1(&p, 2, 8);
