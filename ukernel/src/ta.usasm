@@ -477,7 +477,11 @@ skip_dpm_load:
         ldr r4, #134
         ld.a.d r3, r12, #13 [moe]
         wdf
-        limm r5, #16777216                       ; 0x01000000, always
+        .if UK530_NOB24
+            limm r5, #0
+        .else
+            limm r5, #16777216                   ; 0x01000000, always
+        .endif
         or r4, r4, r5
         test.shl.neg p0, r3, #23
         limm r5, #8388608                        ; 0x00800000, conditional

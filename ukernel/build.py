@@ -48,7 +48,7 @@ FLAGS = {"UK_SENTINEL": "DEBUG_SENTINEL", "UK_XFER_BANK": "XFER_BANK_ALL",
          "UK_XR_RELEASE_BY_HOST": "XR_RELEASE_BY_HOST"}
 NUMBERS = {"UK_TIMERDIV": "TIMER_DIV", "UK_NO_IDLE_AP": "NO_IDLE_AP",
            "UK530_KICKVAL": "UK530_KICKVAL"}
-UK530_VARS = ("noreset", "nofl", "nodpmload", "noinv", "otpm1", "kick2", "tabase")
+UK530_VARS = ("noreset", "nofl", "nodpmload", "noinv", "otpm1", "kick2", "tabase", "nob24")
 # the manifest's patch names, as srvinit and the tests know them
 PATCH_NAMES = {"ta3dctl": "ctlblk"}
 WORKER = asm.PROGRAMS["worker"]   # the program an SGX544 event task's emit starts

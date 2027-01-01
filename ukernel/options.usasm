@@ -117,6 +117,7 @@
         .default UK530_OTPM1, 0
         .default UK530_KICK2, 0
         .default UK530_TABASE, 0         ; TA_BASE (BIF_TA_REQ_BASE) before the free-list load
+        .default UK530_NOB24, 0          ; leave bit 24 (context state restore) out of TA flags 2 (bring-up)
         .default UK530_KICKVAL, 1
 ; UK530_POKE: rows of (register byte offset, value) written after the TA soft
 ; reset. build.py makes it from UK530_POKE=reg:val,...
