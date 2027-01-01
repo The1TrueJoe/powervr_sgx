@@ -133,7 +133,15 @@ Sampled 400 times at two 128x128 stalls, 0xb2c reads 0 in about 90% of samples a
 0xb10 and 0xb18 steady (6, 3, 4) and 0xb08, 0xb14 at 0x121/0x11b and 0x135/0x135. So the PDS still
 runs small programs at the stall, and the counters don't mean a fixed address or tile count. The
 pixel event program sits at heap offset 0x1280, 0x128 in 16-byte units, which is also what 0xb08
-reads after a complete 64x64 frame; that may be chance. No USE program counter register turned up. The pixel event PDS, end-of-tile and ptoff programs of a passing 64x64 frame were dumped
+reads after a complete 64x64 frame; that may be chance. With the microkernel's own wait log (`UK_WAITLOG=1`) the stalls (EVENT_STATUS2 0x8, four runs) read
+stage 3 ("reached do_3d", the 3D started), never 4 ("free_done") or the pixel-done stage, three
+events in its heartbeat (init, the TA kick, the TA finish) and no timer tick. So the 3D starts and
+then neither of its two end events, the DPM's pages freed (b0) or the pixel back-end (b18), ever
+arrives, and the microkernel isn't busy in a wait. The fault mode (EVENT_STATUS2 0x10, four runs)
+reads heartbeat 0 and stage 0 when sampled 3 s in: no event task got as far as its first memory
+access, and the module idle for 5 s after load (six tries) never faults. So that fault is in, or
+before, the first event task after the first kick, not in the 3D. No USE program counter register
+turned up. The pixel event PDS, end-of-tile and ptoff programs of a passing 64x64 frame were dumped
 (`SGXGEN_DUMP_PROGS`); they are static, so a stalled frame has the same ones. They are not yet
 diffed word by word against the host-tiled path.
 
