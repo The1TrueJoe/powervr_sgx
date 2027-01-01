@@ -642,6 +642,7 @@ MODULE_PARM_DESC(sgx535_native, "Bring-up: run the SGX535's TA as the SGX531's n
 #define NATIVE_PROBE_3D_BASE	BIT(4)	/* BIF_3D_REQ_BASE <- val[3] (default the PB base) */
 #define NATIVE_PROBE_614	BIT(5)	/* 0x614 <- val[4] (default the PDS threshold) */
 #define NATIVE_PROBE_NOSEL	BIT(6)	/* the TA free list loads without the 0x664 selector */
+#define NATIVE_PROBE_PE_CFG	BIT(7)	/* the family's pixel-event word (0xa64), not the SGX531's */
 #define NATIVE_PROBE_VALS	5
 static unsigned int pvrsgx_sgx535_ta_probe;
 module_param_named(sgx535_ta_probe, pvrsgx_sgx535_ta_probe, uint, 0444);
@@ -772,7 +773,8 @@ static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 	rd->rt_flags = s->n.rt_flags;
 	rd->unk_58 = 0x30;
 	rd->unk_64 = s->ctx->sdev->family->core == PVRSGX_CORE_SGX535 &&
-		     native_ta(s->ctx->sdev->family) ? 0x4ffe :
+		     native_ta(s->ctx->sdev->family) &&
+		     !(pvrsgx_sgx535_ta_probe & NATIVE_PROBE_PE_CFG) ? 0x4ffe :
 		     s->ctx->sdev->family->pixel_event_cfg;
 	rd->unk_68 = 1;
 	rd->unk_cc = 0x100;

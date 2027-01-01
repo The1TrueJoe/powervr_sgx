@@ -237,6 +237,12 @@ PROGS["eot_531"] = [
     "emit.t0 pa0, pa1, pa4 [f3_20 imm=16]",
     "emit.t0 pa2, pa3, pa4 [end f3_20 imm=516]",
 ]
+# SGX535: the host-tiled end of tile (sgx_frame530.c, pbe side 0x004 on the
+# SGX535), its five nops first
+PROGS["eot_535"] = ["nop"] * 5 + [
+    "emit.t0 pa0, pa1, pa4 [f3_20 imm=16]",
+    "emit.t0 pa2, pa3, pa4 [end f3_20 imm=4]",
+]
 
 
 def assemble(lines):
