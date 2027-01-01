@@ -1013,7 +1013,7 @@ static uint32_t eot_program(struct sgx_ctx *c, struct sgx_surface *s)
 static uint32_t pixel_event(struct sgx_ctx *c, uint32_t eot, uint32_t *rows)
 {
 	struct pds p = { 0 };
-	int native = c->dev->sgx531 && !getenv("SGXGEN_PE530");
+	int native = c->dev->sgx531 && !getenv("SGXGEN_PE530") && !getenv("SGXGEN_EOT_LIMM");
 
 	pds_d0(&p, 0, doutu_w0(c, c->pe_ptoff, 0, 0));	/* the ptoff task */
 	pds_d0(&p, 1, 0);
@@ -1146,6 +1146,22 @@ static struct sgx_surface *surface_finish(struct sgx_ctx *c, struct sgx_surface 
 		c->copy_fs = cf;
 		c->pe_ptoff = pt;
 		c->pe_emit = pe;
+		return s;
+	}
+	if (d->sgx531 && getenv("SGXGEN_EOT_LIMM")) {
+		/* bring-up: the host-tiled form's end of tile (the PBE words by LIMM, no DMA) under the
+		 * native stream, with the 531's background */
+		struct sgx_ptr data = ring_alloc(&c->gen, 5 * 4, DMA_ALIGN);
+		uint32_t bg = usse_load(c, &usse_bg_531, 0);
+
+		s->bg_pds[0] = pds_word(c, c->pds_empty_p, c->empty_p_rows);
+		uint32_t bg_rows, bg_va = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, bg, 0, 0), 0,
+							&bg_rows);
+
+		s->bg_pds[2] = pds_word(c, bg_va, bg_rows);
+		(void)data;
+		s->eot = eot_program(c, s);
+		s->pixev = pixel_event(c, s->eot, &s->pixev_rows);
 		return s;
 	}
 	if (d->sgx531) {
