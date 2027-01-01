@@ -1270,7 +1270,8 @@ ht_wrap(enum pipe_tex_wrap w)
  * pitch, a multiple of 32).  A cube's faces are twiddled, square and a power of two,
  * one after the other (sgx_tex_offset); an NPOT cube's level 0 is an atlas,
  * its faces one under the other, read as a linear w x 6h 2D texture
- * (sgx_program.c lower_npot_cube_ht) */
+ * (sgx_program.c lower_npot_cube_ht).  A 1D texture is a 2D one a texel
+ * high, as the program samples it (lower_1d) */
 static bool
 ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
 {
@@ -1282,7 +1283,7 @@ ht_texture(struct sgx_context *ctx, unsigned unit, struct sgxws_ht_tex *t)
 
    if (!view || !view->texture ||
        (view->target != PIPE_TEXTURE_2D && view->target != PIPE_TEXTURE_RECT &&
-        view->target != PIPE_TEXTURE_CUBE) ||
+        view->target != PIPE_TEXTURE_CUBE && view->target != PIPE_TEXTURE_1D) ||
        !sgx_resource_sampleable(res = sgx_resource(view->texture)))
       return false;
    /* Depth writes land in the tile store. Bring the sampled copy up to
@@ -1443,7 +1444,7 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    struct draw_vertex_shader *dvs;
    struct ht_stage *st;
 
-   if (fs && !(fs = sgx_fs_for_ht(ctx, fs))) {
+   if (fs && !(fs = sgx_fs_for_ht(ctx, fs, u_reduced_prim(info->mode) == MESA_PRIM_TRIANGLES))) {
       ht_cant_sample(ctx);
       return;
    }
@@ -1517,9 +1518,24 @@ sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
    bool epilogue = sgx_cbuf(ctx)->texture && sgx_draw_color_epilogue(ctx, &epi);
    struct sgxws_ht_isp isp[2];
 
+   /* glLogicOp, on an 8-bit RGBA target's packed color, in place of the
+    * blend; an alphaless texture keeps its alpha byte's 1 */
+   if (sgx_cbuf(ctx)->texture && ctx->blend && ctx->blend->base.logicop_enable &&
+       ctx->blend->base.logicop_func != PIPE_LOGICOP_COPY &&
+       !util_format_is_srgb(sgx_cbuf(ctx)->format) &&
+       util_format_is_rgba8_variant(util_format_description(sgx_cbuf(ctx)->format))) {
+      const bool keep_a = !util_format_has_alpha(sgx_cbuf(ctx)->format) &&
+                          sgx_resource(sgx_cbuf(ctx)->texture)->texture;
+
+      epi = (struct sgxws_blend){.logicop = ctx->blend->base.logicop_func + 1,
+                                 .wmask = keep_a ? epi.wmask & ~8u : epi.wmask,
+                                 .visible = epi.visible};
+      epilogue = true;
+   }
+
    sgx_draw_build_state(ctx, &hs);
    isp[0].a = 0x200 | (hs.depth_func ? (hs.depth_func - SGXWS_NEVER) & 7 : 7) << 22 |
-              (hs.depth_write ? 0 : 1u << 20) | (epi.blend ? 1u << 25 : 0) |
+              (hs.depth_write ? 0 : 1u << 20) | (epi.blend || epi.logicop ? 1u << 25 : 0) |
               (hs.color_mask ? 0 : 1u << 21);
    isp[0].b = hs.color_mask << 4;
    isp[0].c = 0;

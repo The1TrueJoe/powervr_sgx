@@ -365,6 +365,9 @@ struct sgxws_blend {
    /* the alpha side's products trade r0 and r1, so its subtract runs the
     * other way from the color's (SUBTRACT against REVERSE_SUBTRACT) */
    uint8_t atrade;
+   /* glLogicOp on the packed color, PIPE_LOGICOP_* + 1 (0 none; the
+    * host-tiled cores): bitwise ops in place of the blend */
+   uint8_t logicop;
    /* every pixel shaded (past a discard's feedback) stores 1 at
     * sa[SGXWS_VISIBLE_SA] + 4: occlusion queries */
    uint8_t visible;
