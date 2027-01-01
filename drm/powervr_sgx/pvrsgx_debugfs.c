@@ -102,11 +102,11 @@ static int render_show(struct seq_file *m, void *unused)
 	struct drm_debugfs_entry *entry = m->private;
 	struct pvrsgx_device *sdev = to_pvrsgx_device(entry->dev);
 	struct seq_buf sb;
-	char *buf = kvmalloc(SZ_64K, GFP_KERNEL);
+	char *buf = kvmalloc(SZ_256K, GFP_KERNEL);
 
 	if (!buf)
 		return -ENOMEM;
-	seq_buf_init(&sb, buf, SZ_64K);
+	seq_buf_init(&sb, buf, SZ_256K);
 	pvrsgx_render_dump_last(&sb, sdev);
 	seq_puts(m, seq_buf_str(&sb));
 	if (seq_buf_has_overflowed(&sb))

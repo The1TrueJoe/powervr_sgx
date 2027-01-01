@@ -630,6 +630,31 @@ static bool pvrsgx_sgx535_native;
 module_param_named(sgx535_native, pvrsgx_sgx535_native, bool, 0444);
 MODULE_PARM_DESC(sgx535_native, "Bring-up: run the SGX535's TA as the SGX531's native frame (default off)");
 
+/*
+ * Bring-up: the SGX535 native image's optional TA writes, taken from the
+ * Poulsbo drivers' parameter-buffer setup as Leads (sgx535-open-drivers.md).
+ * The mask goes in TA command word 0x278, the values after it.
+ */
+#define NATIVE_PROBE_RT		BIT(0)	/* 0x62c/0x634/0x234 from the RT entry, not 0 */
+#define NATIVE_PROBE_224	BIT(1)	/* 0x224 <- val[0] (default 0x80000000) */
+#define NATIVE_PROBE_65C	BIT(2)	/* 0x65c <- val[1] */
+#define NATIVE_PROBE_668	BIT(3)	/* 0x668 <- val[2] (default ZLS pages - 256) */
+#define NATIVE_PROBE_3D_BASE	BIT(4)	/* BIF_3D_REQ_BASE <- val[3] (default the PB base) */
+#define NATIVE_PROBE_614	BIT(5)	/* 0x614 <- val[4] (default the PDS threshold) */
+#define NATIVE_PROBE_NOSEL	BIT(6)	/* the TA free list loads without the 0x664 selector */
+#define NATIVE_PROBE_VALS	5
+static unsigned int pvrsgx_sgx535_ta_probe;
+module_param_named(sgx535_ta_probe, pvrsgx_sgx535_ta_probe, uint, 0444);
+MODULE_PARM_DESC(sgx535_ta_probe, "Bring-up: SGX535 native TA writes to try (mask, default 0)");
+static unsigned int pvrsgx_sgx535_ta_val[NATIVE_PROBE_VALS];
+static int pvrsgx_sgx535_ta_nval;
+module_param_array_named(sgx535_ta_val, pvrsgx_sgx535_ta_val, uint, &pvrsgx_sgx535_ta_nval, 0444);
+MODULE_PARM_DESC(sgx535_ta_val, "Bring-up: values for sgx535_ta_probe's writes (0: the default)");
+
+static unsigned int pvrsgx_sgx535_pb_dump;
+module_param_named(sgx535_pb_dump, pvrsgx_sgx535_pb_dump, uint, 0444);
+MODULE_PARM_DESC(sgx535_pb_dump, "Bring-up: PB pages the render debugfs file dumps on the SGX535 native path (default 0)");
+
 static bool native_ta(const struct pvrsgx_core_family *fam)
 {
 	return fam->core == PVRSGX_CORE_SGX531 ||
@@ -1435,6 +1460,18 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 			   (s->w - 1);
 	cmd->params_base = r->pb->base;
 	cmd->rt_flags = s->n.rt_flags;
+	if (fam->core == PVRSGX_CORE_SGX535 && native_ta(fam)) {
+		const u32 *v = pvrsgx_sgx535_ta_val;
+		u32 zls = r->pb->zls_pages;
+
+		cmd->pad_278[0] = pvrsgx_sgx535_ta_probe;
+		cmd->pad_278[1] = v[0] ?: 0x80000000;
+		cmd->pad_278[2] = v[1];
+		cmd->pad_278[3] = v[2] ?: (zls > 256 ? zls - 256 : 0);
+		cmd->pad_278[4] = v[3] ?: r->pb->base;
+		cmd->pad_278[5] = v[4] ?:
+			((struct pvrsgx_fw_pb_desc *)kobj_cpu(r->pb->desc))->pds_threshold;
+	}
 
 	r->ccb_woff = (woff + sizeof(*cmd)) & (CCB_RING - 1);
 	/* The command is in memory before the write offset that hands it over. */
@@ -1512,6 +1549,10 @@ static void render_dump(struct seq_buf *sb, struct pvrsgx_device *sdev, struct p
 		}
 	}
 #endif
+	/* Bring-up (SGX535 native): the PB's first pages, what the TA wrote for the 3D */
+	if (sdev->family->core == PVRSGX_CORE_SGX535 && native_ta(sdev->family))
+		for (u32 pg = 0; pg < pvrsgx_sgx535_pb_dump && pg < r->pb->pages; pg++)
+			pvrsgx_kobj_dump(sb, "pb", r->pb->buf, pg << PAGE_SHIFT, PAGE_SIZE);
 	pvrsgx_kobj_dump(sb, "ta40", s->ta40, 0, 0x40);
 	pvrsgx_kobj_dump(sb, "ta50", s->ta50, 0, 0x50);
 	pvrsgx_kobj_dump(sb, "ta88[0]", s->ta88[0], 0, 0x88);

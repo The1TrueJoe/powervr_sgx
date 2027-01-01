@@ -325,7 +325,25 @@ skip_bif_invaldc:
         program 9, TA_BASE
         program 11, TA_PB
         .if !UK530_NOFL
+          .ifdef NATIVE_PROBE
+            ; bring-up: the command's probe mask (word 0x278) b6 drops the 0x664 selector
+            limm r3, #0x278
+            imae r3, r3, #1, r9 [t2=u32]
+            ld.a.d r6, r3, #0 [moe]
+            wdf
+            limm r7, #64
+            and r7, r6, r7
+            test.and.ne p0, r7, r7
+            (p0) ba np_nosel
+            limm r5, #3
+            str #CR_DPM_FL_MODE/4, r5
+np_nosel:
+            limm r5, #1
+            str #CR_DPM_TA_FL/4, r5
+            wait CR_EVENT_STATUS2, 0x1, CR_EVENT_HOST_CLEAR2
+          .else
             dpm_freelist 3, CR_DPM_TA_FL, 0x1    ; load the TA free list before the kick
+          .endif
         .endif
         st.a.d r17, #PB_TA_LOADED, r11 [moe]     ; remember the loaded PB
         idf
@@ -387,6 +405,67 @@ ov_slot0:
         .endif
         program 12, TA_RT
 skip_rt:
+        .ifdef NATIVE_PROBE
+        ; bring-up: writes the command's probe mask (word 0x278) turns on, values after it
+        ld.a.d r9, r17, #SC_CMD [moe]
+        wdf
+        limm r3, #0x278
+        imae r3, r3, #1, r9 [t2=u32]
+        ld.a.d r6, r3, #0 [moe]
+        wdf
+        limm r7, #1                              ; b0: the RT entry's three pages
+        and r7, r6, r7
+        test.and.eq p0, r7, r7
+        (p0) ba np_rt
+        ld.a.d r4, r12, #5 [moe]
+        ld.a.d r5, r12, #6 [moe]
+        ld.a.d r7, r12, #7 [moe]
+        wdf
+        str #395, r4                             ; 0x62c
+        str #397, r5                             ; 0x634
+        str #141, r7                             ; 0x234
+np_rt:
+        limm r7, #2                              ; b1: 0x224
+        and r7, r6, r7
+        test.and.eq p0, r7, r7
+        (p0) ba np_224
+        ld.a.d r4, r3, #1 [moe]
+        wdf
+        str #137, r4
+np_224:
+        limm r7, #4                              ; b2: 0x65c
+        and r7, r6, r7
+        test.and.eq p0, r7, r7
+        (p0) ba np_65c
+        ld.a.d r4, r3, #2 [moe]
+        wdf
+        str #407, r4
+np_65c:
+        limm r7, #8                              ; b3: 0x668
+        and r7, r6, r7
+        test.and.eq p0, r7, r7
+        (p0) ba np_668
+        ld.a.d r4, r3, #3 [moe]
+        wdf
+        str #410, r4
+np_668:
+        limm r7, #16                             ; b4: BIF_3D_REQ_BASE
+        and r7, r6, r7
+        test.and.eq p0, r7, r7
+        (p0) ba np_3db
+        ld.a.d r4, r3, #4 [moe]
+        wdf
+        str #811, r4
+np_3db:
+        limm r7, #32                             ; b5: 0x614
+        and r7, r6, r7
+        test.and.eq p0, r7, r7
+        (p0) ba np_614
+        ld.a.d r4, r3, #5 [moe]
+        wdf
+        str #389, r4
+np_614:
+        .endif
         program 10, TA_RD
         ; cmd -> render-details copy block (DDK routine, called on EVERY
         ; TA kick; ours omitted it entirely). The render details are

@@ -173,6 +173,7 @@ struct sgx_ctx {
 	uint32_t preterm;		/* SGXGEN_PRETERM530: the 530 vendor stream's pre-terminate DOUTAs */
 	uint32_t empty_rows, term_rows, preterm_rows;	/* their PDS data rows, for the VDM info words */
 	uint32_t pds_empty_p;			/* pixel PDS program: run the empty task */
+	uint32_t empty_p_rows, clear_rows;	/* its and the clear's PDS data rows (4 at 8 words) */
 	uint32_t clear_pds;			/* pixel PDS program: iterate color, copy_fs */
 	uint32_t idx;				/* identity 16-bit index buffer */
 	uint32_t vdm_counter;			/* the DDK's rotating TA-state buffer index */
