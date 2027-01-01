@@ -348,6 +348,16 @@ stores and loads also set skipinv (h23).
 - Loads alternate DRC 0 and 1 and each DRC gets its own `wdf` before its data is used
   (u1 `vst_tmp`), as on the SGX545 (**corpus**). `wdf` is the other group's op 1
   (`f9200000`), the SGX545's word exactly.
+- **A load's destination holds its value only after the `wdf` on its DRC** (**hardware**, A31
+  and Fire 2026-12-31, through our driver). A pixel program that stored a loaded register (`st.l.d`
+  to its spill slot) right after the `ld.a.q`, before the wait, and loaded the next dwords into
+  the same register before that wait, drew wrong (`max_varyings` vertex_io, 128 components with
+  the record loads at the start); with every spill store after the wait and the register kept
+  until then, the same program drew right. Until the wait a word that reads the register sees
+  something else (its old value, or the data at an unknown time), and a word that writes it may
+  be overwritten when the data comes. The compiler keeps a load and its wait together
+  (`sgx2_compile.c` `s2_spill_groups`). The emulator still writes a load's value at the load,
+  so it does not show this.
 - **Difference: size 3 (`q`) is used.** The SGX545's assembler rejects size 3. Here a vec4
   constant loads with `ld.a.q` and repeat 2, then one vector move copies four dwords to
   the output, so size 3 is most likely a 64-bit load into two registers (**corpus**; the
