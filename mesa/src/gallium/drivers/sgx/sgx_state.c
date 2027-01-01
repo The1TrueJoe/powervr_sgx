@@ -698,10 +698,12 @@ sgx_bind_sampler_states(struct pipe_context *pctx, mesa_shader_stage shader,
    /* (a bind of what is bound ends no memoized lookup: an SDL renderer
     * rebinds its texture and sampler on every draw) */
    if (changed) {
-      if (shader == MESA_SHADER_FRAGMENT)
+      if (shader == MESA_SHADER_FRAGMENT) {
          ctx->fs_gen++;
-      else
+         ctx->fs_tex_bumps++;
+      } else {
          ctx->vs_gen++;
+      }
    }
 }
 
@@ -761,10 +763,12 @@ sgx_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
    }
    /* (the same views again ends no memoized lookup, as for the samplers) */
    if (changed) {
-      if (shader == MESA_SHADER_FRAGMENT)
+      if (shader == MESA_SHADER_FRAGMENT) {
          ctx->fs_gen++;
-      else
+         ctx->fs_tex_bumps++;
+      } else {
          ctx->vs_gen++;
+      }
    }
    /* one past the highest bound (what a draw looks through) */
    unsigned *n = shader == MESA_SHADER_FRAGMENT ? &ctx->n_views

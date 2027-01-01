@@ -931,7 +931,16 @@ struct sgx_view {
    /* its texture's rt8 seen through the same view (sgx_resource.rt8), or a
     * multisample texture's samples (sgx_resource.ms) */
    struct pipe_sampler_view *rt8;
+   /* the fragment texture key it gives a unit (tex_unit_id): its id in the
+    * context's table for key_args (the unit and the shader's bits there),
+    * the sampler key_sampler and key_epoch (fs_gen less fs_tex_bumps: its
+    * resource's state changes behind a framebuffer bind); key_args 0 none
+    * yet */
+   uint32_t key_sampler, key_epoch;
+   uint16_t key_args, key_id;
 };
+
+struct sgx_unit_keys;
 
 struct sgx_context {
    struct pipe_context base;
@@ -1036,12 +1045,19 @@ struct sgx_context {
     * again, texture key and all (Quake 3 and GoldSrc draw hundreds a frame;
     * the vertex shader's rarely changes between them). */
    uint32_t fs_gen, vs_gen;
+   /* fs_gen's steps for a fragment view or sampler bind: with no other
+    * step, fs_memo still holds while each unit's key is the same
+    * (unit_ids, by tex_unit_id: Quake 3 binds a texture for nearly every
+    * draw, mostly of one kind) */
+   uint32_t fs_tex_bumps;
+   struct sgx_unit_keys *unit_keys;
    struct {
-      uint32_t gen;
+      uint32_t gen, tex_bumps;
       const void *fs;
       unsigned rt_index, rt_plane;
       bool lines;
       void *out;
+      uint16_t unit_ids[PIPE_MAX_SAMPLERS];
    } fs_memo;
    struct {
       uint32_t gen;
@@ -1434,6 +1450,7 @@ void sgx_draw530_fini(struct sgx_context *ctx);
 /* a host-tiled core's vertex texture fetch, on the CPU in the draw module */
 bool sgx_draw530_vtf(void);
 void sgx_program_init(struct sgx_context *ctx);
+void sgx_program_fini(struct sgx_context *ctx);
 void sgx_dep_knobs_read(struct sgx_draw_knobs *k);
 void sgx544_rt_knobs_read(struct sgx_draw_knobs *k);
 

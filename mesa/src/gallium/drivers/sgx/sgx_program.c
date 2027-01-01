@@ -10369,6 +10369,94 @@ tex_key_of(const nir_shader *nir, uint32_t dep_lod, uint32_t ofs_units, bool int
    return tex_key_finish(k, &f);
 }
 
+/* the context's distinct one-unit fragment keys, an id each (index + 1) */
+#define SGX_UNIT_KEYS 64
+#define SGX_UNIT_NONE 0xffff /* a unit with no view: it adds nothing */
+
+struct unit_key {
+   struct tex_key k;
+   struct tex_flags f;
+};
+
+struct sgx_unit_keys {
+   unsigned n;
+   uint32_t hash[SGX_UNIT_KEYS];
+   struct unit_key key[SGX_UNIT_KEYS];
+};
+
+/* the id of the key fs's unit takes from the bound view and sampler, kept
+ * in the view; 0 for none (the table full, or another context's view) */
+static uint16_t
+tex_unit_id(struct sgx_context *ctx, const struct sgx_pipe_shader *fs,
+            unsigned unit)
+{
+   struct sgx_view *v = (struct sgx_view *)ctx->views[unit];
+   const struct sgx_sampler *s =
+      (const struct sgx_sampler *)ctx->samplers[unit];
+   uint32_t sid = s ? s->id : 0;
+   uint32_t epoch = ctx->fs_gen - ctx->fs_tex_bumps;
+   uint16_t args = 0x80 | unit | (fs->dep_lod_units >> unit & 1) << 5 |
+                   (fs->offset_units >> unit & 1) << 6;
+
+   if (!v)
+      return SGX_UNIT_NONE;
+   if (v->base.context != &ctx->base)
+      return 0;
+   if (v->key_args == args && v->key_sampler == sid && v->key_epoch == epoch)
+      return v->key_id;
+
+   struct sgx_unit_keys *t = ctx->unit_keys;
+
+   if (!t && !(t = ctx->unit_keys = CALLOC_STRUCT(sgx_unit_keys)))
+      return 0;
+
+   /* (compared and copied as bytes: the padding stays zero) */
+   struct unit_key u;
+   uint16_t id = 0;
+
+   memset(&u, 0, sizeof(u));
+   tex_unit_key(fs->nir, fs->dep_lod_units, fs->offset_units,
+                ctx->base.screen->shader_caps[MESA_SHADER_FRAGMENT].integers,
+                &v->base, ctx->samplers, unit, &u.k, &u.f);
+   uint32_t h = XXH32(&u, sizeof(u), 0);
+
+   for (unsigned i = 0; i < t->n && !id; i++) {
+      if (t->hash[i] == h && !memcmp(&t->key[i], &u, sizeof(u)))
+         id = i + 1;
+   }
+   if (!id && t->n < SGX_UNIT_KEYS) {
+      t->hash[t->n] = h;
+      memcpy(&t->key[t->n], &u, sizeof(u));
+      id = ++t->n;
+   }
+   v->key_args = args;
+   v->key_sampler = sid;
+   v->key_epoch = epoch;
+   v->key_id = id;
+   return id;
+}
+
+/* whether each unit fs samples takes the key it took for fs_memo */
+static bool
+tex_units_same(struct sgx_context *ctx, const struct sgx_pipe_shader *fs)
+{
+   unsigned unit;
+
+   BITSET_FOREACH_SET (unit, fs->nir->info.textures_used, PIPE_MAX_SAMPLERS) {
+      uint16_t id = tex_unit_id(ctx, fs, unit);
+
+      if (!id || id != ctx->fs_memo.unit_ids[unit])
+         return false;
+   }
+   return true;
+}
+
+void
+sgx_program_fini(struct sgx_context *ctx)
+{
+   FREE(ctx->unit_keys);
+}
+
 static bool
 tex_key_is(const struct sgx_pipe_shader *v, const struct tex_key *k)
 {
@@ -10839,12 +10927,31 @@ sgx_fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 {
    struct sgx_pipe_shader *v;
 
-   if (ctx->fs_memo.out && ctx->fs_memo.gen == ctx->fs_gen &&
-       ctx->fs_memo.fs == fs && ctx->fs_memo.rt_index == ctx->rt_index &&
-       ctx->fs_memo.rt_plane == ctx->rt_plane && ctx->fs_memo.lines == lines)
-      return ctx->fs_memo.out;
+   if (ctx->fs_memo.out && ctx->fs_memo.fs == fs &&
+       ctx->fs_memo.rt_index == ctx->rt_index &&
+       ctx->fs_memo.rt_plane == ctx->rt_plane && ctx->fs_memo.lines == lines) {
+      if (ctx->fs_memo.gen == ctx->fs_gen)
+         return ctx->fs_memo.out;
+      /* only views and samplers bound since, each unit's key the same:
+       * fs_for reads them through its texture key alone */
+      if (fs->nir &&
+          ctx->fs_gen - ctx->fs_memo.gen ==
+             ctx->fs_tex_bumps - ctx->fs_memo.tex_bumps &&
+          tex_units_same(ctx, fs)) {
+         ctx->fs_memo.gen = ctx->fs_gen;
+         ctx->fs_memo.tex_bumps = ctx->fs_tex_bumps;
+         return ctx->fs_memo.out;
+      }
+   }
    v = fs_for(ctx, fs, lines);
    ctx->fs_memo.gen = ctx->fs_gen;
+   ctx->fs_memo.tex_bumps = ctx->fs_tex_bumps;
+   if (fs->nir) {
+      unsigned unit;
+
+      BITSET_FOREACH_SET (unit, fs->nir->info.textures_used, PIPE_MAX_SAMPLERS)
+         ctx->fs_memo.unit_ids[unit] = tex_unit_id(ctx, fs, unit);
+   }
    ctx->fs_memo.fs = fs;
    ctx->fs_memo.rt_index = ctx->rt_index;
    ctx->fs_memo.rt_plane = ctx->rt_plane;

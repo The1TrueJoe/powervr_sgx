@@ -400,6 +400,7 @@ sgx_context_destroy(struct pipe_context *pctx)
    if (ctx->stats.on)
       stats_report(ctx, true);
    sgx_draw_fini(ctx);
+   sgx_program_fini(ctx);
    for (unsigned i = 0; i < ARRAY_SIZE(ctx->zls_fs); i++)
       if (ctx->zls_fs[i].fs)
          ctx->base.delete_fs_state(&ctx->base, ctx->zls_fs[i].fs);
