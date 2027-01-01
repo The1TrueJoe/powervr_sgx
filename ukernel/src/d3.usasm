@@ -274,6 +274,10 @@ skip_oom_50c:
             ld.a.d r5, r17, #BLK_NEXT [moe]
             wdf
             imae r6, r5, #12, r4 [t2=u32]        ; this pass's first header
+            st.a.d r17, #0x3c, r4 [moe]          ; debug: the region base
+            st.a.d r17, #0x3e, r6 [moe]          ; debug: this pass's first header
+            idf
+            wdf
             str #258, r6                         ; 0x408
             limm r7, #0x10000000
             limm r8, #0x80000000
@@ -287,6 +291,9 @@ blk_scan:
             imae r5, r5, #1, #1 [t2=u32]
             ba blk_scan
 blk_found:
+            st.a.d r17, #0x3f, r6 [moe]          ; debug: this pass's last header
+            idf
+            wdf
             and r3, r2, r8
             test.and.ne p0, r3, r3               ; b31 already: the frame's last macrotile
             (p0) ba blk_last
