@@ -218,6 +218,18 @@ probe registers read after it, and after a native stall):
   16 to 17 tiles, as before.
 - The 3D's 0x63c at 0, 1 or 2 at 128x128: 16 to 19 tiles.
 
+**Alternate route (labelled as one; the root cause stays open).** The host binner lays out
+region headers the same way (up to four macrotiles, b28 on each block's last header, b31 on
+the frame's last, one 3D job), so the stall is not a layout the ISP can't take. Setting b31 on the
+last header of the first block (done by the microkernel before the 3D start, `UK530_HDRLAST`) makes
+the native render complete at 16 tiles, 3 of 3 runs. Rendering one macrotile per 3D pass
+(`UK530_BLOCKS`: the pass's region base at the block's first header, b31 on its last header,
+`pixel_done` starting the next pass) runs the first pass to the end and stalls in the second, with
+nothing between the passes. A soft reset of the ISP between passes (`UK530_BLKRST` = 0x20): 16 and 2
+tiles, stalled; of the USE (0x10): a page fault at the second pass, and the board then rebooted by
+itself (the lease was released with an attention note). imae's first factor is 16 bits (a header
+address in it keeps only its low half: the first version of the scan faulted at 0x5000).
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
