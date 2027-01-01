@@ -279,13 +279,14 @@ skip_oom_50c:
         .if UK530_BLOCKS >= 3
             limm r7, #0x10000000
             limm r8, #0x80000000
+            limm r9, #12                         ; (imae's first factor is 16 bits: add 12 as 12 * 1 + r6)
 blk_scan:
             ld.a.d r2, r6, #0 [moe]
             wdf
             and r3, r2, r7
             test.and.ne p0, r3, r3               ; b28: the macrotile's last header
             (p0) ba blk_found
-            imae r6, r6, #1, #12 [t2=u32]
+            imae r6, r9, #1, r6 [t2=u32]         ; next header
             imae r5, r5, #1, #1 [t2=u32]
             ba blk_scan
 blk_found:
