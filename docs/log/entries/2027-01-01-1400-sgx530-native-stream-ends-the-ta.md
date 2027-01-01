@@ -121,10 +121,14 @@ fixed count of tiles or bytes.
 A live sweep of 0x800-0x97c, 0xa00-0xafc, 0xb00-0xbfc and 0xc00-0xc7c (three samples a second apart,
 then after the reset; the USE clock on) finds only two registers that differ from idle:
 `0xa74` (the microkernel's own DMS write, 0x07e08200 while a job runs) and 0xb08-0xb18. In
-0xb08-0xb18 0xb08 and 0xb14 hold the same count, 0x131 (305) when 16 tiles' pixels were written and
-0x155 (341) at 18, exactly 17 + 18 per tile, and 0xb0c, 0xb10 and 0xb18 hold 4, 3 and 2 in every
-run. They don't move between samples, so the 3D is waiting, not looping; 0xb2c blinks. No USE
-program counter register turned up. The pixel event PDS, end-of-tile and ptoff programs of a passing 64x64 frame were dumped
+0xb08-0xb18, 0xb08 and 0xb14 hold the same value: 0x23 at a stall with about one tile written, 0x131
+at 16 tiles, 0x155 at 18, and 0x128 after a complete, correct 64x64 frame (16 tiles), where 0xb0c,
+0xb10 and 0xb18 read 6, 5 and 4 (4, 3 and 2 at every stall, so two more events come in at the
+end). They don't move between samples, so the 3D is waiting, not looping; 0xb2c blinks through
+0x49c-0x510 (the SGX535's header names 0xb2c `PDS_PC_BASE`). An earlier reading of the count as
+17 + 18 per tile doesn't hold (16 tiles complete read 0x128). Nothing changes in them for the
+client's non-native path on this core, which draws nothing, so there is no host-tiled baseline.
+No USE program counter register turned up. The pixel event PDS, end-of-tile and ptoff programs of a passing 64x64 frame were dumped
 (`SGXGEN_DUMP_PROGS`); they are static, so a stalled frame has the same ones. They are not yet
 diffed word by word against the host-tiled path.
 
