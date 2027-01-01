@@ -151,6 +151,8 @@ jobs:
           W() { n=$1; shift; env "$@" python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-$n.img $RUNNER_TEMP/img/sgx530-$n.json; }
           for v in 1 2 3 4; do W blk$v UK530_BLOCKS=$v; done
           W blk UK530_BLOCKS=4
+          W hn1 UK530_HDRNUM=1
+          W hn2 UK530_HDRNUM=2
           for r in 0x20 0x10 0x30 0x40 0x70 0x18; do W blkr$r UK530_BLOCKS=4 UK530_BLKRST=$r; done
           W hl15 UK530_HDRLAST=15
           W b33 UK530_W1_REG=0x410 UK530_W1_VAL=0x00030003
