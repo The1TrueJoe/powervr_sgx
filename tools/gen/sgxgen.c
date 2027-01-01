@@ -738,7 +738,7 @@ static void programs531(struct sgx_ctx *c)
 	c->pe_ptoff = usse_load(c, &usse_ptoff_531, 0);
 	c->pe_emit = usse_load(c, &usse_eot_531, 0);
 	c->empty_state = pds_secondary(&c->pds_vtx, 0, 0, doutu_w0(c, c->empty_v, 1, 0), 0, &c->empty_rows);
-	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, NULL);
+	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, &c->empty_p_rows);
 	/* One packed color iterator, one row. */
 	pds_d0(&p, 0, doutu_w0(c, c->copy_fs, 0, 0) | 0x80000);
 	pds_d1(&p, 0, 0x20);
@@ -746,7 +746,7 @@ static void programs531(struct sgx_ctx *c)
 	CODE(&p, MOVS(MV, 0, 0, 0, 1, 2, 3, DOUTU));
 	CODE(&p, MOVS(MV, 1, 0, 3, 0, 1, 1, DOUTI));
 	CODE(&p, HALT);
-	c->clear_pds = pds_emit(&c->pds_pix, &p, NULL);
+	c->clear_pds = pds_emit(&c->pds_pix, &p, &c->clear_rows);
 }
 
 struct sgx_ctx *sgx_ctx_create(struct sgx_dev *d)
@@ -910,10 +910,10 @@ struct sgx_ctx *sgx_ctx_create(struct sgx_dev *d)
 	}
 
 	/* pixel programs shared by every object without inputs, and the clear's */
-	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, NULL);
+	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, &c->empty_p_rows);
 	/* DOUTI: iterate the color (source 0x20 at b11), 4 components, plain iteration, last [D] */
 	c->clear_pds = pds_pixel(c, doutu_w0(c, c->copy_fs, 0, 0), 0x01000004,
-				 0x20u << 11 | 3u << 22 | 1u << 24 | 1u << 29, NULL);
+				 0x20u << 11 | 3u << 22 | 1u << 24 | 1u << 29, &c->clear_rows);
 
 	/* identity index buffer: glDrawArrays draws through it (STATE.md section 2) */
 	p = ring_alloc(&c->gen, 1024 * 2, 4);
@@ -1083,7 +1083,7 @@ static void background(struct sgx_ctx *c, struct sgx_surface *s)
 	CODE(&p, MOVS(MV, 2, 1, 2, 3, 0, 1, DOUTT));
 	CODE(&p, HALT);
 	va = pds_emit(&c->pds_pix, &p, &rows);
-	s->bg_pds[0] = pds_word(c, c->pds_empty_p, 1);
+	s->bg_pds[0] = pds_word(c, c->pds_empty_p, c->empty_p_rows);
 	s->bg_pds[1] = 0x00030001;		/* [G] */
 	s->bg_pds[2] = pds_word(c, va, rows);
 
@@ -1123,9 +1123,11 @@ static struct sgx_surface *surface_finish(struct sgx_ctx *c, struct sgx_surface 
 		uint32_t bg = usse_load(c, &usse_bg_531, 0);
 
 		/* A conspicuous background, distinct from the drawn clear. */
-		s->bg_pds[0] = pds_word(c, c->pds_empty_p, 1);
-		s->bg_pds[2] = pds_word(c, pds_secondary(&c->pds_pix, 0, 0,
-					    doutu_w0(c, bg, 0, 0), 0, NULL), 1);
+		s->bg_pds[0] = pds_word(c, c->pds_empty_p, c->empty_p_rows);
+		uint32_t bg_rows, bg_va = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, bg, 0, 0), 0,
+							&bg_rows);
+
+		s->bg_pds[2] = pds_word(c, bg_va, bg_rows);
 		data.p[0] = 0;
 		data.p[1] = (s->h - 1) << 12 | (s->w - 1);
 		data.p[2] = 0x8000;
@@ -1610,7 +1612,7 @@ static void solid531(struct sgx_ctx *c, uint32_t vb)
 	struct sgx_surface *s = c->fb;
 	uint32_t state[] = {
 		0xd4c3, 0x01d00200, 0xf0,
-		pds_word(c, c->pds_empty_p, 1), 0x20030001, pds_word(c, c->clear_pds, 1),
+		pds_word(c, c->pds_empty_p, c->empty_p_rows), 0x20030001, pds_word(c, c->clear_pds, c->clear_rows),
 		0x80000000 | ((s->w - 1) >> 4), (s->h - 1) >> 4,
 		0x08001800, 0x00010000, 0, 0,
 	};
@@ -1682,7 +1684,7 @@ void sgx_clear(struct sgx_ctx *c, const float rgba[4], float depth)
 	blk[0] = 0x1 | 0x2 | 0x40 | 0x80 | 0x400 | 0x1000 | 0x4000 | 0x8000;
 	blk[1] = depth == 1.0f ? 0x01d00200 : 0x01c00200;	/* always; depth write only for a depth clear */
 	blk[2] = 0xf << 4;					/* ISPB: color mask */
-	blk[3] = pds_word(c, c->pds_empty_p, 1);
+	blk[3] = pds_word(c, c->pds_empty_p, c->empty_p_rows);
 	blk[4] = 0x00030001;					/* [G] */
 	blk[5] = pds_word(c, c->clear_pds, 2);
 	blk[6] = 0x80000000 | 0 << 16 | (s->rt.xt - 1);		/* region clip: whole surface, in tiles */
