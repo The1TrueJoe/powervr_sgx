@@ -835,6 +835,13 @@ struct sgx_ctx *sgx_ctx_create(struct sgx_dev *d)
 
 	if (d->sgx531) {
 		programs531(c);
+		/* SGXGEN_PE530 (bring-up probe, SGX530): the SGX530's own background and
+		 * end-of-tile programs under the SGX531's stream */
+		if (getenv("SGXGEN_PE530")) {
+			c->copy_fs530 = usse_load(c, &usse_copy_fs, 0);
+			c->pe_ptoff530 = usse_load(c, &usse_pe_ptoff, 0);
+			c->pe_emit530 = usse_load(c, &usse_pe_emit, 0);
+		}
 		sgx_ctx_mark(c);
 		return c;
 	}
@@ -1006,7 +1013,7 @@ static uint32_t eot_program(struct sgx_ctx *c, struct sgx_surface *s)
 static uint32_t pixel_event(struct sgx_ctx *c, uint32_t eot, uint32_t *rows)
 {
 	struct pds p = { 0 };
-	int native = c->dev->sgx531;
+	int native = c->dev->sgx531 && !getenv("SGXGEN_PE530");
 
 	pds_d0(&p, 0, doutu_w0(c, c->pe_ptoff, 0, 0));	/* the ptoff task */
 	pds_d0(&p, 1, 0);
@@ -1125,6 +1132,20 @@ static struct sgx_surface *surface_finish(struct sgx_ctx *c, struct sgx_surface 
 	if (e)
 		die("CREATE_RT_DATASET %ux%u failed: %d", s->w, s->h, e);
 	s->rtds = a.handle;
+	if (d->sgx531 && getenv("SGXGEN_PE530")) {
+		uint32_t cf = c->copy_fs, pt = c->pe_ptoff, pe = c->pe_emit;
+
+		c->copy_fs = c->copy_fs530;
+		c->pe_ptoff = c->pe_ptoff530;
+		c->pe_emit = c->pe_emit530;
+		s->eot = eot_program(c, s);
+		s->pixev = pixel_event(c, s->eot, &s->pixev_rows);
+		background(c, s);
+		c->copy_fs = cf;
+		c->pe_ptoff = pt;
+		c->pe_emit = pe;
+		return s;
+	}
 	if (d->sgx531) {
 		struct sgx_ptr data = ring_alloc(&c->gen, 5 * 4, DMA_ALIGN);
 		uint32_t bg = usse_load(c, &usse_bg_531, 0);
