@@ -175,6 +175,13 @@ block, as full frames are (12 to 18 tiles). `mt_n=4` on the 128x128 target gives
 tile blocks in the region headers as the default, so the earlier "macrotile size" test did not
 change the layout this core's TE writes.
 
+The SGX531's values where the two cores' setups differ, on the 530 at 128x128 (clear only): the
+pixel event word (0xa64) of the render details at 0x4ffe (ours 0x100ffe) writes 22, 23 and 20 tiles
+against 16 to 19; clearing single bits of it, and 0x8ffe, 0xcffe and 0x6ffe, stay within 0 to 24
+(the spread between runs is large), so it moves the stall a little, not away. The VDM control
+0xa2 (ours 0x1a2): 16, 16 and one fault. The DMS pixel-task field of 0xa74 at 63 (the 530's
+own 0x3f0) instead of 32: 17 and 16 tiles; at 16 tasks, 3 tiles. None of these lifts the limit.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
