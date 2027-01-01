@@ -487,6 +487,9 @@ static uint32_t pds_emit(struct sgx_ring *r, const struct pds *p, uint32_t *rows
 /* TA/3D state word for a pixel PDS program: rows<<26 | offset in the PDS pixel heap >> 4 */
 static uint32_t pds_word(struct sgx_ctx *c, uint32_t va, uint32_t rows)
 {
+	/* SGXGEN_PDS_ABS (SGX535 bring-up probe): the address absolute, as its VDM takes it */
+	if (getenv("SGXGEN_PDS_ABS"))
+		return rows << 26 | va >> 4;
 	return rows << 26 | (va - c->dev->heap_base[H_PDSPIXEL]) >> 4;
 }
 
