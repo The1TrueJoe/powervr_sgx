@@ -757,6 +757,10 @@ void pvrsgx_rtds_put(struct pvrsgx_rt_dataset *rtds)
 
 /* The dataset's structures as new, frame count 0. */
 /* One RT-data entry's render details and dependency block, as new. */
+static unsigned int pvrsgx_rd_parts;
+module_param_named(rd_parts, pvrsgx_rd_parts, uint, 0444);
+MODULE_PARM_DESC(rd_parts, "Bring-up: the render details' partition word (0x13c) in place of the core's (default 0, off)");
+
 static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 {
 	struct pvrsgx_render_ctx *r = s->ctx->render;
@@ -789,7 +793,7 @@ static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 	rd->unk_104 = 1;
 	rd->word8 = kobj_va(s->rd_w8[i]);
 	rd->bg_pds_word = kobj_va(s->rd_w4[i]);
-	rd->unk_13c = native_ta(s->ctx->sdev->family) ?
+	rd->unk_13c = pvrsgx_rd_parts ?: native_ta(s->ctx->sdev->family) ?
 		      SGX531_VERTEX_PARTITIONS | SGX531_PIXEL_PARTITIONS : 0x07c00000;
 	kobj_cpu(s->rd_sync[i])[0] = 1;
 	kobj_cpu(s->hwsync[i])[0] = kobj_va(s->hwsync_access[i]);
