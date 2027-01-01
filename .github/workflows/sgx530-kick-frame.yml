@@ -144,6 +144,9 @@ jobs:
           UK530_VAR=tabase python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-tabase.img $RUNNER_TEMP/img/sgx530-tabase.json
           UK530_VAR=tabase,nob24 python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-tabase-nob24.img $RUNNER_TEMP/img/sgx530-tabase-nob24.json
           UK530_VAR=nob24 python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-nob24.img $RUNNER_TEMP/img/sgx530-nob24.json
+          for f in WAITLOG FRAMEPROF; do
+            env UK_$f=1 python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-$f.img $RUNNER_TEMP/img/sgx530-$f.json
+          done
           for v in 0 1 2; do
             UK530_D363C=$v python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-d363c$v.img $RUNNER_TEMP/img/sgx530-d363c$v.json
           done
