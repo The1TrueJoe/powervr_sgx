@@ -128,7 +128,12 @@ end). They don't move between samples, so the 3D is waiting, not looping; 0xb2c 
 0x49c-0x510 (the SGX535's header names 0xb2c `PDS_PC_BASE`). An earlier reading of the count as
 17 + 18 per tile doesn't hold (16 tiles complete read 0x128). Nothing changes in them for the
 client's non-native path on this core, which draws nothing, so there is no host-tiled baseline.
-No USE program counter register turned up. The pixel event PDS, end-of-tile and ptoff programs of a passing 64x64 frame were dumped
+Sampled 400 times at two 128x128 stalls, 0xb2c reads 0 in about 90% of samples and otherwise
+0x00200510 (both runs) or a second value that differs per run (0x00501140, 0x000004b0), with 0xb0c,
+0xb10 and 0xb18 steady (6, 3, 4) and 0xb08, 0xb14 at 0x121/0x11b and 0x135/0x135. So the PDS still
+runs small programs at the stall, and the counters don't mean a fixed address or tile count. The
+pixel event program sits at heap offset 0x1280, 0x128 in 16-byte units, which is also what 0xb08
+reads after a complete 64x64 frame; that may be chance. No USE program counter register turned up. The pixel event PDS, end-of-tile and ptoff programs of a passing 64x64 frame were dumped
 (`SGXGEN_DUMP_PROGS`); they are static, so a stalled frame has the same ones. They are not yet
 diffed word by word against the host-tiled path.
 
