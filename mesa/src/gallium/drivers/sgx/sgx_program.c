@@ -10708,6 +10708,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    destroy_variant(ctx, *slot);
    if (!(*slot = CALLOC_STRUCT(sgx_pipe_shader)))
       return NULL;
+   (*slot)->id = p_atomic_inc_return(&sgx_shader_ids);
    (*slot)->discard_pa = -1;
    (*slot)->depth_pa = -1;
    tex_key_set(*slot, &k);
@@ -10926,6 +10927,7 @@ sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool tris)
    struct sgx_pipe_shader *v = *slot = CALLOC_STRUCT(sgx_pipe_shader);
    if (!v)
       return NULL;
+   v->id = p_atomic_inc_return(&sgx_shader_ids);
    v->discard_pa = -1;
    v->depth_pa = -1;
    v->npot_cube = m;

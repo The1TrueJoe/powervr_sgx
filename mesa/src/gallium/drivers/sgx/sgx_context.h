@@ -1045,6 +1045,11 @@ struct sgx_context {
       bool lines;
       void *out;
    } fs_memo;
+   /* the fragment program a draw hands the winsys when it changes a word
+    * of it (a blend or 4x variant's code, pa, sec, temps): fs_draw_id's
+    * prog, those words its own again before each such draw */
+   struct sgxws_prog fs_draw;
+   uint32_t fs_draw_id;
    struct {
       uint32_t gen;
       const void *vs, *fs;
