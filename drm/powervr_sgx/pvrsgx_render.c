@@ -671,6 +671,12 @@ static u32 core_tile_w_log2(const struct pvrsgx_core_family *f)
 	return f->core != PVRSGX_CORE_SGX531 && native_ta(f) ? 4 : f->tile_w_log2;
 }
 
+static unsigned int pvrsgx_mt1, pvrsgx_mt2;
+module_param_named(mt1, pvrsgx_mt1, uint, 0444);
+module_param_named(mt2, pvrsgx_mt2, uint, 0444);
+MODULE_PARM_DESC(mt1, "Bring-up: the TE's first macrotile word in place of the core's (default 0, off)");
+MODULE_PARM_DESC(mt2, "Bring-up: the TE's second macrotile word in place of the core's (default 0, off)");
+
 static unsigned int pvrsgx_mt_n;
 module_param_named(mt_n, pvrsgx_mt_n, uint, 0444);
 MODULE_PARM_DESC(mt_n, "Bring-up: macrotile size in tiles a side, 2 or 4, instead of the render target's (default 0, off)");
@@ -1459,8 +1465,8 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 	cmd->te_aa = s->n.te_aa |
 		     (pvrsgx_ta_revert & PVRSGX_TA_REVERT_TE_AA_FLAG ? 0x20000000 :
 		      fam->core != PVRSGX_CORE_SGX531 && native_ta(fam) ? 0 : fam->te_aa);
-	cmd->te_mtile[0] = s->n.mtile1;
-	cmd->te_mtile[1] = s->n.mtile2;
+	cmd->te_mtile[0] = pvrsgx_mt1 ?: s->n.mtile1;
+	cmd->te_mtile[1] = pvrsgx_mt2 ?: s->n.mtile2;
 	cmd->te_screen = s->n.te_screen;
 	cmd->mt_tiles = s->n.mt_tiles;
 	cmd->ta_flags2 = rj->kick[k].sgx545_ta_kick.ta_flags2 | (last ? PVRSGX_TA2_RENDER : 0);
