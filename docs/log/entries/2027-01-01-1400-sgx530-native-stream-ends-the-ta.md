@@ -124,8 +124,9 @@ then after the reset; the USE clock on) finds only two registers that differ fro
 0xb08-0xb18 0xb08 and 0xb14 hold the same count, 0x131 (305) when 16 tiles' pixels were written and
 0x155 (341) at 18, exactly 17 + 18 per tile, and 0xb0c, 0xb10 and 0xb18 hold 4, 3 and 2 in every
 run. They don't move between samples, so the 3D is waiting, not looping; 0xb2c blinks. No USE
-program counter register turned up. The stalled frame's pixel event PDS, its end-of-tile program and
-its ptoff program dump the same on a passing 64x64 frame.
+program counter register turned up. The pixel event PDS, end-of-tile and ptoff programs of a passing 64x64 frame were dumped
+(`SGXGEN_DUMP_PROGS`); they are static, so a stalled frame has the same ones. They are not yet
+diffed word by word against the host-tiled path.
 
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
