@@ -746,11 +746,21 @@ static void programs531(struct sgx_ctx *c)
 	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, &c->empty_p_rows);
 	/* One packed color iterator, one row. */
 	pds_d0(&p, 0, doutu_w0(c, c->copy_fs, 0, 0) | 0x80000);
-	pds_d1(&p, 0, 0x20);
-	pds_d1(&p, 1, 0x0fc0a00f);
-	CODE(&p, MOVS(MV, 0, 0, 0, 1, 2, 3, DOUTU));
-	CODE(&p, MOVS(MV, 1, 0, 3, 0, 1, 1, DOUTI));
-	CODE(&p, HALT);
+	if (getenv("SGXGEN_CLEAR_HT")) {
+		/* (bring-up probe) the SGX535 host tiling's iterator task: DOUTU ds0[0],
+		 * ds0[1] with word 1 a pixel task (b2), DOUTI ds1[1] */
+		pds_d0(&p, 1, getenv("SGXGEN_CLEAR_W1") ? env_u32("SGXGEN_CLEAR_W1") : 4);
+		pds_d1(&p, 1, 0x0fc0a00f);
+		CODE(&p, 0x07000305);
+		CODE(&p, 0x070418a2);
+		CODE(&p, HALT);
+	} else {
+		pds_d1(&p, 0, 0x20);
+		pds_d1(&p, 1, 0x0fc0a00f);
+		CODE(&p, MOVS(MV, 0, 0, 0, 1, 2, 3, DOUTU));
+		CODE(&p, MOVS(MV, 1, 0, 3, 0, 1, 1, DOUTI));
+		CODE(&p, HALT);
+	}
 	c->clear_pds = pds_emit(&c->pds_pix, &p, &c->clear_rows);
 }
 
