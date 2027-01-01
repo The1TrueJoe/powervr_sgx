@@ -39,9 +39,19 @@ base order and `vdm_ctl` don't change it. The fault address 0x0f801000 isn't in 
 client maps and isn't a page the free list names (its pages are 0 to 0x1021).
 This is the SGX535's result too: the TA stores off-heap, and the PB/DPM state is next.
 
-**Not explained:** where 0x0f801000 comes from (it is 0x02000000 above the PDS pixel heap's
-first page, 0x0d801000). The frame's VDM stream and the register reads at the fault are in the
-run directories, not in the repo.
+**The address is a constant of the setup.** 0x0f801000 (BIF requestor TA, a write) doesn't move with any of:
+the PB size (0x1022, 0x822, 0x422 pages), the free list's first page (`probe_pb_skip` 16, 256),
+the screen (32x32 to 256x256), the index and vertex data (`SGXGEN_GEN_PAD` moved the index list
+from 0x018011a0 to 0x018031a0 and 0x018111a0), the draw (none, empty vertex program, skipped clear,
+`SGXGEN_NAT_FETCH` 0-2), or the state program's address (`SGXGEN_VDM_PDS_ADD`). A read sweep of
+0x200-0x37f, 0x600-0x77f, 0x800-0x87f, 0xa00-0xb7f and 0xc80-0xd7f at the fault holds no register
+with 0xf801, 0x7401, 0x3401 or 0xf8010 in it, so it doesn't come from a register either; it comes
+from memory the kernel or microkernel sets up. Two sums fit it: the PDS vertex heap's base
+0x0e000000 plus the general heap's 0x01801000, and the TA data heap's base 0x0c400000 plus
+0x3401000 (page 0x3401, the low 14 bits of 0x7401). Neither is confirmed.
+
+**Not explained:** where 0x0f801000 comes from, beyond the two sums above. The frame's VDM stream and the register reads at
+the fault are in the run directories, not in the repo.
 
 ## Also read at the hang, on the old stream
 
