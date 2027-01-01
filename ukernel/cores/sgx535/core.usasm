@@ -100,7 +100,6 @@
             0x648, 0x1c / 4
             0x638, 0x20 / 4
             0x620, 0x28 / 4
-            0x614, 0x34 / 4
             0x624, 0x2c / 4
             0x628, 0x30 / 4, 0x10000
         .endtable
@@ -128,3 +127,6 @@
             0x634
         .endtable
         UK530_OTPM1 = 1
+; Bring-up: TA writes the kernel turns on per kick (the command's word 0x278), tried
+; from the Poulsbo drivers' parameter-buffer setup as Leads; 0x614 is one of them.
+        NATIVE_PROBE = 1
