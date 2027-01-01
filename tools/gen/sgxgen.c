@@ -741,7 +741,9 @@ static void programs531(struct sgx_ctx *c)
 	c->clear_vs = usse_load(c, &usse_vertex_531, 1);
 	c->copy_fs = usse_load(c, &usse_color_531, 0);
 	c->pe_ptoff = usse_load(c, &usse_ptoff_531, 0);
-	c->pe_emit = usse_load(c, &usse_eot_531, 0);
+	/* SGXGEN_EOT535 (bring-up probe): the SGX535's end of tile, PBE words and tile mask, as
+	 * its host-tiled frames have them */
+	c->pe_emit = usse_load(c, getenv("SGXGEN_EOT535") ? &usse_eot_535 : &usse_eot_531, 0);
 	c->empty_state = pds_secondary(&c->pds_vtx, 0, 0, doutu_w0(c, c->empty_v, 1, 0), 0, &c->empty_rows);
 	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, &c->empty_p_rows);
 	/* One packed color iterator, one row. */
@@ -1016,7 +1018,7 @@ static uint32_t pixel_event(struct sgx_ctx *c, uint32_t eot, uint32_t *rows)
 	if (native) {
 		/* As for a transfer, DMA five PBE words and construct DOUTU
 		 * word 2 from the tile address and the end-of-render bit. */
-		pds_d0(&p, 4, 0x07f7f800);
+		pds_d0(&p, 4, getenv("SGXGEN_EOT535") ? 0x07fff800 : 0x07f7f800);
 		pds_d0(&p, 5, 0x08000000);
 		pds_d0(&p, 6, eot);
 		pds_d0(&p, 7, 0x80000004);
@@ -1136,6 +1138,10 @@ static struct sgx_surface *surface_finish(struct sgx_ctx *c, struct sgx_surface 
 		data.p[0] = 0;
 		data.p[1] = (s->h - 1) << 12 | (s->w - 1);
 		data.p[2] = 0x8000;
+		if (getenv("SGXGEN_EOT535")) {	/* the SGX545's form, the pitch in word 2 */
+			data.p[1] = (s->h - 1) << 16 | (s->w - 1);
+			data.p[2] = ((s->stride - 1) >> 1) << 16 | 0x8000;
+		}
 		data.p[3] = s->color.va;
 		data.p[4] = (s->stride - 1) >> 1;
 		s->eot = c->pe_emit;
@@ -1622,7 +1628,10 @@ static void solid531(struct sgx_ctx *c, uint32_t vb)
 	struct sgx_surface *s = c->fb;
 	uint32_t state[] = {
 		0xd4c3, 0x01d00200, 0xf0,
-		pds_word(c, c->pds_empty_p, c->empty_p_rows), 0x20030001, pds_word(c, c->clear_pds, c->clear_rows),
+		pds_word(c, c->pds_empty_p, c->empty_p_rows),
+		/* SGXGEN_PDSTASK (bring-up probe): the objects' PDS task size, not 16 */
+		(getenv("SGXGEN_PDSTASK") ? env_u32("SGXGEN_PDSTASK") << 25 : 16u << 25) | 0x00030001,
+		pds_word(c, c->clear_pds, c->clear_rows),
 		0x80000000 | ((s->w - 1) >> 4), (s->h - 1) >> 4,
 		0x08001800, 0x00010000, 0, 0,
 	};
