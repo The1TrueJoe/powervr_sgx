@@ -222,7 +222,7 @@ module_param(probe_a74, uint, 0444);
 MODULE_PARM_DESC(probe_a74, "Bring-up (SGX530): value written to 0xa74 at init instead of the script's (default 0, off)");
 static unsigned int probe_a58, probe_clkgate;
 module_param(probe_a58, uint, 0444);
-MODULE_PARM_DESC(probe_a58, "Bring-up (SGX530): event PDS enable value instead of the core's (default 0, off)");
+MODULE_PARM_DESC(probe_a58, "Bring-up (SGX530, SGX535): event PDS enable value instead of the core's (default 0, off)");
 module_param(probe_clkgate, uint, 0444);
 MODULE_PARM_DESC(probe_clkgate, "Bring-up (SGX530): CLKGATECTL value at start instead of the core's (default 0, off)");
 
@@ -1112,7 +1112,9 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	       et ? et->event_pds_enable |
 		    (fam->core == PVRSGX_CORE_SGX544 && !fam->mp && sgx544sc_render_event ?
 		     SGX544SC_EVENT_PDS_RENDER_END_FLAG : 0) :
-	       probe_530(sdev, probe_a58) ? probe_a58 : cr->event_pds_enable_all);
+	       probe_530(sdev, probe_a58) ||
+	       (probe_a58 && fam->core == PVRSGX_CORE_SGX535) ? probe_a58 :
+	       cr->event_pds_enable_all);
 	if (fam->core == PVRSGX_CORE_SGX544 && fam->mp)
 		sgx_wr(sdev, SGX544_CR_MASTER_EVENT_PDS_ENABLE,
 		       pvrsgx_fw_master_events(sdev->fw.features));
