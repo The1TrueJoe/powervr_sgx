@@ -187,6 +187,15 @@ runs each): the 3D free list loaded at TA time instead of at the 3D start (16, 1
 3D start without the TA page-counter stash (16, 16, 17); without the 0x660 write (0, 17, 18);
 without the 0x64c write (16, 16, 16); the unchanged image (0, 17, 19). None moves the stall.
 
+A live sweep of 0x200-0x7fc (32 registers at a time, a stalled 128x128 frame against a complete
+64x64 one): apart from values that follow the frame size (0x210 0x3003 against 0x7007, 0x248, the
+ISP position 0x4e0/0x4e4) and what look like signature or scratch words (0x26c, 0x270, 0x308,
+0x30c, 0x4cc-0x4d8), the only real difference is the DPM: after a complete 64x64 frame 0x700 = 2,
+0x710 = 1, 0x724 = 0, 0x72c = 0 and 0x738 = 1 (all pages back); at the stall 0x700 = 0x00010005,
+0x710 = 0x1021, 0x724 = 0x00040004, 0x72c = 0x00010001, 0x730 = 1 and 0x738 = 0: four pages
+still held, 0x604/0x660 at 5 (the head) against 2, 0x644 0x10 lower. The TE's 0x208/0x20c are
+0x01004004 at both sizes (the padded count is 4 for both). Nothing here names a missing write.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
