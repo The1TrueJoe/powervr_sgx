@@ -1704,6 +1704,8 @@ static void solid531(struct sgx_ctx *c, uint32_t vb)
 			state[6] = 0x80000000 | (n - 1);
 		if (n && n - 1 < state[7])
 			state[7] = n - 1;
+		if (getenv("SGXGEN_CLIP_H"))	/* the height in tiles, if not n */
+			state[7] = env_u32("SGXGEN_CLIP_H") - 1;
 	}
 	struct sgx_ptr b = ring_alloc(&c->gen, sizeof(state), DMA_ALIGN);
 	struct sgx_ptr idx = ring_alloc(&c->gen, 8, DMA_ALIGN);
