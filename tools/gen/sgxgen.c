@@ -628,7 +628,9 @@ int sgx_dev_open_fd(struct sgx_dev *d, int fd)
 	/* SGXGEN_NATIVE: the SGX535 on the SGX531's native frame (bring-up, with
 	 * powervr_sgx.sgx535_native=1) */
 	d->native535 = (gpu.core_id >> 16) == 0x0113 && getenv("SGXGEN_NATIVE");
-	d->sgx531 = (gpu.core_id >> 16) == 0x0116 || d->native535;
+	/* SGXGEN_NATIVE on the SGX530 too: the SGX531's native frame as a TA probe (bring-up) */
+	d->native530 = (gpu.core_id >> 16) == 0x0112 && getenv("SGXGEN_NATIVE");
+	d->sgx531 = (gpu.core_id >> 16) == 0x0116 || d->native535 || d->native530;
 	usse_window_log2 = h[DRM_POWERVR_SGX_HEAP_USSE_PIXEL].usse_window_log2;
 	doutu_offset_bytes = !!(lim.caps & DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES);
 	if (usse_window_log2 != 19 || doutu_offset_bytes)
@@ -1366,7 +1368,7 @@ static void vdm(struct sgx_ctx *c, uint32_t w)
 static uint32_t vdm_pds(struct sgx_ctx *c, uint32_t va)
 {
 	/* The SGX535 takes it absolute: relative, its PDS fetch faults (sgx535.md, "TA") */
-	if ((c->dev->sgx531 && !c->dev->native535) || getenv("SGXGEN_VDM_REL"))
+	if ((c->dev->sgx531 && !c->dev->native535 && !getenv("SGXGEN_VDM_ABS")) || getenv("SGXGEN_VDM_REL"))
 		va -= c->dev->heap_base[H_PDSPIXEL];
 	return va >> 4;
 }
