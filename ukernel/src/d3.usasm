@@ -108,11 +108,15 @@ do_3d_after_tpc:
         ; Load the 3D free list + save_ta_state only when the PB changed (the per-PB rule, same
         ; as the TA side: the DDK loads once per PB and the HW keeps the ring in sync). When it
         ; is unchanged, 0x63c=3 and the ISP/PBE state (D3_CONST/D3_RD) below still run every 3D.
+        .if UK530_D3FL == 1
+            ba skip_3d_fl                        ; bring-up: the 3D state was loaded at TA time
+        .endif
         ld.a.d r4, r17, #PB_3D_LOADED [moe]
         wdf
         test.xor.eq p0, r4, r11                  ; same PB already loaded -> skip
         (p0) ba skip_3d_fl
         ; save_ta_state: stash the TA page counters in the PB descriptor, shifted.
+        .if UK530_D3FL != 2
         ldr r4, #448
         ldr r5, #452
         ldr r6, #457
@@ -127,6 +131,7 @@ do_3d_after_tpc:
         st.a.d r11, #9, r7 [moe]                 ; pb+0x24 = CR0x72c >> 16
         idf
         wdf
+        .endif
         ; load_3d_state: 0x600/0x604/0x64c/0x660 from the PB descriptor.
         ld.a.d r4, r11, #4 [moe]                 ; pb+0x10 (free-list address)
         wdf
@@ -139,10 +144,14 @@ do_3d_after_tpc:
         ld.a.d r7, r11, #9 [moe]                 ; pb+0x24
         wdf
         str #385, r4                             ; 0x604 = pb+0x18
-        str #403, r5                             ; 0x64c = pb+0x1c
+        .if UK530_D3FL != 4
+            str #403, r5                         ; 0x64c = pb+0x1c
+        .endif
         shl r7, r7, #16                          ; pb+0x24 << 16
         or r6, r6, r7                            ; pb+0x20 | (pb+0x24 << 16)
-        str #408, r6                             ; 0x660
+        .if UK530_D3FL != 3
+            str #408, r6                         ; 0x660
+        .endif
         dpm_freelist 5, CR_DPM_3D_FL, 0x2        ; 0x664=5, 0x680=1, wait: load the 3D free list
         st.a.d r17, #PB_3D_LOADED, r11 [moe]     ; remember the loaded PB
         idf

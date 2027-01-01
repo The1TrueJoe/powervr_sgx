@@ -147,6 +147,9 @@ jobs:
           for f in WAITLOG FRAMEPROF; do
             env UK_$f=1 python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-$f.img $RUNNER_TEMP/img/sgx530-$f.json
           done
+          for v in 1 2 3 4; do
+            UK530_D3FL=$v python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-d3fl$v.img $RUNNER_TEMP/img/sgx530-d3fl$v.json
+          done
           for v in 0 1 2; do
             UK530_D363C=$v python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-d363c$v.img $RUNNER_TEMP/img/sgx530-d363c$v.json
           done

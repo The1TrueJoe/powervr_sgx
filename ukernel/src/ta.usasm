@@ -345,6 +345,25 @@ np_nosel:
             dpm_freelist 3, CR_DPM_TA_FL, 0x1    ; load the TA free list before the kick
           .endif
         .endif
+        .if UK530_D3FL == 1
+            ; bring-up: the 3D state loaded with the TA's, as the stock's does (no TA counters yet)
+            ld.a.d r4, r11, #4 [moe]             ; pb+0x10 (free-list address)
+            wdf
+            shr r4, r4, #4
+            shl r4, r4, #4
+            str #384, r4
+            ld.a.d r4, r11, #6 [moe]
+            ld.a.d r5, r11, #7 [moe]
+            ld.a.d r6, r11, #8 [moe]
+            ld.a.d r7, r11, #9 [moe]
+            wdf
+            str #385, r4
+            str #403, r5
+            shl r7, r7, #16
+            or r6, r6, r7
+            str #408, r6
+            dpm_freelist 5, CR_DPM_3D_FL, 0x2
+        .endif
         st.a.d r17, #PB_TA_LOADED, r11 [moe]     ; remember the loaded PB
         idf
         wdf
