@@ -1,4 +1,4 @@
-# SGX530: the SGX531's native frame with absolute VDM PDS addresses faults in the PDS fetch; relative still hangs
+# SGX530: the SGX531's native client stream makes the TA run: the DPM takes pages and the TE writes region headers
 
 **2027-01-01, about 19:00-20:00 UTC. An OMAP3630 board, RAM only, our own frames, under a lab
 lease. Firmware file restored and lease released after each session.**
@@ -33,12 +33,30 @@ already had them (the address minus the PDS pixel heap's base). The SGX535 takes
 because its exec base is 0. This is not progress past the TA: with the correct form the TA
 hangs as it did before (last rows).
 
+## The TA runs on the native client stream (C)
+
+`/sys/kernel/debug/dri/<n>/render` after a run shows the TA's work: the free list's entries (a
+taken page reads 0x3fff) and the two region-header arrays. One run per fresh module load,
+`SGXGEN_NATIVE=1 -P -F fd`, VDM PDS addresses relative, 8-word PDS:
+
+| stream | kernel packing | runs | DPM pages taken | region headers | job |
+|---|---|---|---|---|---|
+| the 530's own (`R2.env`) | 530 | 3 of 3 | none (entry 0 stays 0xffff0001) | none | timeout, `EVENT_STATUS2` 0x8 |
+| native | 530 (`sgx535_native=0`) | 4 of 4 | yes | yes: 12-byte entries, lists at PB offsets 0x1000, 0x1040, 0x1080... | timeout, `EVENT_STATUS2` 0x10 |
+| native | native (`sgx535_native=1`) | 5 of 6 | yes | yes | timeout, or a cache-requestor fault at 0 |
+| native, `tabase` or `nob24` image | 530 | 3 of 3 each, and 1 of 3 for both | yes | yes | the same |
+
+So the stream does it. The kernel's native packing, the request-base order, `vdm_ctl` and TA flags
+2 bit 24 (`UK530_VAR=nob24`) change nothing. This is the SGX535 result too (its TA takes PB
+pages 0-4 and writes the same 12-byte region headers).
+
+What still fails: the pass doesn't end. `EVENT_STATUS` reads 0 at the timeout, `EVENT_STATUS2`
+0x10, and TA finished never reaches the microkernel. The SGX535's completes (b13).
+
 ## What isn't shown
 
-The SGX535's native TA completes on its first run after a clean load (`EVENT_STATUS` b13, PB
-pages taken, region headers written; its 0xbdf5c000 fault is the 3D's). None of that appeared on
-the SGX530: the runs above never set `EVENT_STATUS` b13 or changed the free list. The
-request-base order and `vdm_ctl` change nothing here.
+The job's end: no `EVENT_STATUS` b13 on the SGX530, and the tile lists the TA wrote (the dump's
+PB probe is off in this build) haven't been read.
 
 ## Also read at the hang, on the old stream
 
