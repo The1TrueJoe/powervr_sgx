@@ -340,8 +340,8 @@ sgx_tex_bgra(enum pipe_format format)
 }
 
 /* A depth texture is F32 on the device whatever its format, in rows of a
- * multiple of 32 texels read strided (T1 layout 6); the CPU copy keeps its
- * own format.  The TPU doesn't filter it. */
+ * multiple of 32 texels (a host-tiled core's: sgx_tex_row_align) read
+ * strided (T1 layout 6); the CPU copy keeps its own format.  The TPU doesn't filter it. */
 bool
 sgx_tex_depth(enum pipe_format format)
 {
@@ -377,8 +377,11 @@ sgx_tex_zls_shape(const struct pipe_resource *prsc)
 }
 
 static unsigned
-depth_pitch(unsigned w)
+depth_pitch(const struct pipe_resource *prsc, unsigned w)
 {
+   /* The host tiler's linear sampler uses the core's implicit row pitch. */
+   if (sgx_screen(prsc->screen)->core->host_tiled)
+      return align(w, sgx_tex_row_align(prsc->screen));
    return align(w, 32);
 }
 
@@ -424,6 +427,15 @@ sgx_tex_npot_cube(const struct pipe_resource *prsc)
           prsc->height0 * 6 <= 2048;
 }
 
+bool
+sgx_tex_ht_chain_needed(const struct pipe_resource *r)
+{
+   return r->target == PIPE_TEXTURE_2D && r->last_level &&
+          (r->bind & PIPE_BIND_RENDER_TARGET) && !(r->flags & SGX_RESOURCE_LINEAR) &&
+          util_is_power_of_two_nonzero(r->width0) && util_is_power_of_two_nonzero(r->height0) &&
+          sgx_screen(r->screen)->core->pbe_rows_only;
+}
+
 /* a texture the SGX544 may render into */
 static bool
 rows544(const struct pipe_resource *prsc)
@@ -457,12 +469,11 @@ sgx_tex_twiddled(const struct pipe_resource *prsc, unsigned w, unsigned h)
     * what it may render into is rows. The sampler reads the twiddled copy (sgx_tex544_shadow) */
    if (rows544(prsc))
       return false;
-   /* a PBE that writes rows only (pbe_rows_only); a cube map
-    * has no linear form, so it stays twiddled and isn't rendered to, and so
-    * does a mipmapped 2D texture, whose chain the sampler reads twiddled */
+   /* The PBE writes rows on these cores. A mipmapped 2D render
+    * target has a separate sampled chain (sgx_tex_ht_chain). */
    if ((prsc->bind & PIPE_BIND_RENDER_TARGET) && prsc->target != PIPE_TEXTURE_CUBE &&
        sgx_screen(prsc->screen)->core->pbe_rows_only)
-      return prsc->target == PIPE_TEXTURE_2D && prsc->last_level;
+      return false;
    /* (a 2D array's layers are rendered into as 2D textures) */
    return !((prsc->target == PIPE_TEXTURE_2D ||
              prsc->target == PIPE_TEXTURE_2D_ARRAY) &&
@@ -642,7 +653,7 @@ word_index(const struct pipe_resource *prsc, unsigned w, unsigned h, unsigned x,
    if (sgx_tex_word_chain(prsc))
       return twiddled(w, h) ? twiddle_index(prsc, w, h, x, y)
                             : (size_t)y * sgx_tex_row_pitch(prsc, w, h) + x;
-   return (size_t)y * depth_pitch(dev_width(prsc->format, w)) + x;
+   return (size_t)y * depth_pitch(prsc, dev_width(prsc->format, w)) + x;
 }
 
 static size_t
@@ -682,9 +693,9 @@ chain_offset(const struct pipe_resource *prsc, unsigned level)
       unsigned w = u_minify(prsc->width0, l), h = u_minify(prsc->height0, l);
 
       off += word32 && !sgx_tex_word_chain(prsc)
-                ? (size_t)depth_pitch(dev_width(prsc->format, w)) * h * 4
+                ? (size_t)depth_pitch(prsc, dev_width(prsc->format, w)) * h * 4
                 : level_bytes(prsc, w, h, bpp);
-      if (rows544(prsc))
+      if (rows544(prsc) || sgx_tex_ht_chain_needed(prsc))
          off = align64(off, ROWS544_ALIGN);
       else if (apart)
          off = align64(off, LEVEL_ALIGN);
@@ -879,7 +890,7 @@ atlas_bytes(const struct pipe_resource *prsc, unsigned level)
    unsigned bpp = sgx_tex_bpp(prsc->format);
 
    if (sgx_tex_word32(prsc->format) && !sgx_tex_word_chain(prsc))
-      return (size_t)depth_pitch(dev_width(prsc->format, w)) * h * 4;
+      return (size_t)depth_pitch(prsc, dev_width(prsc->format, w)) * h * 4;
    return level_bytes(prsc, w, h, bpp);
 }
 
@@ -1090,7 +1101,7 @@ retired_room(struct sgx_screen *screen, uint32_t bytes)
  * keep them: the copy goes to the screen's list, and an idle one from there or new memory takes
  * its place, so that nothing waits. Only past SGX_TEX544_RETIRED_MAX_BYTES (or without memory)
  * are the renders waited for, and the copy written in place. */
-static void
+static bool
 copy_writable(struct sgx_context *ctx, struct sgxws_bo *bo, uint32_t bytes, uint32_t *seq)
 {
    struct sgx_screen *screen = sgx_screen(ctx->base.screen);
@@ -1098,7 +1109,7 @@ copy_writable(struct sgx_context *ctx, struct sgxws_bo *bo, uint32_t bytes, uint
    bool idle;
 
    if (!ctx->hw || !*seq || (sgx_drv_debug2 & SGX_DEBUG2_TEX_COPY_INPLACE))
-      return;
+      return true;
    simple_mtx_lock(&screen->lock);
    /* (seq is in the frame being recorded until that has been submitted) */
    idle = *seq != sgxws_next_seq(ctx->hw) && sgxws_seq_done(ctx->hw, *seq);
@@ -1142,11 +1153,15 @@ copy_writable(struct sgx_context *ctx, struct sgxws_bo *bo, uint32_t bytes, uint
       simple_mtx_lock(&screen->lock);
       if (*seq == sgxws_next_seq(ctx->hw))
          sgxws_flush(ctx->hw, 0);
-      if (sgxws_wait_seq(ctx->hw, *seq, SGX_TEX544_COPY_WAIT_MS))
+      int err = sgxws_wait_seq(ctx->hw, *seq, SGX_TEX544_COPY_WAIT_MS);
+      if (err)
          fprintf(stderr, "sgx: a render sampling a texture's copy did not finish\n");
       simple_mtx_unlock(&screen->lock);
+      if (err)
+         return false;
    }
    *seq = 0;
+   return true;
 }
 
 bool
@@ -1157,6 +1172,47 @@ sgx_tex544_bo_writable(struct sgx_context *ctx, struct sgx_resource *res)
    copy_writable(ctx, &res->bo, align(MAX2(sgx_tex_size(&res->base), 1), SGX_TEX544_COPY_ALIGN),
                  &res->use_seq);
    return res->bo.va != va;
+}
+
+/* PBE rows and a sampler's mip chain have incompatible pitches.
+ * Use the same sampled-copy lifetime as the SGX544. Decode rendered
+ * levels before re-encoding the chain in the sampler's native order. */
+uint32_t
+sgx_tex_ht_chain(struct sgx_context *ctx, struct sgx_resource *res, unsigned first)
+{
+   struct sgx_screen *screen = sgx_screen(res->base.screen);
+   struct pipe_resource layout = res->base;
+   struct sgxws_bo *copy = &res->shadow544;
+
+   layout.bind &= ~PIPE_BIND_RENDER_TARGET;
+   if (!res->data || !res->texture || first > layout.last_level)
+      return 0;
+
+   if (!copy->va || res->shadow544_gen != res->write_gen544) {
+      size_t bytes = align(MAX2(sgx_tex_size(&layout), 1), SGX_TEX544_COPY_ALIGN);
+
+      sgx_resource_cpu_current(ctx, res);
+      if (!copy->va) {
+         simple_mtx_lock(&screen->lock);
+         int err = sgxws_bo_alloc(screen->dev, copy, SGXWS_MEM_TEXTURE, bytes,
+                                   SGX_TEX544_COPY_ALIGN);
+         simple_mtx_unlock(&screen->lock);
+         if (err)
+            return 0;
+      } else if (!copy_writable(ctx, copy, bytes, &res->shadow544_seq)) {
+         return 0;
+      }
+
+      struct sgx_resource dst = {
+         .base = layout, .bo = *copy, .data = res->data, .texture = true,
+         .tail_from = res->tail_from,
+      };
+      memcpy(dst.level_offset, res->level_offset, sizeof(dst.level_offset));
+      for (unsigned l = 0; l <= layout.last_level; l++)
+         sgx_tex_encode_box(&dst, l, 0, 0, 0, ~0u, ~0u);
+      res->shadow544_gen = res->write_gen544;
+   }
+   return copy->va + sgx_tex_offset(&layout, first, 0);
 }
 
 uint32_t
@@ -1623,7 +1679,7 @@ copy_rect_s(struct sgx_resource *res, unsigned level, int plane,
          depth_chain_rect(prsc, w, h, src, src_stride, cbpp, dst, x0, y0, x1,
                           y1);
       } else {
-         size_t pitch = (size_t)depth_pitch(w) * 4;
+         size_t pitch = (size_t)depth_pitch(prsc, w) * 4;
 
          for (unsigned y = y0; y < y1; y++)
             util_format_unpack_z_float(
@@ -2003,12 +2059,12 @@ encode_volume_slice(struct sgx_resource *res, unsigned level, unsigned z,
    size_t ps = sgx_tex_plane_stride(prsc);
    /* the temp holds one slice on the rows encode_rect writes it on: a word
     * format's are the plane's (word_index: a volume isn't a twiddled chain,
-    * so depth_pitch's 32-texel rows), not a linear level's (sgx_tex_row_pitch
+    * so depth_pitch's rows), not a linear level's (sgx_tex_row_pitch
     * on 8), and a volume's every level goes through here: an RGBA32F one's
     * mip chain wrote this temp four rows deep into the next level's
     * (sampler3d_float_fragment aborted with a corrupted heap) */
    bool word32 = sgx_tex_raw32(prsc->format);
-   size_t pitch = word32 ? (size_t)depth_pitch(dev_width(prsc->format, w)) * 4
+   size_t pitch = word32 ? (size_t)depth_pitch(prsc, dev_width(prsc->format, w)) * 4
                          : (size_t)sgx_tex_row_pitch(prsc, w, h) * bpp;
    uint32_t tx[256], ty[256], tz[256];
    uint8_t *tmp, *base;
@@ -2199,6 +2255,9 @@ sgx_tex_direct_ok(const struct sgx_resource *res, unsigned level,
 
    /* (not the SGX544's: sgx_tex_encode_rows writes the other cores' layout, not sgx544_tex_encode_level's) */
    if (sgx_screen(prsc->screen)->core->usse == SGX_USSE2)
+      return false;
+   /* (nor a host-tiled chain's: sgx_tex_ht_chain would read the rows back from the device) */
+   if (sgx_tex_ht_chain_needed(prsc))
       return false;
    if ((prsc->format != PIPE_FORMAT_R8G8B8A8_UNORM &&
         prsc->format != PIPE_FORMAT_B8G8R8A8_UNORM) ||
@@ -2796,7 +2855,7 @@ tex_words(const struct pipe_sampler_view *view,
        * atlas is this strided surface six faces tall (sgx_lower_npot_cube), so
        * its words carry the pitch the program's level state needs. */
       unsigned dw = dev_width(prsc->format, w);
-      unsigned p = depth_pitch(dw) - 1;
+      unsigned p = depth_pitch(prsc, dw) - 1;
 
       sgx_pack(&t[0], TEXSTATE_STRIDED_WORD0, t0)
       {

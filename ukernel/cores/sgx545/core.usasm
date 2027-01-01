@@ -278,9 +278,6 @@
                                          ; or it re-triggers forever (docs/UKERNEL.md §2).
 
 ; ---- register-programming tables (reg byte-offset, base word index) --------
-; A request base this core has to set before loading a new TA free list.
-        .table TA_BASE
-        .endtable
         TA_A74_KEEP = 0x07ffffff         ; replace b27-31, preserving init and 3D fields
 ; base = pb (PB descriptor); docs/UKERNEL.md §6 "parameter-buffer setup"
 ; (reg, word) or (reg, word, or_mask): the global-threshold register gets a
@@ -334,6 +331,9 @@
             0x62c, 0x14 / 4
             0x634, 0x18 / 4
             0x234, 0x1c / 4
+        .endtable
+; registers written before the TA free-list load (none here; base = the command)
+        .table TA_BASE
         .endtable
 ; base = rd (render details)
         .table TA_RD
