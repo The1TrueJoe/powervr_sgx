@@ -1,4 +1,4 @@
-# SGX530: the SGX531's native client stream makes the TA run: the DPM takes pages and the TE writes region headers
+# SGX530: the SGX531's native client stream, minus its empty secondary update, ends the TA and renders a frame
 
 **2027-01-01, about 19:00-20:00 UTC. An OMAP3630 board, RAM only, our own frames, under a lab
 lease. Firmware file restored and lease released after each session.**
@@ -66,12 +66,29 @@ Read live during a 6 s hang (job timeout raised, sampled each second, four sampl
 0, `EVENT_STATUS2` 0x10, 0x6a8 0, 0x738 1, and two DPM state registers that the old stream never
 moves: 0x700 = 0x10210003 and 0x724 = 0x00030003 (0 on the old stream). Nothing changes over the 4 s.
 
+## The empty secondary update is what kept the pass open (C)
+
+`vdm_end()`'s SGX531 branch ends the stream with an empty secondary update (a state word whose
+task emits nothing), the pre-terminate and the terminate. With `SGXGEN_C531_NOEMPTY=1` (the
+empty update left out), on the same runs as above (`sgx535_native=0`, 64x64, a fresh load each):
+
+| end of the stream | runs | result |
+|---|---|---|
+| as the SGX531's | 5 | the TA takes pages, never finishes; `EVENT_STATUS2` 0x10 |
+| no pre-terminate | 1 | the same hang, `EVENT_STATUS2` 0x8 |
+| a second TA kick (terminate words only) | 1 | cache-requestor fault at 0 |
+| **no empty secondary update** | 10 | **7 of 10: TA finished, the 3D ran, the job completed and the frame tool's check reports 0 mismatches over 64x64 (color 0xff000080, guards intact)** |
+
+In the three that didn't complete, the TA had finished (the 3D had begun: `0x700` = 0x10210003,
+pages still held, `EVENT_STATUS2` b3) and the 3D stopped part way through the frame: a
+partial fill, whole tile rows and then the start of the next. So there are two faults: the
+empty update's, gone, and an intermittent 3D stall after the TA. With the kernel's native
+packing on (`sgx535_native=1`) the frame renders but one 16x16 tile differs (256 pixels).
+
 ## What isn't shown
 
-Why TA finished (`EVENT_STATUS` b13 on the SGX535) never comes. The 3D pass's pixel PDS words
-in the TA state carry one data row where the 8-word interleave has four (the SGX535 session's
-finding, merged on the experiment branch); the runs above were made with and without that fix and
-it changed nothing for the hang.
+The stall in the third of runs that don't complete, and what makes the last tile differ with
+the kernel's native packing.
 
 ## Also read at the hang, on the old stream
 
