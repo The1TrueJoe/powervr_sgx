@@ -123,9 +123,13 @@ static bool ukfw_isa_ok(enum pvrsgx_isa isa, u32 word)
  * The host control block's timer word: the event timer's period in core clocks,
  * which the microkernel loads into SGX_CR_EVENT_TIMER when it starts.
  */
+static unsigned int pvrsgx_uk_timer_scale = 1;
+module_param_named(uk_timer_scale, pvrsgx_uk_timer_scale, uint, 0444);
+MODULE_PARM_DESC(uk_timer_scale, "Bring-up: multiply the microkernel's timer period (default 1)");
+
 static u32 uk_timer_clock(const struct pvrsgx_device *sdev)
 {
-	return pvrsgx_clock_hz(sdev) / UKERNEL_TIMER_HZ;
+	return pvrsgx_clock_hz(sdev) / UKERNEL_TIMER_HZ * pvrsgx_uk_timer_scale;
 }
 
 /*
