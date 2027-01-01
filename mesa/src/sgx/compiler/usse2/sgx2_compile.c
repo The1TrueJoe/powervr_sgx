@@ -10438,11 +10438,24 @@ s2_window_budget(struct s2_ctx *s)
    return pa + pair >= window ? 0 : window - pa - pair;
 }
 
+/* whether a word's destination is written later, by the memory or the sampler, and is only
+ * there after a wdf on its DRC: a load from memory or a texture read */
+static bool
+s2_dst_at_wait(const struct s2_ins *i)
+{
+   return i->kind == S2_INS_ALU && i->dst.file == S2_V &&
+          (i->in.opc == SGX2_ISA_OPC_LD || i->in.opc == SGX2_ISA_OPC_LDR || i->in.opc == SGX2_ISA_OPC_SMP);
+}
+
 /*
  * The groups spill code may not split: a run from a word that writes an
  * internal register to the last word reading one (a wait deschedules, and
- * i0-i3 are assumed lost over it), and a word flagged nosched with the word
- * after it. group_end[ip] is the last ip of ip's group; reloads go before the
+ * i0-i3 are assumed lost over it), a word flagged nosched with the word
+ * after it, and a load or a texture read to the wait on its DRC (its
+ * destination has its value only after the wait: a spill store of it before
+ * the wait stored the register's old value, and a reload's register taken
+ * back before it was overwritten when the load arrived; seen on the A31 and
+ * the Fire). group_end[ip] is the last ip of ip's group; reloads go before the
  * group's first word, stores after its last.
  */
 static void
@@ -10453,6 +10466,17 @@ s2_spill_groups(const struct s2_live *L, unsigned *group_start, unsigned *group_
    for (unsigned ip = 0; ip < n; ip++) {
       const struct s2_ins *i = L->ins[ip];
       unsigned end = ip;
+      if (s2_dst_at_wait(i)) {
+         /* to the wait on its DRC (a label or a branch before it: the wait is there, or none
+          * is seen, and the group stays the word's own) */
+         for (unsigned k = ip + 1; k < n && L->ins[k]->kind == S2_INS_ALU; k++) {
+            const struct s2_ins *w = L->ins[k];
+            if (w->in.opc == SGX2_ISA_OPC_WDF && w->in.drc == i->in.drc) {
+               end = k;
+               break;
+            }
+         }
+      }
       if (i->kind == S2_INS_ALU && i->dst.file == S2_I) {
          /* to the last reader of an internal register before the next write of it */
          for (unsigned k = ip + 1; k < n; k++) {
