@@ -109,6 +109,15 @@ render writes 3) at 0, 1 or 2 (at 0 and 1 the 3D's free event b0 never comes, so
 signals, yet a 64x64 frame is pixel-right), and the pixel partitions in 0xa74 at 1, 2, 3, 6, 7.
 So the DPM's freeing after the first macrotile and the macrotile layout aren't the cause.
 
+More (each C): the render details' partition word (0x13c) at six values (0x05800000, 0x02800000,
+0x01000000, 0x03000000, 0x07c00000, 0x04400000) changes nothing; a frame with no clear faults at
+address 0 (an empty tile list); the SGX530's own end-of-tile and background programs under this
+stream hang the 3D from the first tile (nothing written). At a stall `CLKGATESTATUS` reads
+0x00110110: the ISP, TSP, DPM and USE clocks are on, the TA's is off. The pixels written at a
+stall vary from none to about 18 tiles, and the ISP's position (`0x4e0`, `0x4e4` = y << 8 | x)
+runs a few tiles ahead of them, so the stall is a deadlock in the 3D (the USE is busy), not a
+fixed count of tiles or bytes.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
