@@ -2018,8 +2018,12 @@ void sgx_render_job(struct sgx_ctx *c, struct sgx_job *j)
 	/* The render command (uAPI revision 3); no ZLS or 3D flags: no extension. */
 	j->render.head.size = sizeof(j->render);
 	j->render.pixel_event_pds_addr = s->pixev;
-	j->render.bg_pds_secondary_addr = c->dev->heap_base[H_PDSPIXEL] + ((s->bg_pds[0] & 0x3ffffff) << 4);
-	j->render.bg_pds_primary_addr = c->dev->heap_base[H_PDSPIXEL] + ((s->bg_pds[2] & 0x3ffffff) << 4);
+	{
+		uint32_t pb = getenv("SGXGEN_PDS_ABS") ? 0 : c->dev->heap_base[H_PDSPIXEL];
+
+		j->render.bg_pds_secondary_addr = pb + ((s->bg_pds[0] & 0x3ffffff) << 4);
+		j->render.bg_pds_primary_addr = pb + ((s->bg_pds[2] & 0x3ffffff) << 4);
+	}
 	j->render.pixel_event_pds_rows = s->pixev_rows;
 	j->render.bg_pds_secondary_rows = s->bg_pds[0] >> 26;
 	j->render.bg_pds_primary_rows = s->bg_pds[2] >> 26;
