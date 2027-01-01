@@ -1195,7 +1195,7 @@ static struct sgx_surface *surface_finish(struct sgx_ctx *c, struct sgx_surface 
 		if (getenv("SGXGEN_EOT_NODMA")) {
 			/* bring-up: the five PBE words by LIMM into pa0-pa4 inside the task, no DOUTD */
 			static uint32_t w[14];
-			static struct usse_prog pr = { .name = "eot_nodma", .w = w, .n = 14 };
+			static struct usse_prog pr = { .name = "eot_nodma", .w = w, .n = 7 };
 
 			for (unsigned i = 0; i < 5; i++)
 				usse_limm_pa(w + 2 * i, data.p[i], i);
