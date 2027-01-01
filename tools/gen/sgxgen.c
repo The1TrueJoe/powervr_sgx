@@ -1028,7 +1028,7 @@ static uint32_t pixel_event(struct sgx_ctx *c, uint32_t eot, uint32_t *rows)
 		pds_d0(&p, 4, getenv("SGXGEN_EOT535") ? 0x07fff800 : 0x07f7f800);
 		pds_d0(&p, 5, 0x08000000);
 		pds_d0(&p, 6, eot);
-		pds_d0(&p, 7, 0x80000004);
+		pds_d0(&p, 7, getenv("SGXGEN_EOT_DMA") ? env_u32("SGXGEN_EOT_DMA") : 0x80000004);	/* bring-up: the DOUTD control */
 		/* bring-up: SGXGEN_EOT_TEMPS = the end-of-tile task's temporaries, SGXGEN_EOT_W1 =
 		 * the bits ORed into its DOUTU word 1 (default 0x10000000) */
 		pds_d1(&p, 0, doutu_w0(c, c->pe_emit, 0, env_u32("SGXGEN_EOT_TEMPS")));
