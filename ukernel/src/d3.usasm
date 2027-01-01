@@ -260,6 +260,17 @@ skip_oom_50c:
             limm r4, #UK530_W3_VAL
             str #UK530_W3_REG/4, r4
         .endif
+        .if UK530_HDRLAST != 0                   ; bring-up: b31 (end of render) on header N's word 0
+            ld.a.d r4, r10, #8 [moe]             ; rd+0x20 = the region headers
+            wdf
+            ld.a.d r5, r4, #(3*UK530_HDRLAST) [moe]
+            wdf
+            limm r6, #0x80000000
+            or r5, r5, r6
+            st.a.d r4, #(3*UK530_HDRLAST), r5 [moe]
+            idf
+            wdf
+        .endif
         ; D: 3D flags. 0xa74's 3D field (b22-26) = the render details'
         ; word 0x13c (0x07c00000), masked REPLACE (clear b22-26, OR in) so a stale 3D
         ; field from a previous scene is cleared, not accumulated; keeps the TA field
