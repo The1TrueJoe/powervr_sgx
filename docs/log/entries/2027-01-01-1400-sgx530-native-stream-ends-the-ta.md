@@ -160,6 +160,13 @@ PBE words loaded by LIMM into pa0-pa4 inside the end-of-tile task and the DOUTD 
 pixel PDS (`SGXGEN_EOT_NODMA`), renders a 16x16 frame pixel-right (so that LIMM encoding is
 right) and stalls at 128x128 (0 to 18 tiles).
 
+A 128x128 target with the clear's region clip cut to n x n tiles (`SGXGEN_CLIP_T`, clear only) renders
+exactly those n x n tiles for n = 1, 2, 3 and 4 (1, 4, 9 and 16 tiles, every run) and then the render
+never ends (EVENT_STATUS2 0x8, no end events). The TE still writes all 64 region headers; the tiles
+outside the clip get headers with b27 set and no list pointer, and the last one (tile 63) carries
+b31 and b28, so that last "empty" tile may never raise the end of render. This test is therefore
+confounded and doesn't show that a one-macrotile frame stalls.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
