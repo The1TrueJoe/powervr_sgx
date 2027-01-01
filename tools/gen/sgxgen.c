@@ -1696,6 +1696,15 @@ static void solid531(struct sgx_ctx *c, uint32_t vb)
 		0x80000000 | ((s->w - 1) >> 4), (s->h - 1) >> 4,
 		0x08001800, 0x00010000, 0, 0,
 	};
+	/* SGXGEN_CLIP_T=n (bring-up): the clear's region clip limited to n x n tiles */
+	if (getenv("SGXGEN_CLIP_T")) {
+		uint32_t n = env_u32("SGXGEN_CLIP_T");
+
+		if (n && n - 1 < (state[6] & 0xffff))
+			state[6] = 0x80000000 | (n - 1);
+		if (n && n - 1 < state[7])
+			state[7] = n - 1;
+	}
 	struct sgx_ptr b = ring_alloc(&c->gen, sizeof(state), DMA_ALIGN);
 	struct sgx_ptr idx = ring_alloc(&c->gen, 8, DMA_ALIGN);
 	struct pds p = { 0 };
