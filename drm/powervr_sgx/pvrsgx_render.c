@@ -671,6 +671,10 @@ static u32 core_tile_w_log2(const struct pvrsgx_core_family *f)
 	return f->core != PVRSGX_CORE_SGX531 && native_ta(f) ? 4 : f->tile_w_log2;
 }
 
+static unsigned int pvrsgx_mt_n;
+module_param_named(mt_n, pvrsgx_mt_n, uint, 0444);
+MODULE_PARM_DESC(mt_n, "Bring-up: macrotile size in tiles a side, 2 or 4, instead of the render target's (default 0, off)");
+
 static void rt_numbers(struct pvrsgx_rt_numbers *r, u32 w, u32 h, u32 samples, u32 tile_w_log2)
 {
 	u32 aa = samples == 4 ? 2 : 1, xt, yt, mx, my, n, big, m;
@@ -679,7 +683,7 @@ static void rt_numbers(struct pvrsgx_rt_numbers *r, u32 w, u32 h, u32 samples, u
 	r->yt = (h + (BIT(SGX544_TA_TILE_H_LOG2) - 0x1)) >> SGX544_TA_TILE_H_LOG2;
 	xt = r->xt * aa;
 	yt = r->yt * aa;
-	if (w * h * samples < 0x4b000) {
+	if (pvrsgx_mt_n ? pvrsgx_mt_n == 2 : w * h * samples < 0x4b000) {
 		/* Macrotiles of 2 x 2 tiles, one page each, to a 4-page line. */
 		mx = (((xt + 0x1) >> PVRSGX_MT_TILES_SHIFT_2) + 0x3) & ~0x3u;
 		my = (((yt + 0x1) >> PVRSGX_MT_TILES_SHIFT_2) + 0x3) & ~0x3u;

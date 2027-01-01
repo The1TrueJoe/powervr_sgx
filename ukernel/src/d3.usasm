@@ -213,6 +213,10 @@ skip_slot1_init:
         str #CR_DPM_LOADSEL/4, r4                ; 0x65c = 0
 skip_oom_shuffle:
         consts D3_CONST
+        .if UK530_D363C != 3
+            limm r4, #UK530_D363C                ; bring-up: the 3D start's 0x63c (DPM 3D free control?)
+            str #399, r4
+        .endif
         ; OOM partial render: 0x658 = 1 (D3_CONST leaves it 0 on the normal path).
         ld.a.d r4, r17, #SC_OOM [moe]
         wdf

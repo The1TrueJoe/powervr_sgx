@@ -144,6 +144,9 @@ jobs:
           UK530_VAR=tabase python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-tabase.img $RUNNER_TEMP/img/sgx530-tabase.json
           UK530_VAR=tabase,nob24 python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-tabase-nob24.img $RUNNER_TEMP/img/sgx530-tabase-nob24.json
           UK530_VAR=nob24 python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-nob24.img $RUNNER_TEMP/img/sgx530-nob24.json
+          for v in 0 1 2; do
+            UK530_D363C=$v python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-d363c$v.img $RUNNER_TEMP/img/sgx530-d363c$v.json
+          done
           cmp -s $RUNNER_TEMP/img/sgx530.img $RUNNER_TEMP/img/sgx530-tabase.img && { echo "tabase image equals default"; exit 1; }
           cd $RUNNER_TEMP/img && sha256sum * | tee sums
 
