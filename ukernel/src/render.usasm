@@ -64,13 +64,26 @@ pixel_isp_done:
             wdf
             test.and.eq p0, r5, r5
             (p0) ba pixel_blocks_done
+            .if UK530_BLKWAITFREE
+                wait CR_EVENT_STATUS, 0x1, CR_EVENT_HOST_CLEAR ; the DPM 3D free (b0) too, as the stock waits for both
+            .endif
             .if UK530_BLKRST != 0
                 limm r5, #UK530_BLKRST           ; reset these units between passes (SOFT_RESET bits)
                 str #CR_SOFT_RESET/4, r5
                 limm r5, #0
                 str #CR_SOFT_RESET/4, r5
             .endif
-            ba do_3d_after_tpc                   ; next pass
+            .if UK530_BLKQUICK
+                limm r5, #1
+                st.a.d r17, #BLK_PASS, r5 [moe]
+                idf
+                wdf
+                ld.a.d r10, r17, #SC_RD [moe]
+                wdf
+                ba blk_entry                     ; only the region base and the pass's end change
+            .else
+                ba do_3d_after_tpc               ; next pass
+            .endif
 pixel_blocks_done:
         .endif
         .if EDM_HOST_MEMORY

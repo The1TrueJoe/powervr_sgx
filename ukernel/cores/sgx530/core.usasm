@@ -149,6 +149,7 @@
         .table INIT_DPM_CLEAR            ; the SGX545's 0x65c/0x630 aren't named here (gap 13);
                                          ; stage 1 touches only named registers
         .endtable
+        BLK_PASS = 0x3a                  ; control block +0xe8 (the wait log's stage word): 1 from the second pass on
         BLK_NEXT = 0x3b                  ; control block +0xec (the wait log's tick word): the next pass's first region header (UK530_BLOCKS)
         HEARTBEAT = 0x2a                 ; control block +0xa8: +1 per event, the watchdog's progress
                                          ; word (the SGX545's EDM task registers are unnamed here)

@@ -8,6 +8,7 @@ do_3d:
         .if UK530_BLOCKS
             limm r4, #0
             st.a.d r17, #BLK_NEXT, r4 [moe]      ; the first pass starts at header 0
+            st.a.d r17, #BLK_PASS, r4 [moe]      ; and it is the first
             idf
             wdf
         .endif
@@ -327,6 +328,7 @@ hs_loop:
             (p0) ba hs_loop
         .endif
         .if UK530_BLOCKS >= 2
+blk_entry:
             ; One 3D pass per macrotile (alternate route; the ISP stalls at the end of a macrotile that
             ; isn't the frame's last). This pass starts at header BLK_NEXT and ends at the first header
             ; with b28, which gets b31 (end of render) unless it has it; pixel_done starts the next pass.
@@ -355,6 +357,10 @@ blk_found:
             (p0) ba blk_last
             or r2, r2, r8
             st.a.d r6, #0, r2 [moe]              ; end the pass here
+            .if UK530_NL63C != 3
+                limm r3, #UK530_NL63C            ; the DPM's 3D deallocate control for a partial pass
+                str #399, r3
+            .endif
             imae r5, r5, #1, #1 [t2=u32]
             st.a.d r17, #BLK_NEXT, r5 [moe]      ; the next pass starts after it
             idf
@@ -366,6 +372,12 @@ blk_last:
             idf
             wdf
 blk_done:
+            .if UK530_BLKQUICK
+                ld.a.d r5, r17, #BLK_PASS [moe]
+                wdf
+                test.and.ne p0, r5, r5           ; a later pass: only the region base and the end changed
+                (p0) ba blk_kick
+            .endif
         .endif
         .if UK530_HDRLAST != 0                   ; bring-up: b31 (end of render) on header N's word 0
             ld.a.d r4, r10, #8 [moe]             ; rd+0x20 = the region headers
@@ -482,6 +494,7 @@ skip_bgblock:
         idf
         wdf
         ; start the 3D
+blk_kick:
         limm r5, #1
         str #CR_3D_KICK/4, r5
         .if FRAMEPROF
