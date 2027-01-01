@@ -85,10 +85,34 @@ partial fill, whole tile rows and then the start of the next. So there are two f
 empty update's, gone, and an intermittent 3D stall after the TA. With the kernel's native
 packing on (`sgx535_native=1`) the frame renders but one 16x16 tile differs (256 pixels).
 
+## The 3D stall after the TA (C)
+
+With the empty update out, the 3D is what fails. The TA's output is right in a failing run too:
+on a 128x128 frame all 64 tile lists hold the clear object and, where the triangle overlaps,
+its object, each ended by 0xc0000000.
+
+| frame | completes |
+|---|---|
+| 16x16 | 3 of 4 |
+| 32x32 | 4 of 4 |
+| 64x64 | 7 of 10 |
+| 128x128 | 0 of 12 |
+
+What the stall is not (each C, no change): the microkernel's 1 kHz timer (period x100); the
+objects' PDS task size (1, 2, 4 against 16); the SGX535's end-of-tile form; every clock forced
+on; the triangle (a clear-only frame stalls the same way). The SGX530's own end-of-tile and
+background programs under this stream fail worse.
+
+Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
+0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
+16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
+(1) was freed back, and the DPM had taken pages 0-4 (the head at 5) for the four macrotiles'
+lists. 64x64 takes pages 0-2, 16x16 takes 0-1.
+
 ## What isn't shown
 
-The stall in the third of runs that don't complete, and what makes the last tile differ with
-the kernel's native packing.
+Why the 3D stops after the first macrotile's page is freed, and what makes the last tile differ
+with the kernel's native packing.
 
 ## Also read at the hang, on the old stream
 
