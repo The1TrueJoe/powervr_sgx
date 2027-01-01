@@ -64,6 +64,12 @@ pixel_isp_done:
             wdf
             test.and.eq p0, r5, r5
             (p0) ba pixel_blocks_done
+            .if UK530_BLKRST != 0
+                limm r5, #UK530_BLKRST           ; reset these units between passes (SOFT_RESET bits)
+                str #CR_SOFT_RESET/4, r5
+                limm r5, #0
+                str #CR_SOFT_RESET/4, r5
+            .endif
             ba do_3d_after_tpc                   ; next pass
 pixel_blocks_done:
         .endif
