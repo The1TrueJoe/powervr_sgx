@@ -20,6 +20,7 @@
 #include "util/simple_mtx.h"
 #include "util/u_atomic.h"
 #include "util/u_debug.h"
+#include "util/u_queue.h"
 
 #include "sgx_compiler.h"
 #include "sgx_core.h"
@@ -34,6 +35,20 @@ extern char **environ;
 #define CACHE_NS_PER_MS        1000000ll
 /* the most they may take until then */
 #define CACHE_HELD_MAX_BYTES (4u << 20)
+/* How long a draw waits for a program's read from the disk before it compiles
+ * the program itself. A read from the page cache or an idle card takes well
+ * under a millisecond to a few; the A31's SD card, while it writes, took 2 to
+ * 15 s a read (runs-2026-12-31/a31stall), and the draw waited it all: glmark2
+ * and OpenArena stood still. A compile takes a few to tens of ms. */
+#define CACHE_READ_WAIT_ENV        "SGX_CACHE_READ_WAIT_MS"
+#define CACHE_READ_WAIT_DEFAULT_MS 20
+/* the reader: one thread, its queue grown rather than a draw blocked on a full
+ * one */
+#define CACHE_READ_THREADS 1
+#define CACHE_READ_JOBS    8
+#define CACHE_READ_NAME    "sgxcrd"
+/* a read's owners: the draw that asked and the reader's job */
+#define CACHE_READ_OWNERS 2
 
 /* the environment that can change a program */
 #define CACHE_ENV_SGX "SGX_"
@@ -132,14 +147,18 @@ sgx_disk_cache_at_exit(void)
    simple_mtx_unlock(&cache_screens_lock);
 }
 
+static void cache_reader_init(struct sgx_screen *screen);
+
 /* (after disk_cache_create, whose queue registers a handler that ends its thread with the writes it has
  * not begun: the last registered runs first) */
 void
 sgx_disk_cache_attach(struct sgx_screen *screen, struct disk_cache *cache)
 {
    screen->disk_cache = cache;
+   screen->cache_reader_ok = false;
    if (!cache)
       return;
+   cache_reader_init(screen);
    screen->cache_pid = getpid();
    simple_mtx_lock(&cache_screens_lock);
    list_addtail(&screen->cache_link, &cache_screens);
@@ -148,10 +167,117 @@ sgx_disk_cache_attach(struct sgx_screen *screen, struct disk_cache *cache)
    simple_mtx_unlock(&cache_screens_lock);
 }
 
+/* One read of the disk cache, asked by a draw and done by the reader. Whoever
+ * lets go of it last (the draw after its wait, the job after the fence) frees
+ * it. */
+struct sgx_cache_read {
+   struct util_queue_fence done;
+   struct disk_cache *cache;
+   cache_key key;
+   void *data; /* disk_cache_get's, or NULL */
+   size_t size;
+   int owners;
+   int abandoned; /* the draw stopped waiting: the job reads nothing if it has
+                     not begun */
+   int ready;     /* data and size written (a release store after them, read
+                     with an acquire, see cache_read) */
+};
+
+static void
+cache_read_release(struct sgx_cache_read *r)
+{
+   if (!p_atomic_dec_zero(&r->owners))
+      return;
+   free(r->data);
+   util_queue_fence_destroy(&r->done);
+   free(r);
+}
+
+static void
+cache_read_execute(void *job, void *gdata, int thread_index)
+{
+   struct sgx_cache_read *r = job;
+
+   if (!p_atomic_read(&r->abandoned))
+      r->data = disk_cache_get(r->cache, r->key, &r->size);
+   p_atomic_set(&r->ready, 1);
+}
+
+static void
+cache_read_cleanup(void *job, void *gdata, int thread_index)
+{
+   cache_read_release(job);
+}
+
+/* the reader, for a screen with a cache; without one each read is the draw's
+ * own, as before */
+static void
+cache_reader_init(struct sgx_screen *screen)
+{
+   screen->cache_read_wait_ns =
+      debug_get_num_option(CACHE_READ_WAIT_ENV, CACHE_READ_WAIT_DEFAULT_MS) *
+      CACHE_NS_PER_MS;
+   screen->cache_reader_ok =
+      screen->disk_cache && screen->cache_read_wait_ns > 0 &&
+      util_queue_init(&screen->cache_reader, CACHE_READ_NAME, CACHE_READ_JOBS,
+                      CACHE_READ_THREADS, UTIL_QUEUE_INIT_RESIZE_IF_FULL, NULL);
+}
+
+/* the entry of key from the disk, in memory the caller frees, or NULL: not
+ * there, or not read within the wait (the draw then compiles) */
+static void *
+cache_read(struct sgx_screen *screen, const cache_key key, size_t *size)
+{
+   const int64_t t = os_time_get_nano();
+   struct sgx_cache_read *r;
+   void *data = NULL;
+
+   p_atomic_inc(&screen->cache_reads);
+   /* (the reader is the creating process's: a fork's child reads for itself) */
+   if (!screen->cache_reader_ok || screen->cache_pid != getpid() ||
+       !(r = calloc(1, sizeof(*r)))) {
+      data = disk_cache_get(screen->disk_cache, key, size);
+   } else {
+      util_queue_fence_init(&r->done);
+      r->cache = screen->disk_cache;
+      memcpy(r->key, key, sizeof(r->key));
+      r->owners = CACHE_READ_OWNERS;
+      util_queue_add_job(&screen->cache_reader, r, &r->done, cache_read_execute,
+                         cache_read_cleanup, 0);
+      /* (the fence's wait gives no ordering when it finds the job done at
+       * once: its first look is a relaxed load. On the ARM cores the draw
+       * could then see the job's data, size, or the entry's bytes behind
+       * them, as they were before. So the job's last store, ready, is a
+       * release and this load of it an acquire) */
+      if (util_queue_fence_wait_timeout(&r->done,
+                                        t + screen->cache_read_wait_ns) &&
+          p_atomic_read(&r->ready)) {
+         data = r->data;
+         *size = r->size;
+         r->data = NULL;
+      } else {
+         p_atomic_set(&r->abandoned, 1);
+         p_atomic_inc(&screen->cache_reads_late);
+      }
+      cache_read_release(r);
+   }
+
+   const uint64_t ns = os_time_get_nano() - t;
+
+   if (data)
+      p_atomic_inc(&screen->cache_read_hits);
+   for (uint64_t m = p_atomic_read(&screen->cache_read_max_ns); ns > m;
+        m = p_atomic_read(&screen->cache_read_max_ns))
+      if (p_atomic_cmpxchg(&screen->cache_read_max_ns, m, ns) == m)
+         break;
+   return data;
+}
+
 void
 sgx_disk_cache_init(struct sgx_screen *screen)
 {
    screen->disk_cache = NULL;
+   screen->cache_reader_ok = false;
    simple_mtx_init(&screen->cache_lock, mtx_plain);
    screen->cache_quiet_ns =
       debug_get_num_option(CACHE_QUIET_ENV, CACHE_QUIET_DEFAULT_MS) * CACHE_NS_PER_MS;
@@ -197,6 +323,11 @@ sgx_disk_cache_key(struct disk_cache *cache, const struct nir_shader *nir,
    /* the options: their bytes, the pointers in them as whether they are set, then what they
     * point to. The layout's answers come from the NIR (sgx_program.c layout_place) */
    memcpy(&o, opts, sizeof(o));
+   /* (the core by what it holds: its address moves with the library's load
+    * address, which the kernel picks at random for each process, so a key with
+    * it would hold in no other process and each run would write its programs to
+    * the disk again) */
+   o.core = NULL;
    o.layout = NULL;
    o.uniform_values = NULL;
    o.uniform_distinct = NULL;
@@ -207,9 +338,18 @@ sgx_disk_cache_key(struct disk_cache *cache, const struct nir_shader *nir,
    const uint8_t set[] = {opts->layout != NULL, opts->uniform_values != NULL,
                           opts->uniform_distinct != NULL, opts->dep_tex_words != NULL,
                           opts->level_reads != NULL,
-                          vary != NULL};
+                          vary != NULL,
+                          opts->core != NULL};
 
    _mesa_blake3_update(&h, set, sizeof(set));
+   if (opts->core) {
+      struct sgx_core c;
+
+      memcpy(&c, opts->core, sizeof(c));
+      c.name = c.verified_on = NULL;
+      _mesa_blake3_update(&h, &c, sizeof(c));
+      _mesa_blake3_update(&h, opts->core->name, strlen(opts->core->name) + 1);
+   }
    if (opts->uniform_values)
       _mesa_blake3_update(&h, opts->uniform_values,
                           opts->uniform_dwords * sizeof(*opts->uniform_values));
@@ -346,6 +486,11 @@ sgx_disk_cache_fini(struct sgx_screen *screen)
    release_held(screen);
    simple_mtx_unlock(&screen->cache_lock);
    simple_mtx_destroy(&screen->cache_lock);
+   /* (a read given up on and still going ends first: the cache it reads goes
+    * next) */
+   if (screen->cache_reader_ok)
+      util_queue_destroy(&screen->cache_reader);
+   screen->cache_reader_ok = false;
    disk_cache_destroy(screen->disk_cache); /* (waits for the writer) */
    screen->disk_cache = NULL;
 }
@@ -359,7 +504,7 @@ sgx_disk_cache_load(struct sgx_screen *screen, const cache_key key, struct sgx_s
    bool ok = true;
 
    if (!data)
-      data = disk_cache_get(screen->disk_cache, key, &size);
+      data = cache_read(screen, key, &size);
    if (!data)
       return false;
    if (size >= sizeof(e))
