@@ -145,6 +145,14 @@ turned up. The pixel event PDS, end-of-tile and ptoff programs of a passing 64x6
 (`SGXGEN_DUMP_PROGS`); they are static, so a stalled frame has the same ones. They are not yet
 diffed word by word against the host-tiled path.
 
+The pixel PDS task size (`SGXGEN_PDSTASK`, three runs each at 128x128) moves the stall tile but not
+the ceiling: 11 tiles written at 1 and 3, 1 to 16 at 8, 17 to 18 at 12, 12 to 18 at 16, and 1 at
+20, 24 and 31 (every run). No run has written more than 18 tiles. The end-of-tile task's temporaries
+(4, 8, 16, 32) and its DOUTU word 1's b28 (0, 0x18000000, 0x30000000) change nothing (12 to 18
+tiles or none); the host-tiled end of tile (PBE words by LIMM, no DMA, `SGXGEN_EOT_LIMM`) under
+this stream hangs from the first tile, so the DMA form is the only one that renders at all. The
+stall is not a per-task USE temporaries or attributes pool that the task size resizes.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
