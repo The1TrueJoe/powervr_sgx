@@ -196,6 +196,13 @@ ISP position 0x4e0/0x4e4) and what look like signature or scratch words (0x26c, 
 still held, 0x604/0x660 at 5 (the head) against 2, 0x644 0x10 lower. The TE's 0x208/0x20c are
 0x01004004 at both sizes (the padded count is 4 for both). Nothing here names a missing write.
 
+The TE's macrotile words (0x208/0x20c, ours 0x01004004 = 4 in each of the three fields, the same
+at 64x64 and 128x128), forced to other values at 128x128, clear only, two runs each (tiles
+written): 0x01004008 17; 0x02004004 17, 18; 0x01008004 16, 16; 0x04010010 16, 16; 0x81004004
+16; 0x81008008 16, 17; 0x02008008 2; 0x00802002 2; 0x00401001 1, 1. So the stall sits at a
+macrotile end and the count follows the words: with 1 in each field it stops after one tile,
+with 2 after two, with 4 or 16 after 16. No value lets a second block start.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
