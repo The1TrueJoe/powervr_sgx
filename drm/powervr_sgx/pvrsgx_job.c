@@ -1536,9 +1536,10 @@ static enum drm_gpu_sched_stat pvrsgx_timedout_job(struct drm_sched_job *sched_j
 	if (lost)
 		goto fail;
 	if (fault) {
-		drm_err(&sdev->base, "job page fault at 0x%08x (BIF status 0x%08x); resetting\n",
+		drm_err(&sdev->base, "job page fault at 0x%08x (BIF status 0x%08x, events 0x%08x/0x%08x); resetting\n",
 			sgx_rd(sdev, SGX_CR_BIF_FAULT) & sdev->cr->bif_fault_addr,
-			sgx_rd(sdev, SGX_CR_BIF_INT_STAT));
+			sgx_rd(sdev, SGX_CR_BIF_INT_STAT),
+			sgx_rd(sdev, SGX_CR_EVENT_STATUS), sgx_rd(sdev, SGX_CR_EVENT_STATUS2));
 		pvrsgx_bif_fault_log(sdev, pvrsgx_mmu_pd_addr(bad->ctx->vm->mmu));
 		if (idle_dir_ns)
 			drm_err(&sdev->base,
