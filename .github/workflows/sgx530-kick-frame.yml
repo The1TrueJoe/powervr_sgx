@@ -149,7 +149,8 @@ jobs:
           done
           # 3D register pokes: box last tile (0x410), and the host path's values of 0x414, 0x48c/0x490, 0x4c4
           W() { n=$1; shift; env "$@" python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-$n.img $RUNNER_TEMP/img/sgx530-$n.json; }
-          W blk UK530_BLOCKS=1
+          for v in 1 2 3 4; do W blk$v UK530_BLOCKS=$v; done
+          W blk UK530_BLOCKS=4
           W hl15 UK530_HDRLAST=15
           W b33 UK530_W1_REG=0x410 UK530_W1_VAL=0x00030003
           W hl15b33 UK530_HDRLAST=15 UK530_W1_REG=0x410 UK530_W1_VAL=0x00030003

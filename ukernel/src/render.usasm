@@ -59,7 +59,7 @@ pixel_isp_loop:
             (p0) ba pixel_isp_loop
         .endif
 pixel_isp_done:
-        .if UK530_BLOCKS
+        .if UK530_BLOCKS >= 4
             ld.a.d r5, r17, #BLK_NEXT [moe]      ; another macrotile to render?
             wdf
             test.and.eq p0, r5, r5
