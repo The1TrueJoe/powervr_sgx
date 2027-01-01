@@ -331,6 +331,9 @@
             0x634, 0x18 / 4
             0x234, 0x1c / 4
         .endtable
+; registers written before the TA free-list load (none here; base = the command)
+        .table TA_BASE
+        .endtable
 ; base = rd (render details)
         .table TA_RD
             0x274, 0x124 / 4
