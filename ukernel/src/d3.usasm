@@ -5,6 +5,12 @@
         ; do_3d: program and start the 3D for the scene (run on the last TA's finish)
         ; ======================================================================
 do_3d:
+        .if UK530_BLOCKS
+            limm r4, #0
+            st.a.d r17, #BLK_NEXT, r4 [moe]      ; the first pass starts at header 0
+            idf
+            wdf
+        .endif
         .if WAIT_LOG
             limm r4, #3                          ; stage: reached do_3d
             st_sa SA_SELF, 0x3a, 4               ; stage: reached do_3d
@@ -259,6 +265,44 @@ skip_oom_50c:
         .if UK530_W3_REG != 0
             limm r4, #UK530_W3_VAL
             str #UK530_W3_REG/4, r4
+        .endif
+        .if UK530_BLOCKS
+            ; One 3D pass per macrotile (alternate route; the ISP stalls at the end of a macrotile that
+            ; isn't the frame's last). This pass starts at header BLK_NEXT and ends at the first header
+            ; with b28, which gets b31 (end of render) unless it has it; pixel_done starts the next pass.
+            ld.a.d r4, r10, #8 [moe]             ; rd+0x20 = the region headers
+            ld.a.d r5, r17, #BLK_NEXT [moe]
+            wdf
+            imae r6, r5, #12, r4 [t2=u32]        ; this pass's first header
+            str #258, r6                         ; 0x408
+            limm r7, #0x10000000
+            limm r8, #0x80000000
+blk_scan:
+            ld.a.d r2, r6, #0 [moe]
+            wdf
+            and r3, r2, r7
+            test.and.ne p0, r3, r3               ; b28: the macrotile's last header
+            (p0) ba blk_found
+            imae r6, r6, #1, #12 [t2=u32]
+            imae r5, r5, #1, #1 [t2=u32]
+            ba blk_scan
+blk_found:
+            and r3, r2, r8
+            test.and.ne p0, r3, r3               ; b31 already: the frame's last macrotile
+            (p0) ba blk_last
+            or r2, r2, r8
+            st.a.d r6, #0, r2 [moe]              ; end the pass here
+            imae r5, r5, #1, #1 [t2=u32]
+            st.a.d r17, #BLK_NEXT, r5 [moe]      ; the next pass starts after it
+            idf
+            wdf
+            ba blk_done
+blk_last:
+            limm r5, #0
+            st.a.d r17, #BLK_NEXT, r5 [moe]
+            idf
+            wdf
+blk_done:
         .endif
         .if UK530_HDRLAST != 0                   ; bring-up: b31 (end of render) on header N's word 0
             ld.a.d r4, r10, #8 [moe]             ; rd+0x20 = the region headers

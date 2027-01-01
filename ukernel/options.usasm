@@ -120,6 +120,7 @@
         .default UK530_NOB24, 0          ; leave bit 24 (context state restore) out of TA flags 2 (bring-up)
         .default UK530_KICKVAL, 1
         .default UK530_D3FL, 0           ; bring-up: 1 = 3D state loaded at TA time, 2 = no save_ta_state, 3 = no 0x660, 4 = no 0x64c
+        .default UK530_BLOCKS, 0         ; alternate route: one 3D pass per macrotile, b31 on each block's last header
         .default UK530_HDRLAST, 0        ; bring-up: set b31 on this region header's word 0 before the 3D (0 = off)
         .default UK530_W1_REG, 0         ; bring-up: a register (byte offset) and value written after D3_RD
         .default UK530_W1_VAL, 0

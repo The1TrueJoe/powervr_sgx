@@ -59,6 +59,14 @@ pixel_isp_loop:
             (p0) ba pixel_isp_loop
         .endif
 pixel_isp_done:
+        .if UK530_BLOCKS
+            ld.a.d r5, r17, #BLK_NEXT [moe]      ; another macrotile to render?
+            wdf
+            test.and.eq p0, r5, r5
+            (p0) ba pixel_blocks_done
+            ba do_3d_after_tpc                   ; next pass
+pixel_blocks_done:
+        .endif
         .if EDM_HOST_MEMORY
             ; host-owned completion: the WAIT_3D/WAIT_FREE rendezvous can't run (both st.a.d
             ; drop on the 530), so raise ONE SW_EVENT per render. The host's SW_EVENT IRQ
