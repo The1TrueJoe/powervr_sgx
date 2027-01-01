@@ -1626,7 +1626,10 @@ static void solid531(struct sgx_ctx *c, uint32_t vb)
 	struct sgx_surface *s = c->fb;
 	uint32_t state[] = {
 		0xd4c3, 0x01d00200, 0xf0,
-		pds_word(c, c->pds_empty_p, c->empty_p_rows), 0x20030001, pds_word(c, c->clear_pds, c->clear_rows),
+		pds_word(c, c->pds_empty_p, c->empty_p_rows),
+		/* SGXGEN_PDSTASK (bring-up probe): the objects' PDS task size, not 16 */
+		(getenv("SGXGEN_PDSTASK") ? env_u32("SGXGEN_PDSTASK") << 25 : 16u << 25) | 0x00030001,
+		pds_word(c, c->clear_pds, c->clear_rows),
 		0x80000000 | ((s->w - 1) >> 4), (s->h - 1) >> 4,
 		0x08001800, 0x00010000, 0, 0,
 	};
