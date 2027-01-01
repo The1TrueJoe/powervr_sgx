@@ -1529,7 +1529,7 @@ static void render_dump(struct seq_buf *sb, struct pvrsgx_device *sdev, struct p
 	pvrsgx_kobj_dump(sb, "bgblock", s->bgblock[p], 0, 0x60);
 	/* what the TA wrote for the 3D */
 	pvrsgx_kobj_dump(sb, "rgn0", s->rgn[0], 0, 0x60);
-	pvrsgx_kobj_dump(sb, "rgn1", s->rgn[1], 0, 0x60);
+	pvrsgx_kobj_dump(sb, "rgn1", s->rgn[1], 0, pvrsgx_sgx535_pb_dump ? 0x300 : 0x60);
 	pvrsgx_kobj_dump(sb, "tailptr", s->tailptr, 0, 0x40);
 #if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES)
 	if (native_ta(sdev->family)) {
@@ -1550,8 +1550,9 @@ static void render_dump(struct seq_buf *sb, struct pvrsgx_device *sdev, struct p
 	}
 #endif
 	/* Bring-up (SGX535 native): the PB's first pages, what the TA wrote for the 3D */
-	if (sdev->family->core == PVRSGX_CORE_SGX535 && native_ta(sdev->family))
-		for (u32 pg = 0; pg < pvrsgx_sgx535_pb_dump && pg < r->pb->pages; pg++)
+	if ((sdev->family->core == PVRSGX_CORE_SGX535 || sdev->family->core == PVRSGX_CORE_SGX530) &&
+	    native_ta(sdev->family))
+		for (u32 pg = 1; pg < pvrsgx_sgx535_pb_dump && pg < r->pb->pages; pg++)
 			pvrsgx_kobj_dump(sb, "pb", r->pb->buf, pg << PAGE_SHIFT, PAGE_SIZE);
 	pvrsgx_kobj_dump(sb, "ta40", s->ta40, 0, 0x40);
 	pvrsgx_kobj_dump(sb, "ta50", s->ta50, 0, 0x50);
