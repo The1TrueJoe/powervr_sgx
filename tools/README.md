@@ -17,3 +17,7 @@ bring-up stage. Build scripts expect
 | `probe/` | GLES2 (`probe.c`) and GLES1 (`probe1.c`) programs driven by environment variables, for one-change captures |
 | `regs/` | `sgxregs.sh` (read the identity registers on a board) and `regsample.c` (poll named registers, record transitions) |
 | `usse2/` | The SGX544's own shader compiler as a USSE2 oracle, under `qemu-arm` with libraries the user brings: `usse2c`, the corpus, `fieldmap.sh` and its manifests (`docs/porting/cores/usse2-isa.md`) |
+| `vk/` | `build-vkcube.sh`: Khronos vkcube for the sgx Vulkan driver, on the PC or a board (`docs/porting/vulkan-sgx544.md`) |
+| `glcube/`, `vkcube-frag/` | vkcube's scene in OpenGL ES 3.0, and vkcube's pixel program in parts, to compare the GL and Vulkan drivers frame for frame |
+| `vkframes/` | Checks of the frames the Vulkan driver saved (`SGXV_FRAME_DUMP`): differences, geometry order, a still scene |
+| `vkstore/` | Empty Vulkan renders at a size, to time a render target's store |

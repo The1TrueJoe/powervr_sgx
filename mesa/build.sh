@@ -205,7 +205,7 @@ for arch in $ARCHES; do
 		meson setup "$O/build" "$TREE" --cross-file "$O/cross.ini" \
 			--buildtype=release --prefix=/usr --libdir=lib \
 			$platforms \
-			-Dgallium-drivers=sgx -Dvulkan-drivers= \
+			-Dgallium-drivers=sgx -Dvulkan-drivers=${SGX_VULKAN_DRIVERS:-} \
 			$api -Dgles1=enabled -Dgles2=enabled -Degl=enabled \
 			-Dgbm=enabled $llvm -Dxmlconfig=disabled -Dexpat=disabled \
 			-Dzstd=disabled -Dzlib=enabled -Dzlib:default_library=static -Dshader-cache=enabled -Dvalgrind=disabled \
