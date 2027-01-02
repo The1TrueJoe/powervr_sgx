@@ -219,7 +219,7 @@ MODULE_PARM_DESC(edm_init, "Start the open microkernel via the §9 launch folded
 /* Bring-up probe (SGX530): a value for 0xa74 in place of the init script's (0 = the script's). */
 static unsigned int probe_a74;
 module_param(probe_a74, uint, 0444);
-MODULE_PARM_DESC(probe_a74, "Bring-up (SGX530): value written to 0xa74 at init instead of the script's (default 0, off)");
+MODULE_PARM_DESC(probe_a74, "Bring-up (SGX530, SGX535): value written to 0xa74 at init instead of the script's (default 0, off)");
 static unsigned int probe_a58, probe_clkgate;
 module_param(probe_a58, uint, 0444);
 MODULE_PARM_DESC(probe_a58, "Bring-up (SGX530, SGX535): event PDS enable value instead of the core's (default 0, off)");
@@ -1023,7 +1023,8 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	for (u32 i = 0; i < fam->num_init_regs; i++) {
 		u32 val = fam->init_regs[i].val;
 
-		if (probe_a74 && fam->core == PVRSGX_CORE_SGX530 &&
+		if (probe_a74 && (fam->core == PVRSGX_CORE_SGX530 ||
+				  fam->core == PVRSGX_CORE_SGX535) &&
 		    fam->init_regs[i].reg == 0xa74) {
 			drm_warn(&sdev->base, "probe: 0xa74 = 0x%08x\n", probe_a74);
 			val = probe_a74;
