@@ -1190,7 +1190,7 @@ tri_bins(struct sgxws_ht *h, struct ht_tri *t, unsigned nx, unsigned *n_bins)
  * render's parameter buffer. The objects' pixel programs are the host
  * path's. A frame this route doesn't take yet is host-tiled. */
 
-#define TA_VTX_DWORDS 5 /* x, y, z, w, the packed color */
+#define TA_VTX_DWORDS 5 /* x, y, z, 1/w, the packed color */
 #define TA_DRAW_TRIS  64
 
 /* DOUTU word 0 of a vertex program */
@@ -1323,6 +1323,7 @@ ta_draw(struct ta_stream *t, const struct ht_tri *const *tris, unsigned n)
    uint32_t *ix, ix_va = sgxws_frame_alloc(c, SGXWS_FRAME_GEN, n * 8, 16, &ix);
    uint32_t prog[4 * 2 + 4], rows, va;
    static const uint8_t dma[4] = {0, 1, 2, 2}, task[4] = {0, 1, 3, 0};
+   const bool ta_w_inv = getenv("SGX_TA_W_INV") != NULL;
 
    if (!vb_va || !ix_va) {
       t->full = true;
@@ -1336,8 +1337,10 @@ ta_draw(struct ta_stream *t, const struct ht_tri *const *tris, unsigned n)
          o[0] = fui(((float)(xy >> 16) - 0x4000) / 16.0f);
          o[1] = fui(((float)(xy & 0xffff) - 0x4000) / 16.0f);
          o[2] = fui(tris[i]->z[k]);
-         /* w, whose reciprocal the TSP interpolates with (1 for the clear) */
-         o[3] = fui(tris[i]->rhw[k] != 0.0f ? 1.0f / tris[i]->rhw[k] : 1.0f);
+         /* 1/w, the TSP's (1 for the clear); SGX_TA_W_INV (bring-up) gives w */
+         o[3] = fui(tris[i]->rhw[k] == 0.0f ? 1.0f
+                    : ta_w_inv          ? 1.0f / tris[i]->rhw[k]
+                                        : tris[i]->rhw[k]);
          o[4] = tris[i]->argb[k];
       }
    if (t->multi) {
