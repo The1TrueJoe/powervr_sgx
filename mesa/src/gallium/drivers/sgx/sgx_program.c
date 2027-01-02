@@ -904,8 +904,12 @@ lower_tex_array(nir_builder *b, nir_tex_instr *tex, void *data)
    nir_def *lq[4], *st[4];
    nir_tex_instr *tq[4] = {tex};
    for (unsigned q = 0; q < 4; q++) {
-      lq[q] = vertex ? nir_quad_broadcast(b, layer, nir_imm_int(b, q))
-                     : array_layer(b, zq[q], sl);
+      /* (an empty instance of the group, a geometry pass's last: no
+       * layer of its own, so bounded before its state is built) */
+      lq[q] = vertex
+                 ? nir_umin(b, nir_quad_broadcast(b, layer, nir_imm_int(b, q)),
+                            nir_iadd_imm(b, nir_channel(b, sl, 1), -1))
+                 : array_layer(b, zq[q], sl);
       st[q] = layer_state(b, u, words, sl, lq[q], plane, lvl);
    }
    b->cursor = nir_after_instr(&tex->instr);
