@@ -688,16 +688,6 @@ MODULE_PARM_DESC(probe_pds_event_offset, "Bring-up (SGX544): the transfer's pixe
 static const bool probe_pds_event_offset;
 #endif
 
-/* ISP_ZLSCTL on the SGX530, as the stock driver's renders set it (O, 2026-12-08). */
-#define ZLSCTL_LOADTILED	BIT(0)
-#define ZLSCTL_SLOADEN		BIT(1)
-#define ZLSCTL_ZLOADEN		BIT(2)
-#define ZLSCTL_STORETILED	BIT(3)
-#define ZLSCTL_ZSTOREEN		BIT(4)
-#define ZLSCTL_FORCEZLOAD	BIT(5)
-#define ZLSCTL_FORCEZSTORE	BIT(6)
-#define ZLSCTL_SSTOREEN		BIT(7)
-#define ZLSCTL_EXTENT_SHIFT	8	/* the last tile column, 16-pixel tiles */
 #define ZLS_STENCIL_ON		BIT(31)
 /* A ZLS base's address, below the stencil flag. */
 #define ZLS_ADDR_MASK			GENMASK(25, 4)
@@ -716,18 +706,12 @@ static void transfer_zls(struct pvrsgx_fw_transfer_cmd *cmd,
 	if (!z->depth_addr && !z->stencil_addr)
 		return;
 	base = pvrsgx_zls530_base(z);
-	ctl = ZLSCTL_LOADTILED | ZLSCTL_STORETILED | t->base.last_tile_x << ZLSCTL_EXTENT_SHIFT;
+	ctl = pvrsgx_zls530_control(t->base.last_tile_x, z->depth_addr, z->stencil_addr, load);
 	if (z->depth_addr) {
-		ctl |= ZLSCTL_ZSTOREEN | ZLSCTL_FORCEZSTORE;
-		if (load)
-			ctl |= ZLSCTL_ZLOADEN | ZLSCTL_FORCEZLOAD;
 		cmd->zload_base = (z->depth_addr - base) & ZLS_ADDR_MASK;
 		cmd->zstore_base = cmd->zload_base;
 	}
 	if (z->stencil_addr) {
-		ctl |= ZLSCTL_SSTOREEN;
-		if (load)
-			ctl |= ZLSCTL_SLOADEN;
 		cmd->sload_base = ZLS_STENCIL_ON | ((z->stencil_addr - base) & ZLS_ADDR_MASK);
 		cmd->sstore_base = cmd->sload_base;
 	}

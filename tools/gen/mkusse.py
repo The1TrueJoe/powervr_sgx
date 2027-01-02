@@ -210,6 +210,40 @@ for name in list(PROGS):
         PROGS[name + "_530"] = NOPHAS(to530(PROGS[name]))
         EMIT530.append(name)
 
+# SGX531: one phase, no speculative load through pa0. The state payload
+# is the output registers themselves. See docs/porting/cores/sgx531.md.
+PROGS["state_531"] = [
+    "mov o0, pa0 [rcnt rpt=12]",
+    "emit.t1 o0, #12, #0 [end f3_20]",
+]
+PROGS["close_531"] = [
+    "mov o0, pa0 [skipinv rcnt rpt=2]",
+    "emit.t1 o0, #2, #0 [end f3_20]",
+]
+PROGS["vertex_531"] = [
+    "mov o0, pa0 [rcnt rpt=3]",
+    "mov o3, c3 [rcnt]",
+    "pck.f32.u8 o4, pa3.l2, pa3.l2 [rcnt scale]",
+    "pck.f32.u8 o5, pa3.l1, pa3.l1 [rcnt scale]",
+    "pck.f32.u8 o6, pa3, pa3 [rcnt scale]",
+    "pck.f32.u8 o7, pa3.l3, pa3.l3 [rcnt scale]",
+    "emit.t1 r0, #0, #0 [end f12 f3_20]",
+]
+PROGS["empty_531"] = ["nop [end]"]
+PROGS["color_531"] = ["mov o0, pa0 [skipinv end rcnt]"]
+PROGS["bg_531"] = ["limm o0, #0xffff00ff [skipinv end]"]
+PROGS["ptoff_531"] = ["ptoff [end]"]
+PROGS["eot_531"] = [
+    "emit.t0 pa0, pa1, pa4 [f3_20 imm=16]",
+    "emit.t0 pa2, pa3, pa4 [end f3_20 imm=516]",
+]
+# SGX535: the host-tiled end of tile (sgx_frame530.c, pbe side 0x004 on the
+# SGX535), its five nops first
+PROGS["eot_535"] = ["nop"] * 5 + [
+    "emit.t0 pa0, pa1, pa4 [f3_20 imm=16]",
+    "emit.t0 pa2, pa3, pa4 [end f3_20 imm=4]",
+]
+
 
 def assemble(lines):
     labels, insts = {}, []

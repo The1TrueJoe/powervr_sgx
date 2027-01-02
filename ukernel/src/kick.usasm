@@ -129,6 +129,24 @@ k_ta:
         .if SAVE_LINK
             setl r23
         .endif
+        .if TA_KICK_LAST
+            ; advance the kernel CCB, then start the TA and end: no register after the kick
+            ld.a.d r1, r17, #SA_KCCBCTL [moe]
+            wdf
+            ld.a.d r3, r1, #1 [moe]
+            wdf
+            imae r3, r3, #1, #1 [t2=u32]
+            and r3, r3, #255
+            st.a.d r1, #1, r3 [moe]
+            idf
+            wdf
+            limm r5, #UK530_KICKVAL
+            str #CR_TA_KICK/4, r5                ; start the TA
+            .if UK530_KICK2
+                str #CR_TA_KICK/4, r5
+            .endif
+            ba kick_idle_done
+        .endif
         ba kick_adv
 k_ta_defer:
         .if DEBUG_SENTINEL
