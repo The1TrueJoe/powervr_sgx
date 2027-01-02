@@ -135,3 +135,18 @@ jobs:
             ${{ runner.temp }}/powervr_sgx_frame-armhf.md5
           if-no-files-found: error
           retention-days: 14
+
+      - name: SGX530 microkernel images for the TA probe (default and tabase)
+        run: |
+          set -eux
+          mkdir -p $RUNNER_TEMP/img
+          python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530.img $RUNNER_TEMP/img/sgx530.json
+          UK530_VAR=native python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-native.img $RUNNER_TEMP/img/sgx530-native.json
+          cd $RUNNER_TEMP/img && sha256sum * | tee sums
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sgx530-ta-probe-images
+          path: ${{ runner.temp }}/img/
+          if-no-files-found: error
+          retention-days: 14
