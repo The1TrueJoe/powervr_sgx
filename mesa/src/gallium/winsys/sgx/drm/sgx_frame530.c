@@ -1357,7 +1357,10 @@ ta_build(struct sgxws_ctx *c, struct sgxws_ht_job *j, const uint32_t clear_pds[3
 {
    struct sgxws_ht *h = c->ht;
    const struct sgxws_rt *s = c->rt;
-   const unsigned max = 16 + h->n_tris * 8 + DIV_ROUND_UP(h->n_tris, TA_DRAW_TRIS) * 6;
+   /* SGX_TA_DRAW_TRIS (bring-up): fewer triangles a draw */
+   const char *per_env = getenv("SGX_TA_DRAW_TRIS");
+   const unsigned per = per_env ? CLAMP(atoi(per_env), 1, TA_DRAW_TRIS) : TA_DRAW_TRIS;
+   const unsigned max = 16 + h->n_tris * 8 + DIV_ROUND_UP(h->n_tris, per) * 6;
    struct ta_stream t = {.c = c, .max = max};
    uint32_t start = sgxws_frame_alloc(c, SGXWS_FRAME_VDM, max * 4, 16, &t.vdm);
    const struct ht_tri *run[TA_DRAW_TRIS];
@@ -1387,7 +1390,7 @@ ta_build(struct sgxws_ctx *c, struct sgxws_ht_job *j, const uint32_t clear_pds[3
       const uint32_t *pds = tri_pds + 3 * i;
 
       if (!last || memcmp(pds, last, 12) || tri->isp.a != last_isp->a ||
-          tri->isp.b != last_isp->b || n_run == TA_DRAW_TRIS) {
+          tri->isp.b != last_isp->b || n_run == per) {
          if (n_run)
             ta_draw(&t, run, n_run);
          n_run = 0;
