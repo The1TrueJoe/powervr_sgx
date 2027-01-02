@@ -1648,6 +1648,9 @@ static void solid531(struct sgx_ctx *c, uint32_t vb)
 		0x80000000 | ((s->w - 1) >> 4), (s->h - 1) >> 4,
 		0x08001800, 0x00010000, 0, 0,
 	};
+	/* SGXGEN_PIXCTL (bring-up probe): the objects' whole PDS control word */
+	if (getenv("SGXGEN_PIXCTL"))
+		state[4] = env_u32("SGXGEN_PIXCTL");
 	struct sgx_ptr b = ring_alloc(&c->gen, sizeof(state), DMA_ALIGN);
 	struct sgx_ptr idx = ring_alloc(&c->gen, 8, DMA_ALIGN);
 	struct pds p = { 0 };
