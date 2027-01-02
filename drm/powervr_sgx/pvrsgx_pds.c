@@ -97,6 +97,10 @@ MODULE_PARM_DESC(probe_edm_doutu, "Bring-up (SGX530, SGX535, edm_init): EDM laun
 static bool probe_edm_douta;
 module_param(probe_edm_douta, bool, 0444);
 MODULE_PARM_DESC(probe_edm_douta, "Bring-up (SGX535, edm_init): the event program writes its inputs to pa0 and pa1 before the DOUTU (default 0)");
+/* Bring-up probe (SGX535): the event program DOUTAs the control block base into pa<n>. */
+static int probe_edm_douta_cb = -1;
+module_param(probe_edm_douta_cb, int, 0444);
+MODULE_PARM_DESC(probe_edm_douta_cb, "Bring-up (SGX535, edm_init): pa register the event program writes the control block base to (default -1, none)");
 #define PDS_DOUTA			6
 #define PDS_DOUTA_PA1			0x100	/* DOUTA ctrl: pa1 */
 
@@ -157,6 +161,14 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 			/* The SGX535 takes every word given, 0 too. */
 			if (probe_edm_doutu[i] || sdev->family->core == PVRSGX_CORE_SGX535)
 				p.w[pvrsgx_pds_ds_word(r[i], il)] = probe_edm_doutu[i];
+		}
+		if (probe_edm_douta_cb >= 0 && probe_edm_douta_cb < 64 &&
+		    sdev->family->core == PVRSGX_CORE_SGX535) {
+			unsigned int in0 = PDS_INPUT_BASE;
+
+			p.w[pvrsgx_pds_ds_word(PDS_D0(2), il)] = sdev->fw.addr[PVRSGX_FW_TA3DCTL];
+			p.w[pvrsgx_pds_ds_word(PDS_D1(4), il)] = probe_edm_douta_cb << 8;
+			pvrsgx_pds_movs(&p, PDS_DOUTA, PDS_D0(2), PDS_D1(4), in0, in0);
 		}
 		if (probe_edm_douta && sdev->family->core == PVRSGX_CORE_SGX535) {
 			unsigned int in0 = PDS_INPUT_BASE, in1 = PDS_INPUT_BASE + 1;
