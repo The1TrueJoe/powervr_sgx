@@ -67,7 +67,7 @@ ta_obj_base(const struct sgxws_ctx *c)
 {
    const struct sgx_core *core = c->dev->core;
 
-   return HT_OBJ_CTL_BITS |
+   return core->ht_obj_ctl |
           HT_PDSTASK(core->ht_ta_obj_pdstask ? core->ht_ta_obj_pdstask : core->ht_obj_pdstask);
 }
 /* the PDSTASK a pixel size takes: the size in fours times PDSTASK at most
@@ -1168,7 +1168,7 @@ static uint32_t
 pds_put_vtx(struct sgxws_ctx *c, const uint32_t *src, unsigned rows, unsigned code_words,
             uint32_t *rows_out)
 {
-   unsigned out = pds_rows(rows);
+   unsigned out = pds_rows(c->dev->core, rows);
    uint32_t *p, va = sgxws_frame_alloc(c, SGXWS_FRAME_PDS_VTX, (out * 4 + code_words) * 4,
                                        16, &p);
 
@@ -1176,7 +1176,7 @@ pds_put_vtx(struct sgxws_ctx *c, const uint32_t *src, unsigned rows, unsigned co
       return 0;
    memset(p, 0, out * 16);
    for (unsigned i = 0; i < rows * 4; i++)
-      p[ds_word((i >> 2) * 2 + (i & 1) + (i & 2 ? 0x40 : 0))] = src[i];
+      p[ds_word(c->dev->core, (i >> 2) * 2 + (i & 1) + (i & 2 ? 0x40 : 0))] = src[i];
    memcpy(p + out * 4, src + rows * 4, code_words * 4);
    *rows_out = out;
    return va;
