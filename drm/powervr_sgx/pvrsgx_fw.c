@@ -248,7 +248,7 @@ MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, edm_init): event PDS info wo
 static unsigned int probe_init[PROBE_INIT_REGS_WORDS];
 static int probe_init_n;
 module_param_array(probe_init, uint, &probe_init_n, 0444);
-MODULE_PARM_DESC(probe_init, "Bring-up (SGX530, SGX531, SGX544): reg,value pairs (up to 128) written after the init script, at every start (default none)");
+MODULE_PARM_DESC(probe_init, "Bring-up (SGX530, SGX531, SGX535, SGX544): reg,value pairs (up to 128) written after the init script, at every start (default none)");
 
 /*
  * The SGX544's cache units (docs/porting/cores/sgx544-a31.md, "Cache units";
@@ -303,7 +303,7 @@ MODULE_PARM_DESC(probe_init_late, "Bring-up: write probe_init when the first job
 static const bool probe_init_late;
 #endif
 
-/* The bring-up init writes: probe_init's pairs (SGX530, SGX531, SGX544). */
+/* The bring-up init writes: probe_init's pairs (SGX530, SGX531, SGX535, SGX544). */
 static void probe_init_write(struct pvrsgx_device *sdev, const char *when)
 {
 	u32 core = sdev->family->core;
@@ -313,7 +313,7 @@ static void probe_init_write(struct pvrsgx_device *sdev, const char *when)
 		limit = PROBE_INIT_REG_MAX_SGX544;
 
 	if (core != PVRSGX_CORE_SGX530 && core != PVRSGX_CORE_SGX531 &&
-	    core != PVRSGX_CORE_SGX544)
+	    core != PVRSGX_CORE_SGX535 && core != PVRSGX_CORE_SGX544)
 		return;
 
 	for (int i = 0; i + PROBE_INIT_PAIR_WORDS <= probe_init_n; i += PROBE_INIT_PAIR_WORDS) {
