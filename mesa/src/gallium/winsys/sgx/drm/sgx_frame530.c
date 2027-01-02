@@ -1190,7 +1190,7 @@ tri_bins(struct sgxws_ht *h, struct ht_tri *t, unsigned nx, unsigned *n_bins)
  * render's parameter buffer. The objects' pixel programs are the host
  * path's. A frame this route doesn't take yet is host-tiled. */
 
-#define TA_VTX_DWORDS 4 /* x, y, z, the packed color */
+#define TA_VTX_DWORDS 5 /* x, y, z, w, the packed color */
 #define TA_DRAW_TRIS  64
 
 /* DOUTU word 0 of a vertex program */
@@ -1336,7 +1336,9 @@ ta_draw(struct ta_stream *t, const struct ht_tri *const *tris, unsigned n)
          o[0] = fui(((float)(xy >> 16) - 0x4000) / 16.0f);
          o[1] = fui(((float)(xy & 0xffff) - 0x4000) / 16.0f);
          o[2] = fui(tris[i]->z[k]);
-         o[3] = tris[i]->argb[k];
+         /* w, whose reciprocal the TSP interpolates with (1 for the clear) */
+         o[3] = fui(tris[i]->rhw[k] != 0.0f ? 1.0f / tris[i]->rhw[k] : 1.0f);
+         o[4] = tris[i]->argb[k];
       }
    if (t->multi) {
       for (unsigned i = 0; i < nv; i += 2)

@@ -143,12 +143,11 @@ static const char *const close_531[] = {
 };
 
 static const char *const vertex_531[] = {
-   "mov o0, pa0 [rcnt rpt=3]",
-   "mov o3, c3 [rcnt]",
-   "pck.f32.u8 o4, pa3.l2, pa3.l2 [rcnt scale]",
-   "pck.f32.u8 o5, pa3.l1, pa3.l1 [rcnt scale]",
-   "pck.f32.u8 o6, pa3, pa3 [rcnt scale]",
-   "pck.f32.u8 o7, pa3.l3, pa3.l3 [rcnt scale]",
+   "mov o0, pa0 [rcnt rpt=4]",
+   "pck.f32.u8 o4, pa4.l2, pa4.l2 [rcnt scale]",
+   "pck.f32.u8 o5, pa4.l1, pa4.l1 [rcnt scale]",
+   "pck.f32.u8 o6, pa4, pa4 [rcnt scale]",
+   "pck.f32.u8 o7, pa4.l3, pa4.l3 [rcnt scale]",
    "emit.t1 r0, #0, #0 [end f12 f3_20]",
    NULL,
 };
