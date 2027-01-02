@@ -274,3 +274,28 @@ with the kernel's native packing.
 
 `CLKGATESTATUS` b12 (the TA) is 0 at the hang and stays 0 with every unit forced on
 (`probe_clkgate=0x00333333`): the TA isn't busy. The same job timeout follows.
+
+## The objects' PDS control word ends the 128x128 stall (C)
+
+The SGX535 work found that its multi-tile frames need the objects' PDS control word the host
+path uses, PDSTASK 2 with b15 (0x04038001), in place of the SGX531 stream's 0x20030001. The
+frame tool takes the whole word in `SGXGEN_PIXCTL`. On the SGX530 (`sgx535_native=0`,
+`SGXGEN_C531_NOEMPTY=1`, 8-word PDS, a fresh module load per run, clear-only 128x128, default
+image):
+
+| object control word | EOT535 PBE words | runs | result |
+|---|---|---|---|
+| 0x20030001 (before) | no | 12 | stall, 0 to 18 tiles of 64 |
+| **0x04038001** | no | 3 | **64 of 64 tiles, 0 mismatches, every run** |
+| 0x04038001 | yes | 3 | 64 of 64, every run |
+| 0x08038001 (PDSTASK 4, b15) | no | 3 | 1 complete; the others a fault at address 0 |
+| 0x08038001 | yes | 3 | 2 complete; one fault at address 0 |
+
+With the triangle, 128x128, 0x04038001: 2 of 3 pixel-right (the third a fault at address 0).
+256x256 clear-only, 0x04038001: the first run is pixel-right (256 tiles, 0 mismatches); the next
+two are faults at address 0, the fault a reset leaves (the earlier entries' cluster), not a stall.
+The PBE words change nothing, so the control word is the fix. So the stall at the end of the
+first macroblock was the objects' PDS task setup: the SGX531's word 0x20030001 (PDSTASK 16, no b15) and a
+3D that runs more than one macroblock don't work together on this core either. The register
+probes above were looking at the consequence, not the cause. Credit: the SGX535 session found
+the word.
