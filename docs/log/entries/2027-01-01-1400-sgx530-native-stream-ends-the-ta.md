@@ -254,6 +254,11 @@ draw no tile at all). Acking the event status 2 bit from the host does not lift 
 stall the DPM still holds the first macroblock's pages (0x724 = 0x00040004, against 0 after a
 completed frame).
 
+The TE's grid words already follow the SGX535 lead's formula for a 128x128 frame (8x8 tiles, so
+gx = gy = 4): 0x208 and 0x20c read 0x01004004, 0x210 = 0x7007, 0x214 = 0x10, 0x248 = 0x0007f07f.
+The grid the TA fills (four blocks of 16 tiles) matches them, so a mismatch between the words and
+the TA's grid is not the stall.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
