@@ -86,6 +86,7 @@
             0x634
         .endtable
         UK530_OTPM1 = 1
+        UK530_TABASE = 1                 ; the request base first, as the native frame has it
 
 ; ---- host-tiled depth and stencil across transfers (ZLS) --------------------
 ; Transfer command words 17-22, as on the SGX530: ISP_ZLSCTL, the depth and stencil load
