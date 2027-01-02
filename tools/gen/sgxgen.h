@@ -58,6 +58,7 @@
 struct sgx_dev {
 	int sgx531;			/* native one-phase indexed frame path */
 	int native535;			/* the SGX535 on that path (SGXGEN_NATIVE) */
+	int native530;			/* the SGX530 on that path (SGXGEN_NATIVE) */
 #ifdef SGXGEN_DRM
 	int fd;
 	uint32_t vm;			/* VM context handle */
