@@ -44,6 +44,10 @@ size_t sgx_tex544_plane_stride(const struct pipe_resource *prsc);
 struct sgx_slices;
 bool sgx_tex544_slices(const struct pipe_resource *prsc, struct sgx_slices *s);
 
+/* A host-tiled render target whose mip chain needs a sampled copy. */
+bool sgx_tex_ht_chain_needed(const struct pipe_resource *r);
+uint32_t sgx_tex_ht_chain(struct sgx_context *ctx, struct sgx_resource *res, unsigned first);
+
 /* a 2D texture the SGX544 samples from a twiddled copy of its CPU data, because it is
  * also a render target (its own copy is laid out for the PBE) */
 bool sgx_tex544_shadowed(const struct pipe_resource *prsc);

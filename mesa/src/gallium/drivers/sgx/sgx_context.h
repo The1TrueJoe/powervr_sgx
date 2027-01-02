@@ -16,6 +16,7 @@
 #include "sgx_spec_patch.h"
 #include "sgx_umem.h"
 #include "sgxws.h"
+#include "sgx_tskip.h"
 
 /* The SGX544's color buffers: its end-of-tile task stores one target, so a draw into several
  * is a pass a buffer, as the SGX545's (sgx_draw544_vbo, sgx_usse2_mrt_variant): ES 3.0's 4.
@@ -473,10 +474,12 @@ struct sgx_pipe_shader {
    /* geometry: its passes for the vertex shaders it was drawn with */
    struct sgx_gs_variant *gs_variants;
    unsigned n_gs_variants;
-   /* a host-tiled core's vertex shader (sgx_draw530.c): st's NIR, kept for
-    * the draw module, and the draw module's shader from it */
+   /* A host-tiled core keeps the vertex NIR for the draw module and the
+    * fragment NIR for texture variants (sgx_fs_for_ht). */
    struct nir_shader *ht_nir;
    struct draw_vertex_shader *ht_dvs;
+   uint32_t ht_shadow; /* fragment: ht_nir's shadow units (sgx_fs_for_ht) */
+   uint32_t ht_stipple; /* a host-tiled variant: the stipple it discards by (sgx_stipple id) */
    /* and a compiled fragment program's: the winsys's record, and the VAR
     * slot each of its varying sets (four components) comes from */
    struct sgxws_ht_prog ht_prog;
@@ -580,6 +583,8 @@ struct sgx_pipe_shader {
    uint8_t dep_plane[SGX_MAX_DEP_STATES];
    /* a texelFetch (sgx_sample_info.fetch): sampled NEAREST, clamped */
    bool dep_fetch[SGX_MAX_DEP_STATES];
+   /* a host-tiled core's: sampled at an explicit LOD (sgx_core.ht_explicit_lod_cut) */
+   bool dep_explicit_lod[SGX_MAX_DEP_STATES];
    /* blended (key), or not, and for a 4x target (ms4: a discard's plane
     * after the sample positions, sgxws_fs_feedback) */
    struct {
@@ -1040,6 +1045,11 @@ struct sgx_context {
       bool lines;
       void *out;
    } fs_memo;
+   /* the fragment program a draw hands the winsys when it changes a word
+    * of it (a blend or 4x variant's code, pa, sec, temps): fs_draw_id's
+    * prog, those words its own again before each such draw */
+   struct sgxws_prog fs_draw;
+   uint32_t fs_draw_id;
    struct {
       uint32_t gen;
       const void *vs, *fs;
@@ -1252,6 +1262,11 @@ struct sgx_context {
    uint32_t n_stipples;
    /* an instanced draw's instances drawn as one (batch_draw), 0 otherwise */
    unsigned batch_instances;
+   /* SGX_TSKIP (sgx_tskip.h, sgx_draw544.c): the draw's signature as built, the words of
+    * its part common to the call's draws and to its pieces, and the ns not yet handed on */
+   uint32_t tskip_sig[SGXWS_TSKIP_SIG_WORDS_MAX];
+   unsigned tskip_words, tskip_base_words, tskip_dr_words;
+   uint64_t tskip_ns;
    bool warned_shader, warned_prim, warned_blend, warned_varyings, warned_cube,
       warned_frag_depth, warned_fill;
 
@@ -1423,7 +1438,7 @@ void sgx_draw530_vbo(struct sgx_context *ctx, const struct pipe_draw_info *info,
                      unsigned num_draws);
 void sgx_draw530_shader_deleted(struct sgx_context *ctx, struct sgx_pipe_shader *so);
 void sgx_draw530_fini(struct sgx_context *ctx);
-/* the SGX530's vertex texture fetch, on the CPU: with LLVM's draw module */
+/* a host-tiled core's vertex texture fetch, on the CPU in the draw module */
 bool sgx_draw530_vtf(void);
 void sgx_program_init(struct sgx_context *ctx);
 void sgx_dep_knobs_read(struct sgx_draw_knobs *k);

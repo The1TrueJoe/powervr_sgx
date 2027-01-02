@@ -1853,7 +1853,9 @@ int sgx_draw(struct sgx_ctx *c, const struct sgx_draw *d)
 	sec = pds_secondary(&c->pds_vtx, vsec.va, dma_ctrl(10, 0, 1, 1), doutu_w0(c, c->empty_v, 1, 0), 0, &vrows);
 	vdm(c, 0x40000000 | vdm_pds(c, sec));
 	/* SGXGEN_VSEC530: the 530 vendor stream's secondary-DMA form, 0x16100 (0xc016103 for 10 dwords) */
-	vdm(c, vrows << 26 | (getenv("SGXGEN_VSEC530") ? 0x16100 : getenv("SGXGEN_VDMINFO530") ? 0x2a200 : 0xe100) |
+	/* SGXGEN_VSEC_INFO=<form>: the info word's form instead (bring-up probe: b15 clear, as the SGX531's TA needs) */
+	vdm(c, vrows << 26 | (getenv("SGXGEN_VSEC_INFO") ? env_u32("SGXGEN_VSEC_INFO") :
+			      getenv("SGXGEN_VSEC530") ? 0x16100 : getenv("SGXGEN_VDMINFO530") ? 0x2a200 : 0xe100) |
 	    (10 + 3) >> 2);
 
 	/* SGXGEN_FAULT: vertices from an unmapped address, a TA page fault (recovery tests) */
