@@ -37,6 +37,7 @@
 #include "pvrsgx_mmu.h"
 #include "pvrsgx_pds.h"
 #include "pvrsgx_pds_interleave.h"
+#include "pvrsgx_render.h"
 
 /* The microkernel file's header. */
 #define UKFW_MAGIC0		0x35584753	/* "SGX5" */
@@ -350,6 +351,20 @@ void pvrsgx_probe_init_late(struct pvrsgx_device *sdev)
 static bool probe_530(struct pvrsgx_device *sdev, unsigned int v)
 {
 	return v && sdev->family->core == PVRSGX_CORE_SGX530;
+}
+
+/*
+ * The events that start the event program. The SGX535's native path runs no
+ * timer task: one during a TA reads working registers the TA's vertex tasks
+ * overwrite, and faults on their values (docs/porting/cores/sgx535.md).
+ */
+static u32 event_pds_enable_all(const struct pvrsgx_device *sdev)
+{
+	u32 v = sdev->cr->event_pds_enable_all;
+
+	if (sdev->family->core == PVRSGX_CORE_SGX535 && pvrsgx_render_native_ta(sdev))
+		v &= ~SGX_CR_EVENT_STATUS_TIMER;
+	return v;
 }
 
 static u32 *fw_words(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b)
@@ -1112,7 +1127,7 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	       et ? et->event_pds_enable |
 		    (fam->core == PVRSGX_CORE_SGX544 && !fam->mp && sgx544sc_render_event ?
 		     SGX544SC_EVENT_PDS_RENDER_END_FLAG : 0) :
-	       probe_530(sdev, probe_a58) ? probe_a58 : cr->event_pds_enable_all);
+	       probe_530(sdev, probe_a58) ? probe_a58 : event_pds_enable_all(sdev));
 	if (fam->core == PVRSGX_CORE_SGX544 && fam->mp)
 		sgx_wr(sdev, SGX544_CR_MASTER_EVENT_PDS_ENABLE,
 		       pvrsgx_fw_master_events(sdev->fw.features));
