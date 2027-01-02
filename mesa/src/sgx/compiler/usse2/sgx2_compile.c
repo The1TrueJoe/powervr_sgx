@@ -1337,6 +1337,68 @@ s2_u8_channel(struct s2_ctx *s, unsigned pa, unsigned ch, int *conv, int *copy)
    return s2_vref(*conv, 0);
 }
 
+/* the raw format (enum sgx_vtx_fmt) a vertex program's input load reads its attribute in, the
+ * driver having DMAed the attribute's bytes as they are (opts.vtx_fmt: the GPU vertex
+ * conversion); 0 for F32 x 4 and for anything that is not such a load */
+static uint8_t
+s2_input_raw_fmt(const struct sgx_ctx *c, const nir_intrinsic_instr *in)
+{
+   if (c->stage != MESA_SHADER_VERTEX || in->intrinsic != nir_intrinsic_load_input)
+      return 0;
+   const nir_src *off = &in->src[0];
+
+   if (!nir_src_is_const(*off))
+      return 0;
+   uint32_t o = nir_src_as_uint(*off);
+   unsigned slot = nir_intrinsic_io_semantics(in).location +
+                   (o >= 0x10000 ? (uint32_t)uif(o) : o);
+   unsigned at = slot * S2_VEC4 + nir_intrinsic_component(in);
+   int r = at < ARRAY_SIZE(c->in_reg) ? c->in_reg[at] : -1;
+
+   if (r < 0 || (r & (SGX_IN_HALF | SGX_IN_U8)) ||
+       (unsigned)r / S2_VEC4 >= ARRAY_SIZE(c->opts->vtx_fmt))
+      return 0;
+   return c->opts->vtx_fmt[r / S2_VEC4];
+}
+
+/*
+ * A vertex attribute DMAed as its bytes are (an RGBA8 or BGRA8 unorm color: one dword, in the
+ * attribute's first register, reg its pa register), made F32 here: each component read is the
+ * class-0x08 move with the U8 normalized source format (s2_u8_channel, as a packed texel's), BGRA
+ * taking its red from byte 2. The load's value is its components where they are (S2_VAL_REFS);
+ * an attribute component the format doesn't hold is never asked for (both are four bytes). The
+ * driver gathers the same dword in the CPU's path (sgx_draw544.c fetch).
+ */
+static void
+s2_vertex_raw_input(struct s2_ctx *s, struct s2_val *v, nir_intrinsic_instr *in, unsigned reg,
+                    uint8_t fmt)
+{
+   const unsigned base = reg - reg % S2_VEC4, first = reg % S2_VEC4;
+   const nir_component_mask_t read = nir_def_components_read(&in->def);
+
+   if (fmt != SGX_VF_UNORM8_4 && fmt != SGX_VF_BGRA8_4) {
+      sgx_fail(s->c, "USSE2: vertex input format %u is not unpacked yet", fmt);
+      return;
+   }
+   if (s->n_color_vec == S2_COLOR_VECS_MAX || first + in->def.num_components > S2_VEC4) {
+      sgx_fail(s->c, "USSE2: more raw vertex inputs than kept vectors (%u)", S2_COLOR_VECS_MAX);
+      return;
+   }
+   const unsigned e = s->n_color_vec++;
+   int copy = -1;
+
+   for (unsigned j = 0; j < in->def.num_components; j++) {
+      const unsigned ch = first + j;
+      const unsigned byte = fmt == SGX_VF_BGRA8_4 ? s2_bgr_channel[ch] : ch;
+      int conv = -1;
+
+      s->color_vec[e][j] = read & BITFIELD_BIT(j) ? s2_u8_channel(s, base, byte, &conv, &copy)
+                                                   : s2_ref(S2_K, 0);
+   }
+   v->kind = S2_VAL_REFS;
+   v->n = e;
+}
+
 /* channel comp of texel n as F32 */
 static struct s2_ref
 s2_texel_channel(struct s2_ctx *s, unsigned n, unsigned comp)
@@ -2674,6 +2736,9 @@ s2_v4_barrier(const struct s2_ctx *s, nir_instr *instr)
    case nir_instr_type_call:
       return true;
    case nir_instr_type_intrinsic:
+      /* (a raw vertex input's unpack is words of its own: s2_vertex_raw_input) */
+      if (s2_input_raw_fmt(s->c, nir_instr_as_intrinsic(instr)))
+         return true;
       switch (nir_instr_as_intrinsic(instr)->intrinsic) {
       case nir_intrinsic_load_input:
       case nir_intrinsic_load_interpolated_input:
@@ -5685,6 +5750,12 @@ s2_emit_intrinsic(struct s2_ctx *s, nir_intrinsic_instr *in)
          if (r >= 0 && (read & BITFIELD_BIT(j)) && (at + j >= ARRAY_SIZE(c->in_reg) ||
                         regs[at + j] != r + (int)j))
             r = -1;
+      const uint8_t raw = s2_input_raw_fmt(c, in);
+
+      if (r >= 0 && raw) {
+         s2_vertex_raw_input(s, v, in, (unsigned)r, raw);
+         return;
+      }
       if (r >= 0 && (r & SGX_IN_HALF) && !(r & SGX_IN_U8) && c->in_hi[at] < 0) {
          /* an F16 iteration (mediump), read channel by channel as F32; run only beside a sample
           * (s2_finish says otherwise) */

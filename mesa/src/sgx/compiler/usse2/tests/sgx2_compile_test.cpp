@@ -3287,6 +3287,71 @@ TEST_F(sgx2_compile_test, vertex_position)
    EXPECT_EQ(out.n_consts, 0u);
 }
 
+/* The GPU vertex conversion (the gallium driver's raw-format variant, opts.vtx_fmt): a color
+ * attribute DMAed as its RGBA8 (or BGRA8) unorm dword, pa4, made F32 by the U8 normalized move
+ * (s2_vertex_raw_input), a byte each component, into the varying; the position as it is */
+class sgx2_vconv_test : public sgx2_compile_test {
+ protected:
+   std::string raw_color(uint8_t fmt, unsigned comps)
+   {
+      start_vertex();
+      extra_opts.vtx_fmt[1] = fmt;
+      nir_variable *a = var(nir_var_shader_in, glsl_vec4_type(), "a", VERT_ATTRIB_GENERIC0);
+      nir_variable *c = var(nir_var_shader_in, glsl_vec4_type(), "c", VERT_ATTRIB_GENERIC1);
+      nir_variable *pos = var(nir_var_shader_out, glsl_vec4_type(), "gl_Position", VARYING_SLOT_POS);
+      nir_variable *v = var(nir_var_shader_out, glsl_vec_type(comps), "v", VARYING_SLOT_VAR0);
+
+      nir_store_var(&b, pos, nir_load_var(&b, a), 0xf);
+      nir_def *col = nir_load_var(&b, c);
+
+      nir_store_var(&b, v, comps == 4 ? col : nir_trim_vector(&b, col, comps), BITFIELD_MASK(comps));
+      EXPECT_TRUE(compile()) << out.log;
+      return text();
+   }
+
+   static unsigned count_of(const std::string &s, const char *what)
+   {
+      unsigned n = 0;
+
+      for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1))
+         n++;
+      return n;
+   }
+};
+
+TEST_F(sgx2_vconv_test, unorm8_color)
+{
+   const std::string t = raw_color(SGX_VF_UNORM8_4, 4);
+
+   /* a move a component, from the color's one register (copied to a pair of its own first) */
+   EXPECT_EQ(count_of(t, "pck "), 4u) << t;
+   EXPECT_NE(t.find("pa4"), std::string::npos) << t;
+   EXPECT_EQ(t.find("pa5"), std::string::npos) << t;
+   EXPECT_EQ(t.find("pa6"), std::string::npos) << t;
+   EXPECT_EQ(t.find("pa7"), std::string::npos) << t;
+}
+
+TEST_F(sgx2_vconv_test, bgra8_color)
+{
+   const std::string bgra = raw_color(SGX_VF_BGRA8_4, 4);
+
+   EXPECT_EQ(count_of(bgra, "pck "), 4u) << bgra;
+   sgx_shader_free(&out);
+   out = {};
+   const std::string rgba = raw_color(SGX_VF_UNORM8_4, 4);
+
+   /* (the same words, the red and blue moves' byte selects traded) */
+   EXPECT_NE(rgba, bgra);
+}
+
+/* a varying of two components: only the two bytes read are converted */
+TEST_F(sgx2_vconv_test, unorm8_two_read)
+{
+   const std::string t = raw_color(SGX_VF_UNORM8_4, 2);
+
+   EXPECT_EQ(count_of(t, "pck "), 2u) << t;
+}
+
 /* gl_Position = vec4(a.xyz, 1.0), sgx_tri544's w1: the blit's working
  * vertex task (sgx544-a31.md round 14, j1) moves x, y, z and sets w = 1.0
  * with a limm */

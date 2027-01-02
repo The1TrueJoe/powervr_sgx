@@ -7991,9 +7991,14 @@ compile_shader_out(struct sgx_context *ctx, struct sgx_pipe_shader *so,
       opts.ubo_base_k = SGX_K_UBO;
    if (so->umem)
       opts.ubo_base_k = so->umem->k;
+   /* a vertex program's variant for raw attribute formats (the GPU vertex conversion,
+    * sgx_vconv.h): its own */
+   if (!vtx_fmt && vertex && so->vconv)
+      vtx_fmt = so->vtx_fmt;
    if (vtx_fmt) {
       memcpy(opts.vtx_fmt, vtx_fmt, sizeof(opts.vtx_fmt));
-      memcpy(so->vtx_fmt, vtx_fmt, sizeof(so->vtx_fmt));
+      if (vtx_fmt != so->vtx_fmt)
+         memcpy(so->vtx_fmt, vtx_fmt, sizeof(so->vtx_fmt));
    }
    /* st's fixed-function fragment programs only owe the framebuffer's
     * precision: mediump (texture coordinates stay F32); dEQP-GLES2 mustpass
@@ -9787,6 +9792,8 @@ sgx_delete_shader_state(struct pipe_context *pctx, void *hwcso)
       destroy_variant(ctx, so->variants_srgb[i]);
    for (unsigned i = 0; i < ARRAY_SIZE(so->spec_variants); i++)
       destroy_variant(ctx, so->spec_variants[i]);
+   for (unsigned i = 0; i < ARRAY_SIZE(so->vconv_variants); i++)
+      destroy_variant(ctx, so->vconv_variants[i]);
    if (so->capture544)
       sgx_delete_shader_state(pctx, so->capture544);
    if (so->capture_next544)
