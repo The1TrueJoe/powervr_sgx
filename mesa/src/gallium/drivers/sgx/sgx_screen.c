@@ -141,8 +141,8 @@ static const struct debug_named_value sgx_drv_debug_options[] = {
     "a buffer exported (a Wayland window's, at its first swap) after renders into it were submitted gets no fence of theirs on its dma-buf, as before: the compositor or the display may read it before they finish"},
    {"bringup", SGX_DEBUG_BRINGUP,
     "drive a core that is being brought up (docs/CORES.md's bring-up tier), which is refused otherwise"},
-   {"gs", SGX_DEBUG_GS,
-    "geometry shaders and GLSL 1.50 (GPU passes, docs/GL3.md), before GL 3.2 is advertised: MESA_GL_VERSION_OVERRIDE=3.2 to use them"},
+   {"nogs", SGX_DEBUG_NO_GS,
+    "no geometry shaders: GLSL 1.40 and OpenGL 3.1, as before 0.4.0"},
    {"novbuf", SGX_DEBUG_NO_VBUF,
     "SGX530: every triangle through the draw module's pipeline to its last stage, not a draw's unclipped triangles as a vertex buffer (each vertex's words made once)"},
    {"flushrt", SGX_DEBUG_FLUSH_RT,
@@ -370,12 +370,12 @@ sgx_vary_mem(const struct sgx_core *f)
    return !f->host_tiled && f->usse != SGX_USSE2;
 }
 
-/* geometry shaders as GPU passes (sgx_draw.c gs_draw) with SGX_DEBUG=gs,
+/* geometry shaders as GPU passes (sgx_draw.c gs_draw) unless SGX_DEBUG=nogs,
  * on GLSL 1.40's stack */
 bool
 sgx_gs(void)
 {
-   return sgx_ubos() && sgx_tbo() && (sgx_drv_debug & SGX_DEBUG_GS);
+   return sgx_ubos() && sgx_tbo() && !(sgx_drv_debug & SGX_DEBUG_NO_GS);
 }
 
 static void
@@ -620,7 +620,7 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->max_texel_buffer_elements = SGX_TBO_MAX_TEXELS;
       caps->texture_buffer_offset_alignment = 16;
    }
-   /* GL 3.2's least (SGX_DEBUG=gs): every primitive pays its slots */
+   /* GL 3.2's least: every primitive pays its slots */
    if (sgx_core_gs(f)) {
       caps->max_geometry_output_vertices = 256;
       caps->max_geometry_total_output_components = 1024;

@@ -20,9 +20,9 @@
  *
  *   sgx_ctxprofile        exit 0: all as above
  *
- * MESA_GL_VERSION_OVERRIDE=3.2 runs it as the 3.2 flip will: every 3.2
- * request gets a context, and a 3.1 one a 3.2 core context (Mesa's pick, as
- * EGL_KHR_create_context allows).
+ * At 3.2 every 3.2 request gets a context, and a 3.1 one a 3.2 core
+ * context (Mesa's pick, as EGL_KHR_create_context allows); SGX_DEBUG=nogs
+ * runs it at 3.1.
  *
  * gcc -o sgx_ctxprofile sgx_ctxprofile.c -lEGL -lGL
  */
