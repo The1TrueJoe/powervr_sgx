@@ -2734,6 +2734,9 @@ TEST(sgx_fixed, programs_match_words)
       {"fs_uniform", &p.fs_uniform},
       {"pe_ptoff", &p.pe_ptoff},
       {"pe_emit", &p.pe_emit},
+      {"state_531", &p.state_531},
+      {"close_531", &p.close_531},
+      {"vertex_531", &p.vertex_531},
    };
    unsigned checked = 0;
    for (const struct sgx_fixed_words &g : sgx_fixed_words) {
@@ -2754,7 +2757,7 @@ TEST(sgx_fixed, programs_match_words)
          EXPECT_EQ(x->reloc[i], g.reloc[i]) << g.name;
       checked++;
    }
-   EXPECT_EQ(checked, 42u);
+   EXPECT_EQ(checked, 45u);
 }
 
 /* sgx_fixed_progs_load gives what assembling gives, program by program */
