@@ -147,7 +147,8 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 		     i < probe_edm_doutu_n; i++) {
 			static const unsigned int r[3] = { PDS_D0(0), PDS_D0(1), PDS_D1(0) };
 
-			if (probe_edm_doutu[i])
+			/* The SGX535 takes every word given, 0 too. */
+			if (probe_edm_doutu[i] || sdev->family->core == PVRSGX_CORE_SGX535)
 				p.w[pvrsgx_pds_ds_word(r[i], il)] = probe_edm_doutu[i];
 		}
 		pvrsgx_pds_movs(&p, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));
