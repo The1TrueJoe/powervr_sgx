@@ -134,6 +134,12 @@
         .endtable
         .table TA_RT
         .endtable
+; UK530_VAR=tabase: BIF_TA_REQ_BASE (0xc90) before the free-list load, as the SGX531 (bring-up).
+        .ifdef UK530_TABASE
+        .table TA_BASE
+            0xc90, 0x9d
+        .endtable
+        .endif
         .table TA_ZERO
             0x230
             0x234
@@ -143,5 +149,8 @@
         .table INIT_DPM_CLEAR            ; the SGX545's 0x65c/0x630 aren't named here (gap 13);
                                          ; stage 1 touches only named registers
         .endtable
+        .ifdef UK530_NATIVE              ; UK530_VAR=native: the image for powervr_sgx.sgx530_native=1
+        TA_KICK_LAST = 1                 ; the event task starts the TA last: the TA's vertex tasks
+        .endif                           ; overwrite its registers, so it loaded through one (C)
         HEARTBEAT = 0x2a                 ; control block +0xa8: +1 per event, the watchdog's progress
                                          ; word (the SGX545's EDM task registers are unnamed here)

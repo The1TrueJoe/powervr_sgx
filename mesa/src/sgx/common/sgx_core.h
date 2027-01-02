@@ -114,10 +114,14 @@ struct sgx_core {
                           (sgx_frame530.c) */
    unsigned linear_row_align; /* a linear level's rows: its width rounded up to
                                  this many texels, a power of two (0: 8) */
+   bool zls_negative; /* the stored float is the negative of window depth [HW] */
    bool zls_morton;    /* the ZLS buffer holds depth in 16x16 Morton tiles, so
                           a draw samples it in place; else 32x32 blocks of
                           rows (sgx_resource.c zls_index) */
    /* a host-tiled frame's words (sgx_frame530.c); unread on other cores */
+   bool pds_interleave_2dwords; /* the PDS data store's rows are DS0 DS0 DS1
+                               DS1 (docs/uapi/pvrsgx_pds_interleave.h); else
+                               blocks of eight words of each [HW] */
    bool pbe_words_545;      /* the PBE words in the SGX545's form (16-bit
                                extents, the pitch in word 2); else the
                                SGX530's (12-bit extents, the pitch in a
@@ -125,6 +129,8 @@ struct sgx_core {
    unsigned ht_bg_pdstask;  /* the background object's PDS task size (its
                                pixel control word, b25-29): other sizes
                                stall the 3D [HW] */
+   uint32_t ht_obj_ctl;     /* fixed object control bits, including b15 on
+                               cores that need it for split blocks [HW] */
    unsigned ht_obj_pdstask; /* an object's, at most: a program's pixel size
                                may lower it */
    unsigned ht_ta_obj_pdstask; /* an object's on the TA route (sgxws_dev.native_ta),
@@ -136,6 +142,9 @@ struct sgx_core {
    bool ht_one_tile_ends;   /* the last-tile bit (in1 b2) isn't set on a
                                frame's only tile, so a one-tile frame's tile
                                word ends the render itself [HW] */
+   bool ht_explicit_lod_cut; /* an smp's explicit LOD, unlike an implicit
+                               one, comes 1/8 of a level early and is cut,
+                               not rounded, to a level [HW] */
    bool ht_doutu1_temps;    /* a pixel task's temporaries are granted by
                                its DOUTU words, the count's b0-4 in word 1
                                b27-31 and b5 in word 2 b0 [HW]; else (the

@@ -628,7 +628,9 @@ int sgx_dev_open_fd(struct sgx_dev *d, int fd)
 	/* SGXGEN_NATIVE: the SGX535 on the SGX531's native frame (bring-up, with
 	 * powervr_sgx.sgx535_native=1) */
 	d->native535 = (gpu.core_id >> 16) == 0x0113 && getenv("SGXGEN_NATIVE");
-	d->sgx531 = (gpu.core_id >> 16) == 0x0116 || d->native535;
+	/* and the SGX530 (powervr_sgx.sgx530_native=1) */
+	d->native530 = (gpu.core_id >> 16) == 0x0112 && getenv("SGXGEN_NATIVE");
+	d->sgx531 = (gpu.core_id >> 16) == 0x0116 || d->native535 || d->native530;
 	usse_window_log2 = h[DRM_POWERVR_SGX_HEAP_USSE_PIXEL].usse_window_log2;
 	doutu_offset_bytes = !!(lim.caps & DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES);
 	if (usse_window_log2 != 19 || doutu_offset_bytes)
@@ -1618,9 +1620,9 @@ static void solid531(struct sgx_ctx *c, uint32_t vb)
 	uint32_t state[] = {
 		0xd4c3, 0x01d00200, 0xf0,
 		pds_word(c, c->pds_empty_p, c->empty_p_rows),
-		/* the SGX535: its host path's PDSTASK 2 and b15, or frames of more
-		 * than one tile stall or fault (sgx535.md) */
-		c->dev->native535 ? 0x04038001 : 0x20030001,
+		/* the SGX535 and SGX530: their host path's PDSTASK 2 and b15, or frames
+		 * of more than one tile (SGX535) or macroblock (SGX530) stall or fault */
+		c->dev->native535 || c->dev->native530 ? 0x04038001 : 0x20030001,
 		pds_word(c, c->clear_pds, c->clear_rows),
 		0x80000000 | ((s->w - 1) >> 4), (s->h - 1) >> 4,
 		0x08001800, 0x00010000, 0, 0,
@@ -1853,7 +1855,9 @@ int sgx_draw(struct sgx_ctx *c, const struct sgx_draw *d)
 	sec = pds_secondary(&c->pds_vtx, vsec.va, dma_ctrl(10, 0, 1, 1), doutu_w0(c, c->empty_v, 1, 0), 0, &vrows);
 	vdm(c, 0x40000000 | vdm_pds(c, sec));
 	/* SGXGEN_VSEC530: the 530 vendor stream's secondary-DMA form, 0x16100 (0xc016103 for 10 dwords) */
-	vdm(c, vrows << 26 | (getenv("SGXGEN_VSEC530") ? 0x16100 : getenv("SGXGEN_VDMINFO530") ? 0x2a200 : 0xe100) |
+	/* SGXGEN_VSEC_INFO=<form>: the info word's form instead (bring-up probe: b15 clear, as the SGX531's TA needs) */
+	vdm(c, vrows << 26 | (getenv("SGXGEN_VSEC_INFO") ? env_u32("SGXGEN_VSEC_INFO") :
+			      getenv("SGXGEN_VSEC530") ? 0x16100 : getenv("SGXGEN_VDMINFO530") ? 0x2a200 : 0xe100) |
 	    (10 + 3) >> 2);
 
 	/* SGXGEN_FAULT: vertices from an unmapped address, a TA page fault (recovery tests) */
@@ -1872,8 +1876,9 @@ static uint32_t vdm_end(struct sgx_ctx *c)
 	uint32_t at = c->vdm.bo.va + c->vdm.used;
 
 	if (c->dev->sgx531) {
-		/* not on the SGX535: with the empty secondary update the 3D writes nothing */
-		if (!c->dev->native535) {
+		/* not on the SGX535 or SGX530: with the empty secondary update the 3D writes
+		 * nothing, or the TA pass never ends */
+		if (!c->dev->native535 && !c->dev->native530) {
 			vdm(c, 0x40000000 | vdm_pds(c, c->empty_state));
 			vdm(c, c->empty_rows << 26 | 0xe100);
 		}
