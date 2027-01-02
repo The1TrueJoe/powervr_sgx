@@ -630,10 +630,16 @@ static bool pvrsgx_sgx535_native;
 module_param_named(sgx535_native, pvrsgx_sgx535_native, bool, 0444);
 MODULE_PARM_DESC(sgx535_native, "Bring-up: run the SGX535's TA as the SGX531's native frame (default off)");
 
+/* The SGX530's, with the native firmware (UK530_VAR=native) */
+static bool pvrsgx_sgx530_native;
+module_param_named(sgx530_native, pvrsgx_sgx530_native, bool, 0444);
+MODULE_PARM_DESC(sgx530_native, "Run the SGX530's TA as the SGX531's native frame (default off; needs the native firmware)");
+
 static bool native_ta(const struct pvrsgx_core_family *fam)
 {
 	return fam->core == PVRSGX_CORE_SGX531 ||
-	       (fam->core == PVRSGX_CORE_SGX535 && pvrsgx_sgx535_native);
+	       (fam->core == PVRSGX_CORE_SGX535 && pvrsgx_sgx535_native) ||
+	       (fam->core == PVRSGX_CORE_SGX530 && pvrsgx_sgx530_native);
 }
 
 static u32 core_tile_w_log2(const struct pvrsgx_core_family *f)
@@ -746,7 +752,7 @@ static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 			 XTR_BG_OBJECT_BLOCK_MASK);
 	rd->rt_flags = s->n.rt_flags;
 	rd->unk_58 = 0x30;
-	rd->unk_64 = s->ctx->sdev->family->core == PVRSGX_CORE_SGX535 &&
+	rd->unk_64 = s->ctx->sdev->family->core != PVRSGX_CORE_SGX531 &&
 		     native_ta(s->ctx->sdev->family) ? 0x4ffe :
 		     s->ctx->sdev->family->pixel_event_cfg;
 	rd->unk_68 = 1;
