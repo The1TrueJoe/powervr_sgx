@@ -66,6 +66,11 @@ reopen: build/reopen
 build/reopen: tests/reopen.c winsys/vxdk.c winsys/vxdu.h | build
 	$(CC) $(CFLAGS) $(CPPFLAGS) tests/reopen.c winsys/vxdk.c -o $@ $(LIBS)
 
+# Two VADisplays in one process. Needs libva; run it on the tablet.
+two-displays: build/two-displays
+build/two-displays: tests/two-displays.c | build
+	$(CC) $(CFLAGS) $< -o $@ -lva -lva-drm -lpthread
+
 build:
 	mkdir -p $@
 
@@ -73,4 +78,4 @@ clean:
 	rm -f $(OBJS) $(TARGET)
 	rm -rf build
 
-.PHONY: all clean cc32 probe reopen
+.PHONY: all clean cc32 probe reopen two-displays

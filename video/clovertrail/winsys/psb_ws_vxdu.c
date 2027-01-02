@@ -19,11 +19,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <pthread.h>
 
 #include <wsbm/wsbm_pool.h>
 #include "psb_drv_debug.h"
 
-static int g_initialized;
+/* One node for the process, shared by every VADisplay that is initialized. */
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_displays;
 static int g_fd = -1;
 static unsigned g_next_handle = 0x1000;
 static struct _WsbmBufferPool g_pool;
@@ -46,26 +49,40 @@ static int port_verbose(void)
 
 int psb_port_hw_open(void)
 {
-    static int state = -1;
+    static int registered;
+    static int warned;
+    int ret;
 
-    if (state < 0) {
-        state = vxdu_open();
-        if (state == 0)
-            atexit(vxdu_close);   /* the hardware must never point at freed memory */
-        else
-            fprintf(stderr, "psb_ws: vxdu_open failed (%d) - is msvdx.ko loaded?\n", state);
+    pthread_mutex_lock(&g_lock);
+    ret = vxdu_open();            /* does nothing if it is open */
+    if (ret) {
+        if (!warned)    /* every BO allocation tries again; say it once */
+            fprintf(stderr, "psb_ws: vxdu_open failed (%d) - is msvdx.ko loaded?\n", ret);
+        warned = 1;
+    } else if (!registered) {
+        registered = atexit(vxdu_close) == 0;   /* the hardware must never point at freed memory */
     }
-    return state;
+    pthread_mutex_unlock(&g_lock);
+    return ret;
 }
 
+/* Another VADisplay may still have BOs and jobs on the node. */
 void psb_port_hw_close(void)
 {
-    vxdu_close();
+    pthread_mutex_lock(&g_lock);
+    if (g_displays == 0)
+        vxdu_close();
+    pthread_mutex_unlock(&g_lock);
 }
 
 int wsbmIsInitialized(void)
 {
-    return g_initialized;
+    int n;
+
+    pthread_mutex_lock(&g_lock);
+    n = g_displays;
+    pthread_mutex_unlock(&g_lock);
+    return n > 0;
 }
 
 struct _WsbmThreadFuncs *wsbmNullThreadFuncs(void)
@@ -78,22 +95,29 @@ int wsbmInit(struct _WsbmThreadFuncs *funcs, void *nodeFuncs)
 {
     (void)funcs;
     (void)nodeFuncs;
-    g_initialized = 1;
+    pthread_mutex_lock(&g_lock);
+    g_displays++;
+    pthread_mutex_unlock(&g_lock);
     return 0;
 }
 
 void wsbmTakedown(void)
 {
-    g_initialized = 0;
+    pthread_mutex_lock(&g_lock);
+    if (g_displays > 0)
+        g_displays--;
+    pthread_mutex_unlock(&g_lock);
 }
 
 struct _WsbmBufferPool *wsbmTTMPoolInit(int fd, unsigned ioctl_offset)
 {
+    pthread_mutex_lock(&g_lock);
     g_fd = fd;
     g_pool.fd = fd;
     g_pool.ioctl_offset = ioctl_offset;
     g_pool.takeDown = NULL;
     g_pool.num_bos = 0;
+    pthread_mutex_unlock(&g_lock);
     return &g_pool;
 }
 
@@ -110,7 +134,7 @@ int wsbmGenBuffers(struct _WsbmBufferPool *pool, unsigned num_bufs,
         bo->pool = pool;
         bo->alignment = alignment ? alignment : 4096;
         bo->placement = placement;
-        bo->kbuf.handle = g_next_handle++;
+        bo->kbuf.handle = __sync_fetch_and_add(&g_next_handle, 1);
         bo->refcount = 1;
         bo->fence = 0;
         bo->has_fence = 0;
