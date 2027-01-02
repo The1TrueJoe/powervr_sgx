@@ -67,6 +67,7 @@ static const struct sgx_core sgx_core_sgx535 = {
    .ht_bg_pdstask = 2,
    /* the objects' is unmeasured: the background's [G] */
    .ht_obj_pdstask = 2,
+   .ta_vdm_pds_abs = true,
    /* b9 does nothing here: BGRA8888 alone [HW] */
    .ht_pbe_side = 0x004,
    /* all of TILEY, b19 too [HW] */
