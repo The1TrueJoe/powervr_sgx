@@ -1323,6 +1323,7 @@ ta_draw(struct ta_stream *t, const struct ht_tri *const *tris, unsigned n)
    uint32_t *ix, ix_va = sgxws_frame_alloc(c, SGXWS_FRAME_GEN, n * 8, 16, &ix);
    uint32_t prog[4 * 2 + 4], rows, va;
    static const uint8_t dma[4] = {0, 1, 2, 2}, task[4] = {0, 1, 3, 0};
+   const bool ta_w_rhw = getenv("SGX_TA_W_RHW") != NULL;
 
    if (!vb_va || !ix_va) {
       t->full = true;
@@ -1337,7 +1338,9 @@ ta_draw(struct ta_stream *t, const struct ht_tri *const *tris, unsigned n)
          o[1] = fui(((float)(xy & 0xffff) - 0x4000) / 16.0f);
          o[2] = fui(tris[i]->z[k]);
          /* w, whose reciprocal the TSP interpolates with (1 for the clear) */
-         o[3] = fui(tris[i]->rhw[k] != 0.0f ? 1.0f / tris[i]->rhw[k] : 1.0f);
+         /* SGX_TA_W_RHW (bring-up): 1/w itself */
+         o[3] = fui(ta_w_rhw ? (tris[i]->rhw[k] != 0.0f ? tris[i]->rhw[k] : 1.0f)
+                             : tris[i]->rhw[k] != 0.0f ? 1.0f / tris[i]->rhw[k] : 1.0f);
          o[4] = tris[i]->argb[k];
       }
    if (t->multi) {
