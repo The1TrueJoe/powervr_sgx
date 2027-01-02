@@ -2563,6 +2563,11 @@ emit_alu(struct sgx_ctx *c, nir_alu_instr *alu)
             st &= ref_next(&s[j][k - 1], &s[j][k]);
             hd &= ref_same(&s[j][k - 1], &s[j][k]);
          }
+         /* A dot accumulates across its repeat, so it cannot be split
+          * into scalar instructions. Materialize a splat as a run just
+          * like any other swizzle when every operand must advance. */
+         if (c->core->rpt_steps_all)
+            hd = false;
          /* constants: a run of literals in SA */
          bool kk = c->opts->driver_consts && !st && !hd &&
                    !sgx_debug(c, SGX_DBG_NO_LIT32);
@@ -8037,7 +8042,8 @@ operand_slots(const struct sgx_ctx *c, const struct sgx_ins *i,
 }
 
 /* The dependent samples' texture state blocks: one for each way a unit is
- * read (sampler, F16 return, texelFetch, plane), shared by the samples that
+ * read (sampler, F16 return, texelFetch, plane, and an explicit LOD where the
+ * core biases it apart: sgx_core.ht_explicit_lod_cut), shared by the samples that
  * read it that way (a blur's taps of one texture use one block, not one
  * each). A sample with its state in registers reads no block, but the driver
  * still binds its unit through one: one block a unit for those. Returns the
@@ -8056,7 +8062,9 @@ dep_states(struct sgx_ctx *c)
          if (t->dependent && t->sampler == s->sampler &&
              t->state_reg == s->state_reg &&
              (s->state_reg || (t->f16_return == s->f16_return &&
-                               t->fetch == s->fetch && t->plane == s->plane))) {
+                               t->fetch == s->fetch && t->plane == s->plane &&
+                               (!c->core->ht_explicit_lod_cut ||
+                                (t->lod == SGX_ISA_SMP_LOD_LOD) == (s->lod == SGX_ISA_SMP_LOD_LOD))))) {
             s->state = t->state;
             break;
          }
