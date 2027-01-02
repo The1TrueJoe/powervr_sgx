@@ -230,6 +230,19 @@ tiles, stalled; of the USE (0x10): a page fault at the second pass, and the boar
 itself (the lease was released with an attention note). imae's first factor is 16 bits (a header
 address in it keeps only its low half: the first version of the scan faulted at 0x5000).
 
+**Renumbering the blocks (not the cause).** The TE numbers its four blocks 0, 1, 2, 3 (b12, b13: a
+2x2 grid), the host binner 0, 3, 12, 15 (a 4x4 grid). `UK530_HDRNUM` rewrites the numbers in every
+header between the TA and the 3D start (1: the TE's block order with the 4x4 numbers 0, 12, 3, 15;
+2: and blocks 1 and 2 swapped to the host's order). A header dump confirms the rewrite; the render
+still stops at 16 to 18 tiles with the same event status (six runs of each, a third of them a
+page fault at address 0 with no tiles, as without the patch). Not the numbering.
+
+**Per-pass variants (all labelled as alternate routes, none works).** Second pass after waiting for
+the DPM 3D free event, with an ISP reset, with 0x63c = 2 for the partial pass, with only the region
+base and the block end changed for the later passes: pass 1 ends at 16 tiles every time and the
+second pass never starts (the event status stays at 0x8), or the run ends in a page fault at address
+0 without a tile. No variant reached 64 tiles. The root cause stays open.
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
