@@ -243,6 +243,17 @@ base and the block end changed for the later passes: pass 1 ends at 16 tiles eve
 second pass never starts (the event status stays at 0x8), or the run ends in a page fault at address
 0 without a tile. No variant reached 64 tiles. The root cause stays open.
 
+**Setup leads that change nothing.** At the stall the event status is 0 and event status 2 reads
+only the 3D trigger (the core's layout follows the SGX540's: b3 is TRIG_3D, not a DPM event), so
+no event is waiting for the host. Against the SGX535's lead list for the step between the TA and
+the 3D: the free-list selector (0x664 = 3 before the TA load, 5 before the 3D load, built in as a
+variant: the TA still completes), 0x658 = 0 and 0x65c = 0, the selector written right before the
+3D start (1, 2, 3), the DPM dealloc (0x63c = 3) and context (0x630 b1) words (already written), and
+the TA-side words 0x24c, 0x274 and 0x224 all leave the stall at 16 to 18 tiles (the single TE words
+draw no tile at all). Acking the event status 2 bit from the host does not lift it either. After the
+stall the DPM still holds the first macroblock's pages (0x724 = 0x00040004, against 0 after a
+completed frame).
+
 Where it stops: live ISP registers at a 128x128 stall (0x4e0, 0x4e4) read 0x3180, 0x31c0 or
 0x3200 and a tile position near (3, 5): the second macrotile, in parameter-buffer page 3, with
 16 to 18 tiles' pixels written. The free list shows the macro-tile before it done: its page
