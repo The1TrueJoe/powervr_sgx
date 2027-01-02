@@ -844,7 +844,7 @@ sgxv_QueuePresentKHR(VkQueue _queue, const VkPresentInfoKHR *info)
             sgxws_wait_idle(sd->queue.ctx, SGXV_RENDER_WAIT_MS);
             simple_mtx_unlock(&sd->pdev->ws_lock);
          }
-         const struct sgxv_image *img = chain_image(dev, info->pSwapchains[i], index);
+         const struct sgxv_image *img = sgxv_chain_image(dev, info->pSwapchains[i], index);
 
          if (img)
             frame_save(img, frame_dump.saved++);
