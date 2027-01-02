@@ -630,6 +630,18 @@ static bool pvrsgx_sgx535_native;
 module_param_named(sgx535_native, pvrsgx_sgx535_native, bool, 0444);
 MODULE_PARM_DESC(sgx535_native, "Bring-up: run the SGX535's TA as the SGX531's native frame (default off)");
 
+/* Bring-up: the SGX535 native path's vertex partitions field (b25-27), -1 the SGX531's */
+static int pvrsgx_sgx535_vparts = -1;
+module_param_named(sgx535_vparts, pvrsgx_sgx535_vparts, int, 0444);
+MODULE_PARM_DESC(sgx535_vparts, "Bring-up: SGX535 native vertex partitions field (default -1: the SGX531's 2)");
+
+static u32 native_vparts(const struct pvrsgx_core_family *fam)
+{
+	if (fam->core == PVRSGX_CORE_SGX535 && pvrsgx_sgx535_vparts >= 0)
+		return (u32)(pvrsgx_sgx535_vparts & 7) << 25;
+	return SGX531_VERTEX_PARTITIONS;
+}
+
 static bool native_ta(const struct pvrsgx_core_family *fam)
 {
 	return fam->core == PVRSGX_CORE_SGX531 ||
@@ -762,7 +774,7 @@ static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 	rd->word8 = kobj_va(s->rd_w8[i]);
 	rd->bg_pds_word = kobj_va(s->rd_w4[i]);
 	rd->unk_13c = native_ta(s->ctx->sdev->family) ?
-		      SGX531_VERTEX_PARTITIONS | SGX531_PIXEL_PARTITIONS : 0x07c00000;
+		      native_vparts(s->ctx->sdev->family) | SGX531_PIXEL_PARTITIONS : 0x07c00000;
 	kobj_cpu(s->rd_sync[i])[0] = 1;
 	kobj_cpu(s->hwsync[i])[0] = kobj_va(s->hwsync_access[i]);
 	kobj_cpu(s->hwsync_access[i])[0] = 1;
@@ -1296,7 +1308,7 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 
 	if (native_ta(fam)) {
 		bg_ctl |= SGX531_PIXEL_TASK_SIZE;
-		ta_ctl = SGX531_VERTEX_PARTITIONS;
+		ta_ctl = native_vparts(fam);
 	}
 	if (first)
 		pb_rearm(job->ctx->sdev, r->pb);
