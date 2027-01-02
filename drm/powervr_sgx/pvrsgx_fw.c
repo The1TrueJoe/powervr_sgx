@@ -1023,7 +1023,8 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	for (u32 i = 0; i < fam->num_init_regs; i++) {
 		u32 val = fam->init_regs[i].val;
 
-		if (probe_a74 && fam->core == PVRSGX_CORE_SGX530 &&
+		if (probe_a74 && (fam->core == PVRSGX_CORE_SGX530 ||
+				  fam->core == PVRSGX_CORE_SGX535) &&
 		    fam->init_regs[i].reg == 0xa74) {
 			drm_warn(&sdev->base, "probe: 0xa74 = 0x%08x\n", probe_a74);
 			val = probe_a74;
@@ -1112,7 +1113,8 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	       et ? et->event_pds_enable |
 		    (fam->core == PVRSGX_CORE_SGX544 && !fam->mp && sgx544sc_render_event ?
 		     SGX544SC_EVENT_PDS_RENDER_END_FLAG : 0) :
-	       probe_530(sdev, probe_a58) ? probe_a58 : cr->event_pds_enable_all);
+	       probe_a58 && (fam->core == PVRSGX_CORE_SGX530 ||
+			     fam->core == PVRSGX_CORE_SGX535) ? probe_a58 : cr->event_pds_enable_all);
 	if (fam->core == PVRSGX_CORE_SGX544 && fam->mp)
 		sgx_wr(sdev, SGX544_CR_MASTER_EVENT_PDS_ENABLE,
 		       pvrsgx_fw_master_events(sdev->fw.features));
