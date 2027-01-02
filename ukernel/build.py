@@ -84,7 +84,8 @@ def program(core="sgx545", env=None):
     if not os.path.isfile(core_file(core)):
         raise UsseError(f"unknown core {core!r} (no cores/{core}/core.usasm)")
     p = asm.assemble(SOURCE, defines=defines(env), prelude=[core_file(core)])
-    bank = p.symbols.get("TEMP_BANK", "r")
+    # UK_TEMP_BANK (bring-up): the working registers' bank in place of the core's
+    bank = (env if env is not None else os.environ).get("UK_TEMP_BANK") or p.symbols.get("TEMP_BANK", "r")
     if bank != "r":                             # the working registers r<n> in another bank
         for it in p.items:
             if it.text:

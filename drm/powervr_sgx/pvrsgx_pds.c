@@ -91,7 +91,7 @@ struct pvrsgx_pds pvrsgx_pds_prog(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf
 static unsigned int probe_edm_doutu[3];
 static int probe_edm_doutu_n;
 module_param_array(probe_edm_doutu, uint, &probe_edm_doutu_n, 0444);
-MODULE_PARM_DESC(probe_edm_doutu, "Bring-up (SGX530, edm_init): EDM launch DOUTU words 0-2, 0 keeps the default (default none)");
+MODULE_PARM_DESC(probe_edm_doutu, "Bring-up (SGX530, SGX535, edm_init): EDM launch DOUTU words 0-2, 0 keeps the default (default none)");
 
 /*
  * The EDM launch's DOUTU words: code base 15 | bit 21 (data-master 3, the EDM
@@ -142,7 +142,8 @@ void pvrsgx_pds_entry(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b, u32 e)
 		p.w[pvrsgx_pds_ds_word(PDS_D0(0), il)] = PDS_EDM_LAUNCH_DOUTU0_VAL;
 		p.w[pvrsgx_pds_ds_word(PDS_D0(1), il)] = PDS_EDM_LAUNCH_DOUTU1_VAL;
 		p.w[pvrsgx_pds_ds_word(PDS_D1(0), il)] = PDS_EDM_LAUNCH_DOUTU2_VAL;
-		for (int i = 0; sdev->family->core == PVRSGX_CORE_SGX530 &&
+		for (int i = 0; (sdev->family->core == PVRSGX_CORE_SGX530 ||
+				 sdev->family->core == PVRSGX_CORE_SGX535) &&
 		     i < probe_edm_doutu_n; i++) {
 			static const unsigned int r[3] = { PDS_D0(0), PDS_D0(1), PDS_D1(0) };
 
