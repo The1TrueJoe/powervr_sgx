@@ -134,6 +134,9 @@
         .default UK530_W3_REG, 0
         .default UK530_W3_VAL, 0
         .default UK530_D363C, 3          ; the 3D start's 0x63c (bring-up; 3 = as the SGX545)
+; TA_KICK_LAST: the event task starts the TA as its last act (k_ta advances the
+; kernel CCB first); a core whose working registers the vertex tasks can overwrite
+        .default TA_KICK_LAST, 0
 ; UK530_POKE: rows of (register byte offset, value) written after the TA soft
 ; reset. build.py makes it from UK530_POKE=reg:val,...
         .ifndef UK530_POKE

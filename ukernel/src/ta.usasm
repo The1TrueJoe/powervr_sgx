@@ -616,12 +616,14 @@ k2log_done:
         ; while it runs is deferred, not dispatched on top of it.
         limm r5, #1
         st_sa SA_SELF, SC_TAFLIGHT, 5            ; TA in flight
-        .if UK530_KICKVAL != 1
-            limm r5, #UK530_KICKVAL
-        .endif
-        str #CR_TA_KICK/4, r5
-        .if UK530_KICK2
+        .if !TA_KICK_LAST                        ; else k_ta starts it, after the CCB advance
+            .if UK530_KICKVAL != 1
+                limm r5, #UK530_KICKVAL
+            .endif
             str #CR_TA_KICK/4, r5
+            .if UK530_KICK2
+                str #CR_TA_KICK/4, r5
+            .endif
         .endif
         .if FRAMEPROF
             ld.a.d r4, r17, #FP_TICK [moe]       ; frameprof: TA kick
