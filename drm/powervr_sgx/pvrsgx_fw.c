@@ -229,9 +229,9 @@ MODULE_PARM_DESC(probe_clkgate, "Bring-up (SGX530): CLKGATECTL value at start in
 /* Bring-up probe (SGX530): the EDM launch's event PDS data and info words (0 = the default). */
 static unsigned int probe_edm_data, probe_edm_info;
 module_param(probe_edm_data, uint, 0444);
-MODULE_PARM_DESC(probe_edm_data, "Bring-up (SGX530, edm_init): event PDS data word instead of 3 (default 0, off)");
+MODULE_PARM_DESC(probe_edm_data, "Bring-up (SGX530, SGX535, edm_init): event PDS data word instead of 3 (default 0, off)");
 module_param(probe_edm_info, uint, 0444);
-MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, edm_init): event PDS info word instead of 0x13d01 (default 0, off)");
+MODULE_PARM_DESC(probe_edm_info, "Bring-up (SGX530, SGX535, edm_init): event PDS info word instead of 0x13d01 (default 0, off)");
 
 /*
  * Bring-up probe (SGX530, SGX531, SGX544): extra init writes, reg,value pairs,
@@ -350,6 +350,13 @@ void pvrsgx_probe_init_late(struct pvrsgx_device *sdev)
 static bool probe_530(struct pvrsgx_device *sdev, unsigned int v)
 {
 	return v && sdev->family->core == PVRSGX_CORE_SGX530;
+}
+
+/* As probe_530, on the SGX530 or the SGX535. */
+static bool probe_530_535(struct pvrsgx_device *sdev, unsigned int v)
+{
+	return v && (sdev->family->core == PVRSGX_CORE_SGX530 ||
+		     sdev->family->core == PVRSGX_CORE_SGX535);
 }
 
 static u32 *fw_words(struct pvrsgx_device *sdev, enum pvrsgx_fw_buf b)
@@ -1088,11 +1095,11 @@ static int init_script_part2(struct pvrsgx_device *sdev)
 	if (pvrsgx_core_edm_launch(fam)) {
 		/* §9 event-control words for the EDM launch (edm-path.md §2). */
 		sgx_wr(sdev, cr->event_pds_data0,
-		       probe_530(sdev,
-				 probe_edm_data) ? probe_edm_data : fam->event_pds_data[0]);
+		       probe_530_535(sdev,
+				     probe_edm_data) ? probe_edm_data : fam->event_pds_data[0]);
 		sgx_wr(sdev, cr->event_pds_data1,
-		       probe_530(sdev,
-				 probe_edm_info) ? probe_edm_info : fam->event_pds_data[1]);
+		       probe_530_535(sdev,
+				     probe_edm_info) ? probe_edm_info : fam->event_pds_data[1]);
 	} else if (et) {
 		/* The SGX544's, in core 0's bank: the values the stage-4 task ran with. */
 		sgx_wr(sdev, ev + cr->event_pds_data0, et->event_pds_data0);
