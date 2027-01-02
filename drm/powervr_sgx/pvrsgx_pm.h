@@ -27,4 +27,12 @@ static inline void pvrsgx_power_init(struct pvrsgx_device *sdev) { }
 static inline void pvrsgx_power_fini(struct pvrsgx_device *sdev) { }
 #endif
 
+#if IS_ENABLED(CONFIG_PM) && IS_ENABLED(CONFIG_PM_DEVFREQ)
+int pvrsgx_devfreq_init(struct pvrsgx_device *sdev);
+void pvrsgx_devfreq_fini(struct pvrsgx_device *sdev);
+#else
+static inline int pvrsgx_devfreq_init(struct pvrsgx_device *sdev) { return 0; }
+static inline void pvrsgx_devfreq_fini(struct pvrsgx_device *sdev) { }
+#endif
+
 #endif /* PVRSGX_PM_H */

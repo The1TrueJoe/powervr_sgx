@@ -48,6 +48,7 @@ enum pvrsgx_krange {
 };
 
 struct clk_bulk_data;
+struct devfreq;
 struct firmware;
 struct pvrsgx_core_info;
 struct reset_control;
@@ -227,6 +228,13 @@ struct pvrsgx_device {
 		bool on;
 	} soc;
 
+	/** @devfreq: Picks the core clock's rate (pvrsgx_devfreq_init()), or NULL. */
+	struct devfreq *devfreq;
+	/** @cap_work: Recheck a frequency limit after a failed downclock. */
+	struct delayed_work cap_work;
+	/** @cap_retries: Delayed retries queued for the current limit. */
+	unsigned int cap_retries;
+
 	/** @part: This board's part: its window's place and its power. */
 	const struct pvrsgx_part *part;
 	/** @family: The core the bus says is there, set before the probe reads a register. */
@@ -267,9 +275,9 @@ struct pvrsgx_device {
 	/** @uk_lockups: The microkernel's lockup count, as last reported. */
 	u32 uk_lockups;
 	/**
-	 * @powered: The SGX is clocked and its registers may be read. Off between
-	 * a stop and the next start: a read of an unclocked CE5300 block can hang
-	 * the bus, and the interrupt line is shared.
+	 * @powered: The shared IRQ handler can access SGX registers. Clear before
+	 * draining the handlers for a clock change or power-off. A read with
+	 * the clock stopped can hang the bus.
 	 */
 	bool powered;
 	/** @fw_started: The microkernel has run since load; later starts are restarts. */
@@ -284,14 +292,16 @@ struct pvrsgx_device {
 	bool probe_init_pending;
 	/** @fw_gen: Restarts (resets and runtime resumes) since load. */
 	u32 fw_gen;
-	/** @lost: Firmware failed to restart; every job fails with -EIO. */
+	/** @lost: The GPU could not restart; every job fails with -EIO. */
 	bool lost;
 	/**
 	 * @reset_lock: Serializes a GPU reset, from stopping the scheduler to
 	 * starting it, with unbind, system sleep and the fault check.
 	 */
 	struct mutex reset_lock;
-	/** @quiesced: System sleep holds the GPU; a timeout then finds no hang. */
+	/** @pm_lock: One owner of the scheduler drain across sleep and devfreq. */
+	struct mutex pm_lock;
+	/** @quiesced: The GPU has drained; a timeout then finds no hang. */
 	bool quiesced;
 	/** @faulted: The BIF reported a page fault; the running job ends with -EFAULT. */
 	bool faulted;

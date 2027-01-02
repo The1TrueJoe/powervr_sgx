@@ -49,7 +49,9 @@ static int status_show(struct seq_file *m, void *unused)
 	/* -EINVAL: runtime PM is off and the device always on. */
 	awake = pm_runtime_get_if_active(sdev->base.dev);
 	seq_buf_init(&sb, buf, SZ_4K);
+	mutex_lock(&sdev->reset_lock);
 	pvrsgx_dump_status(&sb, sdev, awake > 0 || awake == -EINVAL);
+	mutex_unlock(&sdev->reset_lock);
 	if (awake > 0)
 		pm_runtime_put(sdev->base.dev);
 	drm_dev_exit(idx);
@@ -145,13 +147,9 @@ static int inval_probe_show(struct seq_file *m, void *unused)
 
 	if (!pvrsgx_inval_probe)
 		return -EPERM;
-	if (!drm_dev_enter(entry->dev, &idx))
-		return -ENODEV;
-	ret = pm_runtime_resume_and_get(sdev->base.dev);
-	if (ret < 0) {
-		drm_dev_exit(idx);
+	ret = pvrsgx_debugfs_hw_get(sdev, &idx);
+	if (ret)
 		return ret;
-	}
 	seq_printf(m, "start: CLKGATESTATUS 0x%08x EVENT_STATUS 0x%08x EVENT_STATUS2 0x%08x\n",
 		   sgx_rd(sdev, cr->clkgatestatus), sgx_rd(sdev, SGX_CR_EVENT_STATUS),
 		   sgx_rd(sdev, SGX_CR_EVENT_STATUS2));
@@ -183,14 +181,13 @@ static int inval_probe_show(struct seq_file *m, void *unused)
 			seq_printf(m, "  0x138 0x%08x", sgx_rd(sdev, 0x138));
 		seq_puts(m, "\n");
 	}
-	pm_runtime_put(sdev->base.dev);
-	drm_dev_exit(idx);
+	pvrsgx_debugfs_hw_put(sdev, idx);
 	return 0;
 }
 
 /*
- * Bring-up (a hw_only core): wake the GPU and hold it awake, serialized with
- * resets and the other bring-up files, or say why not.
+ * Bring-up: wake the GPU and hold it awake, serialized with resets and the
+ * other bring-up files, or say why not.
  */
 int pvrsgx_debugfs_hw_get(struct pvrsgx_device *sdev, int *idx)
 {

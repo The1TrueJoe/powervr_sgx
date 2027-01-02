@@ -47,6 +47,7 @@ config DRM_POWERVR_SGX_GMA500
 config DRM_POWERVR_SGX_OF
 	bool "SGX on device tree SoCs (TI OMAP3630 and OMAP4470, Allwinner A31)"
 	depends on DRM_POWERVR_SGX && OF
+	select DEVFREQ_GOV_PERFORMANCE if PM_DEVFREQ
 	help
 	  Bind to an SGX described by the img,powervr-sgx device tree
 	  binding. Only parts whose GPU node sits in a ti-sysc module, which
@@ -71,6 +72,9 @@ config DRM_POWERVR_SGX_OF
 	  The SGX531 of the MediaTek MT8377 is in bring-up and left alone
 	  unless powervr_sgx.sgx531=1 and powervr_sgx.allow_unisolated=1
 	  ask for it.
+
+	  With PM_DEVFREQ, a GPU node with an operating point table gets
+	  frequency scaling, and is a cooling device if it has cooling cells.
 
 	  Say N unless this kernel is for such an SoC.
 
