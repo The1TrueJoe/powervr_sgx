@@ -625,7 +625,10 @@ int sgx_dev_open_fd(struct sgx_dev *d, int fd)
 	    (e = xioctl(d->fd, DRM_IOCTL_POWERVR_SGX_DEV_QUERY, &ql)) ||
 	    (e = xioctl(d->fd, DRM_IOCTL_POWERVR_SGX_CREATE_VM_CONTEXT, &vm)))
 		return e;
-	d->sgx531 = (gpu.core_id >> 16) == 0x0116;
+	/* SGXGEN_NATIVE: the SGX535 on the SGX531's native frame (bring-up, with
+	 * powervr_sgx.sgx535_native=1) */
+	d->native535 = (gpu.core_id >> 16) == 0x0113 && getenv("SGXGEN_NATIVE");
+	d->sgx531 = (gpu.core_id >> 16) == 0x0116 || d->native535;
 	usse_window_log2 = h[DRM_POWERVR_SGX_HEAP_USSE_PIXEL].usse_window_log2;
 	doutu_offset_bytes = !!(lim.caps & DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES);
 	if (usse_window_log2 != 19 || doutu_offset_bytes)
@@ -733,9 +736,10 @@ static void programs531(struct sgx_ctx *c)
 	c->clear_vs = usse_load(c, &usse_vertex_531, 1);
 	c->copy_fs = usse_load(c, &usse_color_531, 0);
 	c->pe_ptoff = usse_load(c, &usse_ptoff_531, 0);
-	c->pe_emit = usse_load(c, &usse_eot_531, 0);
+	/* the SGX535's end of tile: its host-tiled frames' (sgx535.md) */
+	c->pe_emit = usse_load(c, c->dev->native535 ? &usse_eot_535 : &usse_eot_531, 0);
 	c->empty_state = pds_secondary(&c->pds_vtx, 0, 0, doutu_w0(c, c->empty_v, 1, 0), 0, &c->empty_rows);
-	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, NULL);
+	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, &c->empty_p_rows);
 	/* One packed color iterator, one row. */
 	pds_d0(&p, 0, doutu_w0(c, c->copy_fs, 0, 0) | 0x80000);
 	pds_d1(&p, 0, 0x20);
@@ -743,7 +747,7 @@ static void programs531(struct sgx_ctx *c)
 	CODE(&p, MOVS(MV, 0, 0, 0, 1, 2, 3, DOUTU));
 	CODE(&p, MOVS(MV, 1, 0, 3, 0, 1, 1, DOUTI));
 	CODE(&p, HALT);
-	c->clear_pds = pds_emit(&c->pds_pix, &p, NULL);
+	c->clear_pds = pds_emit(&c->pds_pix, &p, &c->clear_rows);
 }
 
 struct sgx_ctx *sgx_ctx_create(struct sgx_dev *d)
@@ -907,10 +911,10 @@ struct sgx_ctx *sgx_ctx_create(struct sgx_dev *d)
 	}
 
 	/* pixel programs shared by every object without inputs, and the clear's */
-	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, NULL);
+	c->pds_empty_p = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, c->empty_p, 0, 0), 0, &c->empty_p_rows);
 	/* DOUTI: iterate the color (source 0x20 at b11), 4 components, plain iteration, last [D] */
 	c->clear_pds = pds_pixel(c, doutu_w0(c, c->copy_fs, 0, 0), 0x01000004,
-				 0x20u << 11 | 3u << 22 | 1u << 24 | 1u << 29, NULL);
+				 0x20u << 11 | 3u << 22 | 1u << 24 | 1u << 29, &c->clear_rows);
 
 	/* identity index buffer: glDrawArrays draws through it (STATE.md section 2) */
 	p = ring_alloc(&c->gen, 1024 * 2, 4);
@@ -1008,7 +1012,7 @@ static uint32_t pixel_event(struct sgx_ctx *c, uint32_t eot, uint32_t *rows)
 	if (native) {
 		/* As for a transfer, DMA five PBE words and construct DOUTU
 		 * word 2 from the tile address and the end-of-render bit. */
-		pds_d0(&p, 4, 0x07f7f800);
+		pds_d0(&p, 4, c->dev->native535 ? 0x07fff800 : 0x07f7f800);
 		pds_d0(&p, 5, 0x08000000);
 		pds_d0(&p, 6, eot);
 		pds_d0(&p, 7, 0x80000004);
@@ -1080,7 +1084,7 @@ static void background(struct sgx_ctx *c, struct sgx_surface *s)
 	CODE(&p, MOVS(MV, 2, 1, 2, 3, 0, 1, DOUTT));
 	CODE(&p, HALT);
 	va = pds_emit(&c->pds_pix, &p, &rows);
-	s->bg_pds[0] = pds_word(c, c->pds_empty_p, 1);
+	s->bg_pds[0] = pds_word(c, c->pds_empty_p, c->empty_p_rows);
 	s->bg_pds[1] = 0x00030001;		/* [G] */
 	s->bg_pds[2] = pds_word(c, va, rows);
 
@@ -1120,12 +1124,18 @@ static struct sgx_surface *surface_finish(struct sgx_ctx *c, struct sgx_surface 
 		uint32_t bg = usse_load(c, &usse_bg_531, 0);
 
 		/* A conspicuous background, distinct from the drawn clear. */
-		s->bg_pds[0] = pds_word(c, c->pds_empty_p, 1);
-		s->bg_pds[2] = pds_word(c, pds_secondary(&c->pds_pix, 0, 0,
-					    doutu_w0(c, bg, 0, 0), 0, NULL), 1);
+		s->bg_pds[0] = pds_word(c, c->pds_empty_p, c->empty_p_rows);
+		uint32_t bg_rows, bg_va = pds_secondary(&c->pds_pix, 0, 0, doutu_w0(c, bg, 0, 0), 0,
+							&bg_rows);
+
+		s->bg_pds[2] = pds_word(c, bg_va, bg_rows);
 		data.p[0] = 0;
 		data.p[1] = (s->h - 1) << 12 | (s->w - 1);
 		data.p[2] = 0x8000;
+		if (c->dev->native535) {	/* the SGX545's form, the pitch in word 2 */
+			data.p[1] = (s->h - 1) << 16 | (s->w - 1);
+			data.p[2] = ((s->stride - 1) >> 1) << 16 | 0x8000;
+		}
 		data.p[3] = s->color.va;
 		data.p[4] = (s->stride - 1) >> 1;
 		s->eot = c->pe_emit;
@@ -1362,7 +1372,8 @@ static void vdm(struct sgx_ctx *c, uint32_t w)
  * SGXGEN_VDM_REL selects the 530 form (bring-up knob). */
 static uint32_t vdm_pds(struct sgx_ctx *c, uint32_t va)
 {
-	if (c->dev->sgx531 || getenv("SGXGEN_VDM_REL"))
+	/* The SGX535 takes it absolute: relative, its PDS fetch faults (sgx535.md, "TA") */
+	if ((c->dev->sgx531 && !c->dev->native535) || getenv("SGXGEN_VDM_REL"))
 		va -= c->dev->heap_base[H_PDSPIXEL];
 	return va >> 4;
 }
@@ -1606,7 +1617,11 @@ static void solid531(struct sgx_ctx *c, uint32_t vb)
 	struct sgx_surface *s = c->fb;
 	uint32_t state[] = {
 		0xd4c3, 0x01d00200, 0xf0,
-		pds_word(c, c->pds_empty_p, 1), 0x20030001, pds_word(c, c->clear_pds, 1),
+		pds_word(c, c->pds_empty_p, c->empty_p_rows),
+		/* the SGX535: its host path's PDSTASK 2 and b15, or frames of more
+		 * than one tile stall or fault (sgx535.md) */
+		c->dev->native535 ? 0x04038001 : 0x20030001,
+		pds_word(c, c->clear_pds, c->clear_rows),
 		0x80000000 | ((s->w - 1) >> 4), (s->h - 1) >> 4,
 		0x08001800, 0x00010000, 0, 0,
 	};
@@ -1678,7 +1693,7 @@ void sgx_clear(struct sgx_ctx *c, const float rgba[4], float depth)
 	blk[0] = 0x1 | 0x2 | 0x40 | 0x80 | 0x400 | 0x1000 | 0x4000 | 0x8000;
 	blk[1] = depth == 1.0f ? 0x01d00200 : 0x01c00200;	/* always; depth write only for a depth clear */
 	blk[2] = 0xf << 4;					/* ISPB: color mask */
-	blk[3] = pds_word(c, c->pds_empty_p, 1);
+	blk[3] = pds_word(c, c->pds_empty_p, c->empty_p_rows);
 	blk[4] = 0x00030001;					/* [G] */
 	blk[5] = pds_word(c, c->clear_pds, 2);
 	blk[6] = 0x80000000 | 0 << 16 | (s->rt.xt - 1);		/* region clip: whole surface, in tiles */
@@ -1859,8 +1874,11 @@ static uint32_t vdm_end(struct sgx_ctx *c)
 	uint32_t at = c->vdm.bo.va + c->vdm.used;
 
 	if (c->dev->sgx531) {
-		vdm(c, 0x40000000 | vdm_pds(c, c->empty_state));
-		vdm(c, c->empty_rows << 26 | 0xe100);
+		/* not on the SGX535: with the empty secondary update the 3D writes nothing */
+		if (!c->dev->native535) {
+			vdm(c, 0x40000000 | vdm_pds(c, c->empty_state));
+			vdm(c, c->empty_rows << 26 | 0xe100);
+		}
 		close531(c, 0);
 		close531(c, 1);
 		vdm(c, 0xc0000000);
