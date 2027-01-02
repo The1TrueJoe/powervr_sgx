@@ -20,7 +20,9 @@
         .endm
 
         .macro phas
+        .if !NO_PHAS                             ; NO_PHAS (bring-up): a program starts at its first instruction
         phas.i #0, #0 [wait=7]
+        .endif
         .endm
 
 ; r<reg> += 1 over all 32 bits. imae truncates its multiplicands to 16 bits,

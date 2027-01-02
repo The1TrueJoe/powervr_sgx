@@ -58,6 +58,8 @@
 ; 0x38 = EVENT_STATUS2, 0x39 = 0x008 CLKGATESTATUS, 0x3a = stage counters (byte each:
 ; do_ta/ta_finished/do_3d/render_done), 0x3b = tick counter.
         .default WAIT_LOG, 0
+; NO_PHAS (UK_NOPHAS=1, bring-up): no phase word at the event entry
+        .default NO_PHAS, 0
 ; Frame profile: UK_FRAMEPROF=1 stamps the EDM tick counter at the four render
 ; phases so the host can split a frame into TA (vertex) vs 3D (pixel). The counter (ctlblk 0x3b) increments on
 ; every EDM timer tick (~1 kHz keep-alive = ~1 ms); each phase copies it to its own ctlblk word, host-readable
