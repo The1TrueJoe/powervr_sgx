@@ -151,6 +151,9 @@ jobs:
           W() { n=$1; shift; env "$@" python3 ukernel/build.py sgx530 $RUNNER_TEMP/img/sgx530-$n.img $RUNNER_TEMP/img/sgx530-$n.json; }
           for v in 1 2 3 4; do W blk$v UK530_BLOCKS=$v; done
           W blk UK530_BLOCKS=4
+          W sel1 UK530_W1_REG=0x664 UK530_W1_VAL=1
+          W sel2 UK530_W1_REG=0x664 UK530_W1_VAL=2
+          W sel3 UK530_W1_REG=0x664 UK530_W1_VAL=3
           W hn1 UK530_HDRNUM=1
           W hn2 UK530_HDRNUM=2
           # never the USE (0x10): it faulted and the board rebooted
