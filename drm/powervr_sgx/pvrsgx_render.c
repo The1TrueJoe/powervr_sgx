@@ -788,7 +788,9 @@ static void rtds_init(struct pvrsgx_rt_dataset *s)
 		b[5] = f32_one();
 		b[8] = f32_one();
 		if (s->ctx->sdev->family->core == PVRSGX_CORE_SGX531) {
-			/* Three XY/Z pairs. X is high, in sixteenths from 0x4000. */
+			/* Three XY/Z pairs. X is high, in sixteenths from 0x4000. It is 16 bits
+			 * wide, so this holds for widths under 3072.
+			 */
 			b[9] = 2;
 			b[11] = 0x40004000;
 			b[12] = f32_one();
@@ -798,6 +800,7 @@ static void rtds_init(struct pvrsgx_rt_dataset *s)
 			b[16] = f32_one();
 			continue;
 		}
+		/* Background object: screen-space vertices, fixed point offset by 0x1000. */
 		b[10] = 0x202;
 		b[15] = 0x100000;
 		b[16] = 0x1000;

@@ -171,8 +171,7 @@ zls_target(struct sgx_context *ctx, struct sgx_resource *zs, uint32_t w,
          sgxws_bo_free(screen->dev, &ctx->ms_zls);
       }
       if (!sgxws_bo_valid(&ctx->ms_zls)) {
-         if (sgxws_bo_alloc(screen->dev, &ctx->ms_zls, SGXWS_MEM_ZLS, bytes,
-                            0x1000))
+         if (sgxws_bo_alloc(screen->dev, &ctx->ms_zls, SGXWS_MEM_ZLS, bytes, 0x1000))
             return false;
          ctx->ms_zls_bytes = bytes;
       }
@@ -5092,12 +5091,13 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
    struct sgx_screen *screen = sgx_screen(pctx->screen);
    struct sgxws_state st;
    struct sgxws_draw d = {0};
-   struct sgxws_prog fsp;
    struct sgxws_blend epi = {0};
    const struct sgxws_blend *blend = NULL;
    uint32_t query_va = 0;
-   uint32_t fsc[SGXWS_FS_UNIFORM_DWORDS] = {0}, vsc[SGX_MAX_CONSTS] = {0};
-   uint32_t fsk[9 + SGX_MAX_CONSTS] = {0}, tex[PIPE_MAX_SAMPLERS][4];
+   /* (vsc and fsk zeroed only as far as the winsys reads them: 2 KB a draw
+    * otherwise) */
+   uint32_t fsc[SGXWS_FS_UNIFORM_DWORDS] = {0}, vsc[SGX_MAX_CONSTS];
+   uint32_t fsk[9 + SGX_MAX_CONSTS], tex[PIPE_MAX_SAMPLERS][4];
    const void *indices = NULL;
    struct fetch f[PIPE_MAX_ATTRIBS];
    unsigned n_fetch = 1, vertex_dwords = 0;
@@ -5344,6 +5344,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
             ctx->xfb_base[b] = ctx->xfb_scratch.va;
          xfb_idle = true;
       }
+      memset(vsc, 0, MIN2(vs->prog.const_dwords, ARRAY_SIZE(vsc)) * 4);
       if (vs->mem_dwords)
          mem_consts(ctx, MESA_SHADER_VERTEX, vs, vsc, 0, &d.vs_mem);
       else
@@ -5407,14 +5408,31 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
        * positions word, one more register (sgxws_fs_feedback) */
       bool ms4 = fs->discard_pa >= 0 && sgx_frame_samples(ctx) > 1;
 
-      fsp = fs->prog;
+      const struct sgxws_prog *fsp = &fs->prog;
+      struct sgxws_prog *fspc = &ctx->fs_draw;
+
+      /* a query and a blend constant come with a blend */
+      if (blend || ms4 || (fs->uses_front_face && fsp->sec_dwords < 9)) {
+         /* (copied whole only for another program: the words a draw
+          * changes from its own) */
+         if (!fs->id || ctx->fs_draw_id != fs->id) {
+            *fspc = fs->prog;
+            ctx->fs_draw_id = fs->id;
+         } else {
+            fspc->code = fs->prog.code;
+            fspc->pa_dwords = fs->prog.pa_dwords;
+            fspc->sec_dwords = fs->prog.sec_dwords;
+            fspc->temps = fs->prog.temps;
+         }
+         fsp = fspc;
+      }
       if (blend || ms4) {
-         fsp.code = sgx_fs_program(ctx, fs, blend, ms4, NULL);
-         if (!fsp.code)
+         fspc->code = sgx_fs_program(ctx, fs, blend, ms4, NULL);
+         if (!fspc->code)
             SKIP("no blend or 4x variant of the fragment program");
       }
       if (ms4)
-         fsp.pa_dwords = MAX2(fsp.pa_dwords, (unsigned)fs->discard_pa + 4);
+         fspc->pa_dwords = MAX2(fspc->pa_dwords, (unsigned)fs->discard_pa + 4);
       /* pass type: a blend 1; discard 4, or 2 with a blend; a depthf
        * (gl_FragDepth) 5 (ISA.md, H10).  A program that reads the tile
        * (an sRGB blend) is a blend: o0 holds the tile's color only in a
@@ -5428,13 +5446,15 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
       /* counted in submission order, as a translucent object is shaded */
       if (query_va && !st.pass_type)
          st.pass_type = 1;
-      d.fs = &fsp;
+      d.fs = fsp;
       if (!d.ubos) {
          ctx->n_draw_ubos = 0;
          d.ubos = ctx->draw_ubos;
          ctx->n_draw_tbos = 0;
          ctx->tbo_failed = false;
       }
+      /* (the words the winsys reads: sec_dwords, 9 at least below) */
+      memset(fsk, 0, MIN2(MAX2(fsp->sec_dwords, 9), ARRAY_SIZE(fsk)) * 4);
       if (fs->mem_dwords)
          mem_consts(ctx, MESA_SHADER_FRAGMENT, fs, fsk, 9, &d.fs_mem);
       else
@@ -5449,17 +5469,18 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          fsk[SGXWS_BLEND_CONST_SA] =
             float_to_ubyte(c[3]) << 24 | float_to_ubyte(c[0]) << 16 |
             float_to_ubyte(c[1]) << 8 | float_to_ubyte(c[2]);
-         fsp.sec_dwords = MAX2(fsp.sec_dwords, 9);
-         fsp.temps = MAX2(fsp.temps, 2);
+         fspc->sec_dwords = MAX2(fspc->sec_dwords, 9);
+         fspc->temps = MAX2(fspc->temps, 2);
       }
       if (query_va) {
          fsk[SGXWS_VISIBLE_SA] = query_va;
-         fsp.sec_dwords = MAX2(fsp.sec_dwords, 9);
+         fspc->sec_dwords = MAX2(fspc->sec_dwords, 9);
       }
       if (fs->uses_front_face) {
          fsk[SGX_SA_FRONT] =
             !(ctx->rasterizer && ctx->rasterizer->base.front_ccw);
-         fsp.sec_dwords = MAX2(fsp.sec_dwords, 9);
+         if (fsp->sec_dwords < 9)
+            fspc->sec_dwords = 9;
       }
       /* a discard's visibility test (atst8 and pcoeff read sa3, sa4; ISA.md
        * "Phases, visibility feedback and discard"): sa3 = 0xe000 | ISPA's depth
@@ -5475,9 +5496,9 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
          return;
       d.fs_consts = fsk;
       if (sgx_drv_debug & SGX_DEBUG_DRAW) {
-         fprintf(stderr, "  fs SA block: %u dwords, %u temps:", fsp.sec_dwords,
-                 fsp.temps);
-         for (unsigned i = 0; i < fsp.sec_dwords; i++)
+         fprintf(stderr, "  fs SA block: %u dwords, %u temps:", fsp->sec_dwords,
+                 fsp->temps);
+         for (unsigned i = 0; i < fsp->sec_dwords; i++)
             fprintf(stderr, " %08x", fsk[i]);
          fprintf(stderr, "\n");
       }

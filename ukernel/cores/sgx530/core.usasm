@@ -134,6 +134,12 @@
         .endtable
         .table TA_RT
         .endtable
+; UK530_VAR=tabase: BIF_TA_REQ_BASE (0xc90) before the free-list load, as the SGX531 (bring-up).
+        .ifdef UK530_TABASE
+        .table TA_BASE
+            0xc90, 0x9d
+        .endtable
+        .endif
         .table TA_ZERO
             0x230
             0x234

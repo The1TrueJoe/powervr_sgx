@@ -77,6 +77,8 @@ struct sgxws_dev {
    uint8_t usse_window_log2;      /* each code base's window (the pixel heap's) */
    bool doutu_offset_bytes;       /* a DOUTU's code offset is in bytes */
    int verbose;
+   struct sgxws_ctx *ht_ctx; /* the host-tiled context, whose idle parameter buffers
+                              * sgxws_bo_alloc_heap may release */
    bool flush_rt; /* sgxws_dev_options */
    unsigned frame_gap_us;
    bool state_always; /* every draw its own programs and TA state */
@@ -429,6 +431,9 @@ int sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
 /* with the attributes: the buffer's memory is one contiguous range, as a display without
  * an IOMMU scans out (SGXWS_MEM_SCANOUT); the winsys's own bit, not the hardware's */
 #define SGXWS_ATTRIBS_CONTIGUOUS_FLAG (1u << 30)
+/* Allocate from the top of the VA range. The host tiler's aligned
+ * parameter buffers grow from the opposite end to ordinary resources. */
+#define SGXWS_ALLOC_HIGH (1u << 29)
 /* a full heap the caller recovers from: not logged */
 #define SGXWS_ALLOC_RECOVERS (1u << 31)
 
@@ -448,10 +453,12 @@ bool sgxws_code_ready(struct sgxws_ctx *c, bool vertex, uint32_t bytes);
 /* bytes of the PDS pixel ring for this frame: the device address, the CPU's in *cpu */
 uint32_t sgxws_pds_pix_alloc(struct sgxws_ctx *c, uint32_t bytes, uint32_t **cpu);
 
+
 /* host-tiled frames (sgx_frame530.c) */
 int sgxws_ht_init(struct sgxws_ctx *c);
 void sgxws_ht_fini(struct sgxws_ctx *c);
 void sgxws_ht_begin(struct sgxws_ctx *c);
+bool sgxws_ht_trim(struct sgxws_ctx *c);
 void sgxws_ht_clear(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
                     bool write_depth, int stencil);
 int sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j);
