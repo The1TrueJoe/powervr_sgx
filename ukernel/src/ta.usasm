@@ -322,7 +322,9 @@ skip_bif_invaldc:
         wdf
         test.xor.eq p0, r5, r11                  ; same PB already loaded -> skip the reload
         (p0) ba skip_pb_fl
-        program 9, TA_BASE
+        .if UK530_TABASE || MISC_CORE != 530
+            program 9, TA_BASE                   ; request base first, as the SGX531
+        .endif
         program 11, TA_PB
         .if !UK530_NOFL
             dpm_freelist 3, CR_DPM_TA_FL, 0x1    ; load the TA free list before the kick

@@ -1,7 +1,7 @@
 # Copyright © 2026 Joseph Telaak
 # SPDX-License-Identifier: MIT
 
-# The USSE1 backend (SGX530, SGX535, SGX545): selection, register
+# The USSE1 backend (SGX530, SGX531, SGX535, SGX545): selection, register
 # allocation, encoding through ../../isa, and the fixed programs.
 files_sgx_usse1 = files(
   'sgx_compile.c',

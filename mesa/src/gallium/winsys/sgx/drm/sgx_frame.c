@@ -95,11 +95,23 @@ u8(float x)
 
 /* ------------------------------------------------------------------ memory */
 
+/* The host tiler's parameter buffers, which each slot keeps, take the general
+ * heap's addresses. When it is full the idle ones are released
+ * (sgxws_ht_trim) and the allocation is tried again. The caller holds the
+ * screen lock. */
 int
 sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
                     enum sgx_heap heap, uint32_t attribs, uint32_t size,
                     uint32_t align)
 {
+   if (heap == SGX_HEAP_GENERAL && d->ht_ctx) {
+      int e = d->kif->bo_alloc(d, bo, heap, attribs | SGXWS_ALLOC_RECOVERS, size, align);
+
+      if (e != -ENOMEM)
+         return e;
+      if (sgxws_ht_trim(d->ht_ctx) && d->verbose)
+         mesa_logi("sgx: trimmed idle parameter buffers for %#x bytes", size);
+   }
    return d->kif->bo_alloc(d, bo, heap, attribs, size, align);
 }
 
@@ -210,8 +222,14 @@ int
 sgxws_bo_import(struct sgxws_dev *d, struct sgxws_bo *bo, int dmabuf_fd,
                 uint32_t size)
 {
-   return d->kif->bo_import ? d->kif->bo_import(d, bo, dmabuf_fd, size)
-                            : -ENOTSUP;
+   if (!d->kif->bo_import)
+      return -ENOTSUP;
+   int e = d->kif->bo_import(d, bo, dmabuf_fd, size);
+
+   /* (its addresses may be the general heap's: sgxws_bo_alloc_heap) */
+   if (e == -ENOMEM && d->ht_ctx && sgxws_ht_trim(d->ht_ctx))
+      e = d->kif->bo_import(d, bo, dmabuf_fd, size);
+   return e;
 }
 
 int
@@ -804,6 +822,7 @@ enum enc_kind {
    ENC_ALU,
    ENC_SHIFT,
    ENC_DOUTD,
+   ENC_FLOW, /* TST and BRA */
    ENC_KINDS,
 };
 
@@ -1070,26 +1089,41 @@ pds_shl(struct sgx_pds_reg src, unsigned n, struct sgx_pds_reg dst)
    return pds_shift(SGX_PDS_OPC_SHL, src, n, dst);
 }
 
-/* p0 = src == 0 */
+/* p0 = src == 0, through the memo (a state block's program has two a draw) */
 static uint32_t
 pds_tst(struct sgx_pds_reg src)
 {
    bool ds1 = src.file == SGX_PDS_FILE_DS1;
-
-   return sgx_pds_encode(&(struct sgx_pds_instr){
+   const struct sgx_pds_instr in = {
       .opc = ds1 ? SGX_PDS_OPC_TST_S2 : SGX_PDS_OPC_TST,
       .cc = SGX_PDS_CC_ALWAYS,
       .src1 = ds1 ? (struct sgx_pds_reg){0} : src,
       .src2 = ds1 ? src : (struct sgx_pds_reg){0},
-   });
+   };
+   bool hit;
+   uint32_t *w = enc_word(ENC_FLOW, 1ull << 63 | reg_key(src), &hit);
+
+   if (!w)
+      return sgx_pds_encode(&in);
+   if (!hit)
+      *w = sgx_pds_encode(&in);
+   return *w;
 }
 
 static uint32_t
 pds_bra_p0(unsigned target)
 {
-   return sgx_pds_encode(&(struct sgx_pds_instr){.opc = SGX_PDS_OPC_BRA,
-                                                 .cc = SGX_PDS_CC_P0,
-                                                 .target = target});
+   const struct sgx_pds_instr in = {.opc = SGX_PDS_OPC_BRA,
+                                    .cc = SGX_PDS_CC_P0,
+                                    .target = target};
+   bool hit;
+   uint32_t *w = enc_word(ENC_FLOW, 1ull << 63 | 1ull << 62 | target, &hit);
+
+   if (!w)
+      return sgx_pds_encode(&in);
+   if (!hit)
+      *w = sgx_pds_encode(&in);
+   return *w;
 }
 
 /* every program ends in it: encoded once a thread (as pds_movs keeps its words) */
@@ -1104,9 +1138,20 @@ pds_halt(void)
    return w;
 }
 
+/* A program starts empty: only the counts set, as the words past them are
+ * never read (pds_d0 and pds_d1 zero the ones they skip, pds_emit pads the
+ * last row).  Not a zeroed struct: its 780 bytes a program, several a draw */
+static void
+pds_init(struct pds *p)
+{
+   p->n0 = p->n1 = p->nc = 0;
+}
+
 static void
 pds_d0(struct pds *p, unsigned i, uint32_t v)
 {
+   while (p->n0 < i)
+      p->ds0[p->n0++] = 0;
    p->ds0[i] = v;
    if (i + 1 > p->n0)
       p->n0 = i + 1;
@@ -1115,6 +1160,8 @@ pds_d0(struct pds *p, unsigned i, uint32_t v)
 static void
 pds_d1(struct pds *p, unsigned i, uint32_t v)
 {
+   while (p->n1 < i)
+      p->ds1[p->n1++] = 0;
    p->ds1[i] = v;
    if (i + 1 > p->n1)
       p->n1 = i + 1;
@@ -1147,10 +1194,10 @@ pds_emit(struct sgxws_ring *r, const struct pds *p, uint32_t *rows_out)
    m = ring_alloc(r, rows * 16 + p->nc * 4, PDS_ALIGN);
 
    for (uint32_t i = 0; i < rows; i++) {
-      m.p[4 * i + 0] = p->ds0[2 * i];
-      m.p[4 * i + 1] = p->ds0[2 * i + 1];
-      m.p[4 * i + 2] = p->ds1[2 * i];
-      m.p[4 * i + 3] = p->ds1[2 * i + 1];
+      m.p[4 * i + 0] = 2 * i < p->n0 ? p->ds0[2 * i] : 0;
+      m.p[4 * i + 1] = 2 * i + 1 < p->n0 ? p->ds0[2 * i + 1] : 0;
+      m.p[4 * i + 2] = 2 * i < p->n1 ? p->ds1[2 * i] : 0;
+      m.p[4 * i + 3] = 2 * i + 1 < p->n1 ? p->ds1[2 * i + 1] : 0;
    }
    memcpy(m.p + 4 * rows, p->code, p->nc * 4);
    if (rows_out)
@@ -1226,9 +1273,10 @@ pds_pixel(struct sgxws_ctx *c, uint32_t task_w0, uint32_t task_w1,
           const uint32_t *t3_clr, const uint32_t *t3_set, unsigned n_douti,
           const uint32_t (*tex)[4], uint32_t *rows)
 {
-   struct pds p = {0};
+   struct pds p;
    unsigned d0 = 1, d1 = 1;
 
+   pds_init(&p);
    pds_d0(&p, 0, task_w0);
    pds_d0(&p, 1, task_w1);
    pds_d1(&p, 0, 0);
@@ -1266,8 +1314,9 @@ static uint32_t
 pds_secondary(struct sgxws_ring *r, uint32_t src, uint32_t dma_ctrl,
               uint32_t task_w0, uint32_t task_w1, uint32_t *rows)
 {
-   struct pds p = {0};
+   struct pds p;
 
+   pds_init(&p);
    if (src) {
       pds_d0(&p, 0, src);
       pds_d0(&p, 1, dma_ctrl);
@@ -1323,9 +1372,10 @@ pds_dma_task(struct sgxws_ctx *c, struct sgxws_ring *r, uint32_t src,
              uint32_t *rows)
 {
    const uint32_t chunk = c->dev->core->dma_chunk_dwords;
-   struct pds p = {0};
+   struct pds p;
    unsigned row = 0;
 
+   pds_init(&p);
    for (uint32_t off = 0; off < dwords; off += chunk, row++) {
       uint32_t n = dwords - off < chunk ? dwords - off : chunk;
 
@@ -1504,9 +1554,10 @@ ctx_free(struct sgxws_ctx *c)
 static uint32_t
 terminate_prog(struct sgxws_ctx *c, uint32_t pa1)
 {
-   struct pds t = {0};
+   struct pds t;
    uint32_t rows;
 
+   pds_init(&t);
    pds_d0(&t, 0, 0x2000);
    pds_d0(&t, 1, sgx_pds_douta_ctrl(&(struct sgx_pds_douta){.reg = 0}));
    pds_d0(&t, 2, pa1);
@@ -1993,8 +2044,9 @@ static uint32_t
 pixel_event(struct sgxws_ctx *c, uint32_t eot, uint32_t *rows)
 {
    const struct sgx_pds_reg t1 = DS1(0x30), t0 = DS0(0x30);
-   struct pds p = {0};
+   struct pds p;
 
+   pds_init(&p);
    /* DS0: the two task DOUTUs as pairs, the end-of-tile w1's masks */
    pds_d0(&p, 0, doutu_w0(c, c->pe_ptoff, false, 0));
    pds_d0(&p, 1, 0);
@@ -2051,9 +2103,10 @@ static void
 background(struct sgxws_ctx *c)
 {
    const struct sgxws_rt *s = c->rt;
-   struct pds p = {0};
+   struct pds p;
    uint32_t rows, va, tex[4];
 
+   pds_init(&p);
    pds_d0(&p, 0, doutu_w0(c, c->copy_fs, false, 0));
    pds_d0(&p, 1, doutu_w1_pixel(false, true));
    pds_d1(&p, 0, 0);
@@ -2219,9 +2272,10 @@ state_block(struct sgxws_ctx *c, const uint32_t *blk, uint32_t n,
             uint32_t dma_dwords, uint32_t kind)
 {
    struct sgxws_ptr b = ring_alloc(&c->pds_vtx, dma_dwords * 4, DMA_ALIGN);
-   struct pds p = {0};
+   struct pds p;
    uint32_t rows, va;
 
+   pds_init(&p);
    /* (the frame rings' headroom covers an object and its clip objects) */
    memset(b.p, 0, dma_dwords * 4);
    memcpy(b.p, blk, n * 4);
@@ -2272,10 +2326,11 @@ vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
           const struct sgxws_fetch *f, unsigned nf, uint32_t vs,
           uint32_t in_dwords, uint32_t out_dwords, uint32_t temps, uint32_t vpt)
 {
-   struct pds p = {0};
+   struct pds p;
    uint32_t rows, va, batch = 16, row = 0, nstride = 0, last = ~0u;
    uint32_t last_op = ~0u;
 
+   pds_init(&p);
    for (unsigned i = 0; i < nf; i++, row++) {
       uint32_t op = f[i].idx_op | (uint32_t)f[i].idx_arg << 8;
 
@@ -2418,13 +2473,15 @@ static int
 depth_bias(struct sgxws_ctx *c, const struct sgxws_state *st)
 {
    struct sgxws_rt *rt = c->rt;
-   struct sgxws_target t = c->target;
    int e;
 
    if (!st->depth_bias || c->in_pre)
       return 0;
    if (c->bias_set &&
        (c->bias_units != st->bias_units || c->bias_factor != st->bias_factor)) {
+      /* (copied here: every draw comes through, and it is 600 bytes) */
+      struct sgxws_target t = c->target;
+
       if ((e = sgxws_flush(c, 0)))
          return e;
       t.zls_load = t.zls_va != 0;
@@ -4149,11 +4206,83 @@ blend_const_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
 
 /* the blend's instructions; keep_going drops the end bit of one that would end
  * the program */
+/* the epilogue combines the color with the tile: a blend or a logic op */
+static bool
+blended(const struct sgxws_blend *b)
+{
+   return b && (b->blend || b->logicop);
+}
+
+/* A bitwise op's operands (ISA.md "hw 0a-0e: bitwise"): the color pa<c>,
+ * the tile o0, #0, or the op's own destination */
+enum { BW_S, BW_D, BW_K0, BW_R };
+#define BW_AND (0x0au << 1)
+#define BW_OR  (0x0au << 1 | 1)
+#define BW_XOR (0x0bu << 1)
+
+/* op dst, s1, s2 [skipinv mask=1 (end)], dst o0 or pa<c>.  Banks: pa 2, o 1;
+ * dst l21-27 + h0-1, src1 l7-13 + l30-31, src2 l0-6 + l28-29 (# = 2 + h16) */
+static void
+put_bitwise(uint32_t *w, unsigned *n, unsigned op, bool inv, unsigned s1, unsigned s2,
+            unsigned color_pa, bool to_o, bool end)
+{
+   uint32_t hi = (op >> 1) << 27 | (op & 1) << 3 | 1u << 23 | 1u << 12 |
+                 (inv ? 1u << 11 : 0) | (end ? 1u << 18 : 0) | (to_o ? 1 : 2);
+   uint32_t lo = to_o ? 0 : color_pa << 21;
+
+   if (s1 == BW_R)
+      s1 = to_o ? BW_D : BW_S;
+   if (s2 == BW_R)
+      s2 = to_o ? BW_D : BW_S;
+   lo |= s1 == BW_S ? 2u << 30 | color_pa << 7 : 1u << 30;
+   if (s2 == BW_K0)
+      lo |= 2u << 28, hi |= 1u << 16;
+   else
+      lo |= s2 == BW_S ? 2u << 28 | color_pa : 1u << 28;
+   put(w, n, lo, hi);
+}
+
+/* glLogicOp: each PIPE_LOGICOP_* as one bitwise op on s = pa<c>, d = o0
+ * (inv: src2 inverted); NOR and NAND then invert their result (xor.inv #0) */
+static const struct {
+   uint8_t op, inv, s1, s2, not;
+} logic_ops[16] = {
+   {BW_XOR, 0, BW_D, BW_D, 0}, /* clear: d ^ d */
+   {BW_OR, 0, BW_S, BW_D, 1},  /* nor */
+   {BW_AND, 1, BW_D, BW_S, 0}, /* and inverted: d & ~s */
+   {BW_XOR, 1, BW_S, BW_K0, 0}, /* copy inverted: s ^ ~0 */
+   {BW_AND, 1, BW_S, BW_D, 0}, /* and reverse: s & ~d */
+   {BW_XOR, 1, BW_D, BW_K0, 0}, /* invert */
+   {BW_XOR, 0, BW_S, BW_D, 0}, /* xor */
+   {BW_AND, 0, BW_S, BW_D, 1}, /* nand */
+   {BW_AND, 0, BW_S, BW_D, 0}, /* and */
+   {BW_XOR, 1, BW_S, BW_D, 0}, /* equiv: s ^ ~d */
+   {BW_OR, 0, BW_D, BW_D, 0},  /* noop */
+   {BW_OR, 1, BW_D, BW_S, 0},  /* or inverted: d | ~s */
+   {BW_OR, 0, BW_S, BW_S, 0},  /* copy */
+   {BW_OR, 1, BW_S, BW_D, 0},  /* or reverse: s | ~d */
+   {BW_OR, 0, BW_S, BW_D, 0},  /* or */
+   {BW_XOR, 1, BW_D, BW_D, 0}, /* set: d ^ ~d */
+};
+
+static void
+put_logicop(uint32_t *w, unsigned *n, unsigned func, unsigned color_pa, bool to_o, bool end)
+{
+   const unsigned f = func & 15;
+
+   put_bitwise(w, n, logic_ops[f].op, logic_ops[f].inv, logic_ops[f].s1, logic_ops[f].s2,
+               color_pa, to_o, end && !logic_ops[f].not);
+   if (logic_ops[f].not)
+      put_bitwise(w, n, BW_XOR, true, BW_R, BW_K0, color_pa, to_o, end);
+}
+
 static void
 put_blend(uint32_t *w, unsigned *n, const struct sgxws_blend *b,
           unsigned color_pa, bool end, bool keep_going, bool host_tiled)
 {
-   if (b->constant) {
+   if (b->logicop) {
+      put_logicop(w, n, b->logicop - 1, color_pa, end, end && !keep_going);
+   } else if (b->constant) {
       uint32_t k[BLEND_CONST_INSTS][2];
 
       blend_const_words(b, color_pa, end, host_tiled, k);
@@ -4193,12 +4322,12 @@ sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend, unsigned color_p
    unsigned n = 0;
    uint32_t b[2];
 
-   if (blend && blend->blend)
+   if (blended(blend))
       put_blend(w, &n, blend, color_pa, !masked, false, host_tiled);
    if (masked) {
       wmask_words(blend->wmask, color_pa, b);
       put(w, &n, b[0], b[1]);
-   } else if (!blend || !blend->blend) {
+   } else if (!blended(blend)) {
       /* mov o0, pa<c> [skipinv end mask=1]; without the mask this mov locks
        * the GPU up */
       put(w, &n, 0xa0000000u | color_pa << 7, 0x28851001u);
@@ -4289,13 +4418,13 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
       /* split: the color's code runs here, only for the pixels that pass */
       if (code1)
          put_code(w, &n, code1, count1);
-      if (blend && blend->blend)
+      if (blended(blend))
          put_blend(w, &n, blend, color_pa, !masked, true, /* without end */
                    c->dev->core->host_tiled);
       if (masked) {
          wmask_words(blend->wmask, color_pa, b);
          put(w, &n, b[0], b[1] & ~(1u << 18));
-      } else if (!blend || !blend->blend) {
+      } else if (!blended(blend)) {
          put(w, &n, 0xa0000000u | color_pa << 7,
              0x28a10001u); /* mov o0, pa<c> [skipinv rcnt] */
       }
