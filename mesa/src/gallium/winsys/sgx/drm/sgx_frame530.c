@@ -1255,6 +1255,7 @@ struct ta_stream {
    uint32_t *vdm;
    unsigned n, max;
    bool full;
+   bool multi; /* triangles share a draw entry (SGX_TA_DRAW_TRIS > 1) */
 };
 
 static void
@@ -1309,14 +1310,17 @@ ta_state(struct ta_stream *t, const struct sgxws_ht_isp *isp, const uint32_t pds
    ta_word(t, rows << 26 | 0x02022203);
 }
 
-/* n triangles' vertices, in order: one indexed draw, a vertex a task */
+/* n triangles' vertices, in order, a vertex a task: a draw entry for each
+ * triangle, all on one vertex buffer and fetch program (an entry with more
+ * than one triangle times the TA out on the SGX530, 2027-01-02), or one
+ * entry for all with t->multi */
 static void
 ta_draw(struct ta_stream *t, const struct ht_tri *const *tris, unsigned n)
 {
    struct sgxws_ctx *c = t->c;
    const unsigned nv = 3 * n;
    uint32_t *vb, vb_va = sgxws_frame_alloc(c, SGXWS_FRAME_GEN, nv * TA_VTX_DWORDS * 4, 16, &vb);
-   uint32_t *ix, ix_va = sgxws_frame_alloc(c, SGXWS_FRAME_GEN, DIV_ROUND_UP(nv, 2) * 4, 16, &ix);
+   uint32_t *ix, ix_va = sgxws_frame_alloc(c, SGXWS_FRAME_GEN, n * 8, 16, &ix);
    uint32_t prog[4 * 2 + 4], rows, va;
    static const uint8_t dma[4] = {0, 1, 2, 2}, task[4] = {0, 1, 3, 0};
 
@@ -1334,8 +1338,16 @@ ta_draw(struct ta_stream *t, const struct ht_tri *const *tris, unsigned n)
          o[2] = fui(tris[i]->z[k]);
          o[3] = tris[i]->argb[k];
       }
-   for (unsigned i = 0; i < nv; i += 2)
-      ix[i / 2] = (i + 1) << 16 | i;
+   if (t->multi) {
+      for (unsigned i = 0; i < nv; i += 2)
+         ix[i / 2] = (i + 1) << 16 | i;
+   } else {
+      /* 4 indices a triangle, the last unused: each entry's list 8-byte aligned */
+      for (unsigned i = 0; i < n; i++) {
+         ix[2 * i] = (3 * i + 1) << 16 | 3 * i;
+         ix[2 * i + 1] = 3 * i + 2;
+      }
+   }
    memset(prog, 0, sizeof(prog));
    prog[0] = vb_va;
    prog[1] = TA_VTX_DWORDS - 1; /* DOUTD: dwords - 1, to pa0 */
@@ -1355,12 +1367,14 @@ ta_draw(struct ta_stream *t, const struct ht_tri *const *tris, unsigned n)
       t->full = true;
       return;
    }
-   ta_word(t, 0x81c00000 | nv); /* triangles */
-   ta_word(t, ix_va);
-   ta_word(t, 7u << 28);
-   ta_word(t, 0x003fffff);
-   ta_word(t, ta_pds(c, va));
-   ta_word(t, 2u << 25 | 3 << 23 | 2 << 7 | rows); /* 8 output dwords */
+   for (unsigned i = 0; i < (t->multi ? 1 : n); i++) {
+      ta_word(t, 0x81c00000 | (t->multi ? nv : 3)); /* triangles */
+      ta_word(t, ix_va + 8 * i);
+      ta_word(t, 7u << 28);
+      ta_word(t, 0x003fffff);
+      ta_word(t, ta_pds(c, va));
+      ta_word(t, 2u << 25 | 3 << 23 | 2 << 7 | rows); /* 8 output dwords */
+   }
 }
 
 /* the stream's end: a closing update, then the terminate's */
@@ -1416,11 +1430,11 @@ ta_build(struct sgxws_ctx *c, struct sgxws_ht_job *j, const uint32_t clear_pds[3
 {
    struct sgxws_ht *h = c->ht;
    const struct sgxws_rt *s = c->rt;
-   /* SGX_TA_DRAW_TRIS (bring-up): fewer triangles a draw */
+   /* SGX_TA_DRAW_TRIS (bring-up): triangles a draw entry, 1 unless set */
    const char *per_env = getenv("SGX_TA_DRAW_TRIS");
-   const unsigned per = per_env ? CLAMP(atoi(per_env), 1, TA_DRAW_TRIS) : TA_DRAW_TRIS;
-   const unsigned max = 16 + h->n_tris * 8 + DIV_ROUND_UP(h->n_tris, per) * 6;
-   struct ta_stream t = {.c = c, .max = max};
+   const unsigned per = per_env ? CLAMP(atoi(per_env), 1, TA_DRAW_TRIS) : 1;
+   const unsigned max = 24 + h->n_tris * 8 + (h->n_tris + 1) * 6;
+   struct ta_stream t = {.c = c, .max = max, .multi = per > 1};
    uint32_t start = sgxws_frame_alloc(c, SGXWS_FRAME_VDM, max * 4, 16, &t.vdm);
    const struct ht_tri *run[TA_DRAW_TRIS];
    unsigned n_run = 0;
@@ -1449,7 +1463,7 @@ ta_build(struct sgxws_ctx *c, struct sgxws_ht_job *j, const uint32_t clear_pds[3
       const uint32_t *pds = tri_pds + 3 * i;
 
       if (!last || memcmp(pds, last, 12) || tri->isp.a != last_isp->a ||
-          tri->isp.b != last_isp->b || n_run == per) {
+          tri->isp.b != last_isp->b || n_run == (per > 1 ? per : TA_DRAW_TRIS)) {
          if (n_run)
             ta_draw(&t, run, n_run);
          n_run = 0;
