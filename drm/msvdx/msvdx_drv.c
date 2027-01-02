@@ -80,12 +80,13 @@
 #define R_CORE_REV		0x0640
 #define R_MMU_CONTROL0		0x0680
 #define R_MMU_CONTROL1		0x0688
+#define R_MMU_STATUS		0x068C
 #define R_MMU_CONTROL2		0x0690
 #define R_MMU_DIR_BASE0		0x0694
 #define R_MMU_DIR_BASE1		0x06A4
 #define R_MMU_DIR_BASE2		0x06B4
 #define R_MMU_DIR_BASE3		0x06C4
-#define R_RENDEC_STATUS		0x06D0
+#define R_MMU_MEM_REQ		0x06D0		/* bits 7:0: reads in flight */
 #define R_COMMS_BASE		0x2000
 #define R_FW_STATUS		0x2FD0
 #define R_FW_ID			0x2FD4
@@ -100,9 +101,13 @@
 
 #define CORE_ID_CTP		0x03038fff
 #define FW_SIGNATURE		0xA5A5A5A5
+#define MMU_PAUSE		0x2
+#define MMU_FLUSH		0x4
 #define MMU_INVALIDATE		0x8
 #define FW_INVALIDATE_MMU	0x10
 #define INT_MTX_IRQ		0x4000
+#define INT_MMU_FAULT		0x0f00
+#define MMU_STATUS_NO_PAGE	0x1
 
 #define MSG_INIT		0x80
 #define MSG_COMPLETED		0xC0
@@ -155,13 +160,14 @@ struct msvdx_bo {
 	struct drm_gem_shmem_object base;
 	struct msvdx_ctx *ctx;
 	struct drm_mm_node node;
+	atomic_t failed;		/* a job using it failed; BO_WAIT reports it once */
 };
 
 struct msvdx_job {
 	struct dma_fence base;
 	struct list_head node;
 	u16 fw_first, fw_last;
-	unsigned long queued;
+	unsigned long started;		/* when it was queued, or the job before it ended */
 	struct msvdx_ctx *ctx;
 	struct drm_gem_object **bos;
 	unsigned int nbos;
@@ -179,6 +185,7 @@ struct msvdx_dev {
 	atomic_t irqs, rescues, irq_late;
 
 	struct msvdx_mmu kmmu;		/* kernel range only */
+	struct page *sink[3];		/* directory, table and page; see mmu_sink() */
 	struct page **rendec;
 	unsigned int rendec_n;
 	u32 init_msg[4];
@@ -186,6 +193,7 @@ struct msvdx_dev {
 	struct mutex hw_lock;		/* host->MTX queue, PD switch, restart */
 	struct msvdx_ctx *cur;		/* context whose PD is loaded (holds a ref) */
 	bool fw_dead;
+	int fw_error;			/* why, for the jobs that were queued */
 	u16 fw_seq;
 	u64 seqno;
 	u64 fence_ctx;
@@ -283,19 +291,79 @@ static int scu_cmd(struct msvdx_dev *m, u32 cmd, u32 sptr, u32 wbuf)
 	return (s & 2) ? (int)((s >> 16) & 0xff) : 0;
 }
 
-static void core_reset_and_prep(struct msvdx_dev *m)
+/*
+ * After a page fault the access that missed stays pending, and the core can't
+ * go idle for its reset. Give it a directory where every address leads to one
+ * spare page, so that it ends there.
+ */
+static void mmu_sink(struct msvdx_dev *m)
 {
-	int i;
+	u32 pd = (u32)page_to_phys(m->sink[0]);
+
+	wr(m, R_MMU_DIR_BASE0, pd);
+	wr(m, R_MMU_DIR_BASE1, pd);
+	wr(m, R_MMU_DIR_BASE2, pd);
+	wr(m, R_MMU_DIR_BASE3, pd);
+	wr(m, R_MMU_CONTROL0, MMU_PAUSE | MMU_FLUSH);
+	wr(m, R_INT_CLEAR, INT_MMU_FAULT);
+}
+
+static int mmu_sink_init(struct msvdx_dev *m)
+{
+	for (int i = 2; i >= 0; i--) {
+		u32 *e;
+
+		m->sink[i] = alloc_page(GFP_KERNEL | __GFP_ZERO);
+		if (!m->sink[i])
+			return -ENOMEM;
+		e = page_address(m->sink[i]);
+		for (int k = 0; i < 2 && k < 1024; k++)
+			e[k] = (u32)page_to_phys(m->sink[i + 1]) | PTE_VALID;
+		flush_range(e, PAGE_SIZE);
+	}
+	return 0;
+}
+
+static void mmu_sink_fini(struct msvdx_dev *m)
+{
+	for (int i = 0; i < 3; i++)
+		if (m->sink[i])
+			__free_page(m->sink[i]);
+}
+
+/* One read of zero is not enough: more reads may start right after it. */
+static int wait_mem_idle(struct msvdx_dev *m)
+{
+	for (int i = 0, idle = 0; i < 10000; i++) {
+		idle = (rd(m, R_MMU_MEM_REQ) & 0xff) ? 0 : idle + 1;
+		if (idle == 10)
+			return 0;
+		usleep_range(10, 20);
+	}
+	return -ETIMEDOUT;
+}
+
+static int core_reset_and_prep(struct msvdx_dev *m)
+{
+	int i, err;
 
 	wr(m, R_MAN_CLK_ENABLE, 1); rd(m, R_MAN_CLK_ENABLE);
 	wr(m, R_MAN_CLK_ENABLE, 0x7f); rd(m, R_MAN_CLK_ENABLE);
+	/* no memory traffic while the core resets */
+	wr(m, R_MMU_CONTROL0, MMU_PAUSE); rd(m, R_MMU_CONTROL0);
+	if ((rd(m, R_INT_STATUS) & INT_MMU_FAULT) && (rd(m, R_MMU_STATUS) & MMU_STATUS_NO_PAGE))
+		mmu_sink(m);
+	err = wait_mem_idle(m);
 	wr(m, R_CONTROL, 0xfffffeff); rd(m, R_CONTROL);
 	wr(m, R_CONTROL, 0);
-	for (i = 0; i < 10000 && (rd(m, R_RENDEC_STATUS) & 0xff); i++)
-		usleep_range(100, 150);
+	if (wait_mem_idle(m))
+		err = -ETIMEDOUT;
 	wr(m, R_CONTROL, 0x100);
 	for (i = 0; i < 10000 && (rd(m, R_CONTROL) & 0x100); i++)
 		usleep_range(100, 150);
+	if (rd(m, R_CONTROL) & 0x100)
+		err = -ETIMEDOUT;
+	wr(m, R_MMU_CONTROL0, 0);
 	wr(m, R_HOST_INT_ENAB, 0);		/* until the firmware runs again */
 	wr(m, R_INT_CLEAR, 0xffffffff);
 	wr(m, R_MAN_CLK_ENABLE, 1); rd(m, R_MAN_CLK_ENABLE);
@@ -308,6 +376,7 @@ static void core_reset_and_prep(struct msvdx_dev *m)
 	wr(m, R_TO_MTX_RD, 0); wr(m, R_TO_MTX_WR, 0);
 	wr(m, R_COMMS_FLAGS, 0);
 	wr(m, R_MTX_TIMERDIV, 199);
+	return err;
 }
 
 static int wait_signature(struct msvdx_dev *m)
@@ -434,10 +503,21 @@ static int fw_start(struct msvdx_dev *m)
 	return 0;
 }
 
+/*
+ * Reset the core and the MTX and take the clients' memory out of their reach:
+ * the kernel's own directory only maps RENDEC. fw_start() brings it back.
+ * Caller holds hw_lock.
+ */
+static void fw_halt(struct msvdx_dev *m)
+{
+	if (core_reset_and_prep(m))
+		drm_err(&m->drm, "the core did not go idle for its reset\n");
+	load_pd(m, mmu_pd_phys(&m->kmmu));
+}
+
 static void fw_stop(struct msvdx_dev *m)
 {
-	wr(m, R_MTX_SOFT_RESET, 1);
-	usleep_range(1000, 1500);
+	fw_halt(m);
 	load_pd(m, 0);
 }
 
@@ -480,10 +560,22 @@ static inline bool fw_after(u16 a, u16 b)
 	return diff >= 0;
 }
 
+/*
+ * Fail a job, but keep that in its BOs: a later submit can replace the fence
+ * before anyone looks at it. Caller holds job_lock.
+ */
+static void job_fail_locked(struct msvdx_job *job, int error)
+{
+	for (unsigned int i = 0; i < job->nbos; i++)
+		atomic_set(&to_bo(job->bos[i])->failed, 1);
+	dma_fence_set_error(&job->base, error);
+}
+
 /* Signal the jobs a firmware message closes; caller holds job_lock. */
 static void complete_locked(struct msvdx_dev *m, u16 fence, int error, struct list_head *done)
 {
 	struct msvdx_job *job, *tmp;
+	bool ended = false;
 
 	list_for_each_entry_safe(job, tmp, &m->inflight, node) {
 		bool in_job = fw_after(fence, job->fw_first) && fw_after(job->fw_last, fence);
@@ -491,22 +583,47 @@ static void complete_locked(struct msvdx_dev *m, u16 fence, int error, struct li
 		if (!fw_after(fence, job->fw_first))
 			break;
 		if (error && in_job)
-			dma_fence_set_error(&job->base, error);
+			job_fail_locked(job, error);
 		if (fw_after(fence, job->fw_last) || (error && in_job)) {
+			ended = true;
 			dma_fence_signal_locked(&job->base);
 			list_move_tail(&job->node, done);
 		}
 	}
+	/* the next one's turn */
+	job = list_first_entry_or_null(&m->inflight, struct msvdx_job, node);
+	if (ended && job)
+		job->started = jiffies;
 }
 
-static void fail_all_locked(struct msvdx_dev *m, int error, struct list_head *done)
+/*
+ * Halt the decoder, then fail every queued job. The jobs go to the caller,
+ * which drops them with cleanup_jobs() once it holds no lock: that can free
+ * BOs. Caller holds hw_lock.
+ */
+static void halt_and_fail(struct msvdx_dev *m, int error, struct list_head *failed)
+{
+	struct msvdx_job *job;
+	unsigned long flags;
+
+	fw_halt(m);
+	spin_lock_irqsave(&m->job_lock, flags);
+	list_for_each_entry(job, &m->inflight, node) {
+		job_fail_locked(job, error);
+		dma_fence_signal_locked(&job->base);
+	}
+	list_splice_tail_init(&m->inflight, failed);
+	wake_up_all(&m->idle_wq);
+	spin_unlock_irqrestore(&m->job_lock, flags);
+}
+
+static void cleanup_jobs(struct list_head *jobs)
 {
 	struct msvdx_job *job, *tmp;
 
-	list_for_each_entry_safe(job, tmp, &m->inflight, node) {
-		dma_fence_set_error(&job->base, error);
-		dma_fence_signal_locked(&job->base);
-		list_move_tail(&job->node, done);
+	list_for_each_entry_safe(job, tmp, jobs, node) {
+		list_del(&job->node);
+		job_cleanup(job);
 	}
 }
 
@@ -515,16 +632,17 @@ static unsigned int poll_once(struct msvdx_dev *m)
 {
 	unsigned int msgs = 0;
 	u32 hi = rd(m, R_TO_HOST_INFO), hoff = hi >> 16, hsz = hi & 0xffff;
-	struct msvdx_job *job, *tmp;
+	struct msvdx_job *job;
 	unsigned long flags;
 	LIST_HEAD(done);
+	bool dead;
 	u32 r, w;
 
 	spin_lock_irqsave(&m->job_lock, flags);
 	if (hsz && !m->fw_dead) {
 		r = rd(m, R_TO_HOST_RD);
 		w = rd(m, R_TO_HOST_WR);
-		while (r != w && r < hsz) {
+		while (r != w && r < hsz && !m->fw_dead) {
 			u32 h = rd(m, R_COMMS_BASE + hoff + r * 4);
 			u32 nw = ((h & 0xff) + 3) / 4, id = (h >> 8) & 0xff;
 			u16 fence = h >> 16;
@@ -544,11 +662,12 @@ static unsigned int poll_once(struct msvdx_dev *m)
 				dev_warn_ratelimited(m->drm.dev, "firmware %s, fence %04x, status %08x, mb %08x\n",
 						     id == MSG_HW_PANIC ? "HW_PANIC" : "FAILED",
 						     fence, body[2], body[3]);
-				complete_locked(m, fence, -EIO, &done);
+				if (id == MSG_FAILED)
+					complete_locked(m, fence, -EIO, &done);
+				/* it stops answering: everything queued is lost */
 				if (id == MSG_HW_PANIC) {
-					/* it stops answering: everything queued is lost */
 					m->fw_dead = true;
-					fail_all_locked(m, -EIO, &done);
+					m->fw_error = -EIO;
 				}
 			}
 		}
@@ -560,19 +679,27 @@ static unsigned int poll_once(struct msvdx_dev *m)
 	}
 	/* a job the firmware never answered */
 	job = list_first_entry_or_null(&m->inflight, struct msvdx_job, node);
-	if (job && time_after(jiffies, job->queued + JOB_TIMEOUT)) {
+	if (job && !m->fw_dead && time_after(jiffies, job->started + JOB_TIMEOUT)) {
 		drm_err_ratelimited(&m->drm, "decode timed out (fence %04x); restarting the firmware\n",
 				    job->fw_last);
 		m->fw_dead = true;
-		fail_all_locked(m, -ETIMEDOUT, &done);
+		m->fw_error = -ETIMEDOUT;
 	}
-	if (list_empty(&m->inflight))
+	dead = m->fw_dead && !list_empty(&m->inflight);
+	if (dead || list_empty(&m->inflight))
 		wake_up_all(&m->idle_wq);
 	spin_unlock_irqrestore(&m->job_lock, flags);
 
-	list_for_each_entry_safe(job, tmp, &done, node) {
-		list_del(&job->node);
-		job_cleanup(job);
+	cleanup_jobs(&done);
+	if (dead) {
+		LIST_HEAD(failed);
+
+		/* unless a submit got here first and restarted the firmware */
+		mutex_lock(&m->hw_lock);
+		if (m->fw_dead)
+			halt_and_fail(m, m->fw_error, &failed);
+		mutex_unlock(&m->hw_lock);
+		cleanup_jobs(&failed);
 	}
 	return msgs;
 }
@@ -937,6 +1064,7 @@ static int msvdx_ioctl_submit(struct drm_device *dev, void *data, struct drm_fil
 	unsigned long flags;
 	u32 *msgs, pos;
 	bool first = true;
+	LIST_HEAD(failed);
 	int err;
 
 	if (a->flags || a->pad || !a->msg_size || a->msg_size > MAX_MSG_BYTES ||
@@ -973,10 +1101,25 @@ static int msvdx_ioctl_submit(struct drm_device *dev, void *data, struct drm_fil
 	kref_get(&ctx->ref);
 	job->ctx = ctx;
 
+	/* before hw_lock: signaling the fences of a dead decoder takes that lock */
+	err = drm_gem_lock_reservations(job->bos, job->nbos, &ww);
+	if (err)
+		goto out_job;
+	for (unsigned int i = 0; i < job->nbos; i++) {
+		err = dma_resv_reserve_fences(job->bos[i]->resv, 1);
+		if (err)
+			goto out_resv;
+	}
+
 	mutex_lock(&m->hw_lock);
+	/* another client's directory goes in once the decoder is idle, or halted */
+	if (m->cur != ctx &&
+	    !wait_event_timeout(m->idle_wq, READ_ONCE(m->fw_dead) || inflight_empty(m), 2 * HZ)) {
+		err = -EBUSY;
+		goto out_unlock;
+	}
 	if (m->fw_dead) {
-		/* the poller already failed what was queued */
-		wait_event_timeout(m->idle_wq, inflight_empty(m), HZ);
+		halt_and_fail(m, m->fw_error, &failed);
 		m->resets++;
 		dev_info_ratelimited(m->drm.dev, "restarting the decoder firmware\n");
 		err = fw_start(m);
@@ -984,25 +1127,11 @@ static int msvdx_ioctl_submit(struct drm_device *dev, void *data, struct drm_fil
 			goto out_unlock;
 	}
 	if (m->cur != ctx) {
-		/* another client's directory: switch once the decoder is idle */
-		if (!wait_event_timeout(m->idle_wq, inflight_empty(m), 2 * HZ)) {
-			err = -EBUSY;
-			goto out_unlock;
-		}
 		load_pd(m, mmu_pd_phys(&ctx->mmu));
 		kref_get(&ctx->ref);
 		ctx_put(m->cur);
 		m->cur = ctx;
 		ctx->mmu_dirty = true;
-	}
-
-	err = drm_gem_lock_reservations(job->bos, job->nbos, &ww);
-	if (err)
-		goto out_unlock;
-	for (unsigned int i = 0; i < job->nbos; i++) {
-		err = dma_resv_reserve_fences(job->bos[i]->resv, 1);
-		if (err)
-			goto out_resv;
 	}
 
 	mutex_lock(&ctx->lock);
@@ -1031,7 +1160,15 @@ static int msvdx_ioctl_submit(struct drm_device *dev, void *data, struct drm_fil
 	mutex_unlock(&ctx->lock);
 
 	dma_fence_init(&job->base, &job_fence_ops, &m->job_lock, m->fence_ctx, ++m->seqno);
-	job->queued = jiffies;
+	/*
+	 * Before the job is on the list: the poller may finish it from then on,
+	 * and job_cleanup() drops the BOs and zeroes nbos.
+	 */
+	for (unsigned int i = 0; i < job->nbos; i++)
+		dma_resv_add_fence(job->bos[i]->resv, &job->base, DMA_RESV_USAGE_WRITE);
+	drm_gem_unlock_reservations(job->bos, job->nbos, &ww);
+
+	job->started = jiffies;
 	spin_lock_irqsave(&m->job_lock, flags);
 	dma_fence_get(&job->base);		/* the inflight list's reference */
 	list_add_tail(&job->node, &m->inflight);
@@ -1047,23 +1184,24 @@ static int msvdx_ioctl_submit(struct drm_device *dev, void *data, struct drm_fil
 		/* part of it may be queued: treat it as a hang */
 		spin_lock_irqsave(&m->job_lock, flags);
 		m->fw_dead = true;
+		m->fw_error = err;
 		spin_unlock_irqrestore(&m->job_lock, flags);
 		drm_err(&m->drm, "message queue stuck (%d); the firmware will be restarted\n", err);
 	}
-	for (unsigned int i = 0; i < job->nbos; i++)
-		dma_resv_add_fence(job->bos[i]->resv, &job->base, DMA_RESV_USAGE_WRITE);
-	drm_gem_unlock_reservations(job->bos, job->nbos, &ww);
 	a->seqno = job->base.seqno;
 	mutex_unlock(&m->hw_lock);
 	wake_up(&m->poll_wq);
+	cleanup_jobs(&failed);
 	dma_fence_put(&job->base);		/* ours; the list keeps one until cleanup */
 	kfree(msgs);
 	return err;
 
-out_resv:
-	drm_gem_unlock_reservations(job->bos, job->nbos, &ww);
 out_unlock:
 	mutex_unlock(&m->hw_lock);
+out_resv:
+	drm_gem_unlock_reservations(job->bos, job->nbos, &ww);
+	cleanup_jobs(&failed);
+out_job:
 	for (unsigned int i = 0; i < job->nbos; i++)
 		drm_gem_object_put(job->bos[i]);
 	kvfree(job->bos);
@@ -1077,9 +1215,7 @@ out_msgs:
 static int msvdx_ioctl_bo_wait(struct drm_device *dev, void *data, struct drm_file *file)
 {
 	struct drm_msvdx_bo_wait *a = data;
-	struct dma_resv_iter it;
 	struct drm_gem_object *obj;
-	struct dma_fence *f;
 	unsigned long timeout;
 	long ret;
 	int err = 0;
@@ -1100,13 +1236,8 @@ static int msvdx_ioctl_bo_wait(struct drm_device *dev, void *data, struct drm_fi
 		err = -ETIME;
 	else if (ret < 0)
 		err = ret;
-	if (!err) {
-		dma_resv_iter_begin(&it, obj->resv, DMA_RESV_USAGE_READ);
-		dma_resv_for_each_fence_unlocked(&it, f)
-			if (f->ops == &job_fence_ops && f->error)
-				err = -EIO;
-		dma_resv_iter_end(&it);
-	}
+	if (!err && atomic_xchg(&to_bo(obj)->failed, 0))
+		err = -EIO;
 	drm_gem_object_put(obj);
 	return err;
 }
@@ -1240,6 +1371,8 @@ static int msvdx_probe(struct platform_device *pdev)
 	err = mmu_init(&m->kmmu);
 	if (!err)
 		err = rendec_init(m);
+	if (!err)
+		err = mmu_sink_init(m);
 	if (err)
 		goto err_mem;
 
@@ -1248,7 +1381,7 @@ static int msvdx_probe(struct platform_device *pdev)
 	err = fw_start(m);
 	mutex_unlock(&m->hw_lock);
 	if (err)
-		goto err_irq;
+		goto err_fw;
 
 	m->poller = kthread_run(poller_main, m, "msvdx-poll");
 	if (IS_ERR(m->poller)) {
@@ -1266,10 +1399,12 @@ static int msvdx_probe(struct platform_device *pdev)
 err_thread:
 	kthread_stop(m->poller);
 err_fw:
+	mutex_lock(&m->hw_lock);
 	fw_stop(m);
-err_irq:
+	mutex_unlock(&m->hw_lock);
 	irq_teardown(m);
 err_mem:
+	mmu_sink_fini(m);
 	rendec_fini(m);
 	mmu_fini(&m->kmmu, 0);
 	return err;
@@ -1278,28 +1413,24 @@ err_mem:
 static void msvdx_remove(struct platform_device *pdev)
 {
 	struct msvdx_dev *m = platform_get_drvdata(pdev);
-	unsigned long flags;
-	LIST_HEAD(done);
-	struct msvdx_job *job, *tmp;
+	LIST_HEAD(failed);
 
 	drm_dev_unregister(&m->drm);
 	/* no files are open (the fops hold the module), but be safe */
 	wait_event_timeout(m->idle_wq, inflight_empty(m), 2 * HZ);
 	kthread_stop(m->poller);
-	spin_lock_irqsave(&m->job_lock, flags);
-	fail_all_locked(m, -ENODEV, &done);
-	spin_unlock_irqrestore(&m->job_lock, flags);
-	list_for_each_entry_safe(job, tmp, &done, node) {
-		list_del(&job->node);
-		job_cleanup(job);
-	}
 	irq_teardown(m);
 	drm_info(&m->drm, "%d interrupts (%d with a second event behind the latch), %d completions found by the safety poll\n",
 		 atomic_read(&m->irqs), atomic_read(&m->irq_late), atomic_read(&m->rescues));
 	/* never leave the decoder pointing at memory about to be freed */
+	mutex_lock(&m->hw_lock);
+	halt_and_fail(m, -ENODEV, &failed);
 	fw_stop(m);
+	mutex_unlock(&m->hw_lock);
+	cleanup_jobs(&failed);
 	ctx_put(m->cur);
 	m->cur = NULL;
+	mmu_sink_fini(m);
 	rendec_fini(m);
 	mmu_fini(&m->kmmu, 0);
 }

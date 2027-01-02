@@ -74,7 +74,7 @@ struct drm_msvdx_submit {
 /*
  * Wait for the decoder to be done with a buffer. timeout_ns is relative; 0
  * only tests. Returns 0, -ETIME (still busy) or -EIO (a job using it failed
- * and the firmware was restarted).
+ * since the last wait that returned -EIO, or since it was created).
  */
 struct drm_msvdx_bo_wait {
 	__u32 handle;
