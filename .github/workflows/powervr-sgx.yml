@@ -265,7 +265,8 @@ jobs:
           PROFILE=omap3630 SGXEMU_GUEST_TRACE=2 BUSYBOX=/bin/busybox sh tools/sgxemu/ci/guest-ci.sh linux-$LINUX_VERSION \
             powervr_sgx_test "$RUNNER_TEMP/sgxemu"
 
-  # The test tools, static i686, for 32-bit x86 boards that run them from RAM (a CE4100).
+  # The test tools, static i686, for 32-bit x86 boards that run them from RAM (a CE4100):
+  # the uAPI tests, the transfer test and the TA frame test.
   board-tools-i686:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -288,7 +289,14 @@ jobs:
           tar xf linux-$LINUX_VERSION.tar.xz
           make -C linux-$LINUX_VERSION ARCH=i386 headers_install INSTALL_HDR_PATH=$PWD/hdr
 
-      - name: powervr_sgx_test and powervr_sgx_blit
+      - name: sgx-asm, from sgx.xml (tools/gen/mkusse.py assembles with it)
+        run: |
+          set -eux
+          sudo apt-get install -y --no-install-recommends python3-mako
+          sh ukernel/sgx-asm.sh "$RUNNER_TEMP/sgx-asm"
+          echo "SGX_ASM=$RUNNER_TEMP/sgx-asm/sgx-asm" >> "$GITHUB_ENV"
+
+      - name: powervr_sgx_test, powervr_sgx_blit and powervr_sgx_frame
         run: |
           set -eux
           I="-I hdr/include -I hdr/include/drm -I drm/powervr_sgx/include/uapi/drm"
@@ -296,8 +304,11 @@ jobs:
             -o powervr_sgx_test drm/tests/powervr_sgx_test.c
           gcc -m32 -static -O2 -fno-strict-aliasing -Wall -Wno-unused-function $I -I tools/tex \
             -o powervr_sgx_blit drm/tests/powervr_sgx_blit.c tools/tex/sgxtex.c
+          python3 tools/gen/mkusse.py > tools/gen/usse_progs.h
+          gcc -m32 -static -O2 -fno-strict-aliasing -Wall -Wno-unused-function -DSGXGEN_DRM $I -I tools/gen \
+            -o powervr_sgx_frame drm/tests/powervr_sgx_frame.c tools/gen/sgxgen.c -lm
           mkdir -p out-i686
-          cp powervr_sgx_test powervr_sgx_blit out-i686/
+          cp powervr_sgx_test powervr_sgx_blit powervr_sgx_frame out-i686/
           file out-i686/*
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
