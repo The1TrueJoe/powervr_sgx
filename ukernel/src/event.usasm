@@ -55,6 +55,9 @@ worker:
                                                  ; GPU, so its base lives in the (read-only)
                                                  ; code, not in the writable control block
         .endif
+        .if A5C_LOG
+            str #0xa5c/4, r17                    ; bring-up: the base the first load uses
+        .endif
         .if defined(HEARTBEAT)
             ; a progress word for the host's watchdog, on a core whose EDM task
             ; registers we can't name: +1 on every event
@@ -62,6 +65,9 @@ worker:
             wdf
             imae r3, r3, #1, #1 [t2=u32]
             st.a.d r17, #HEARTBEAT, r3 [moe]
+            .if A5C_LOG
+                str #0xa60/4, r3                 ; bring-up: the heartbeat this task reached
+            .endif
             idf
             wdf
         .endif
