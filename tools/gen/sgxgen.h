@@ -56,6 +56,8 @@
 #define SGX_TRIANGLE_STRIP 3
 
 struct sgx_dev {
+	int sgx531;			/* native one-phase indexed frame path */
+	int native535;			/* the SGX535 on that path (SGXGEN_NATIVE) */
 #ifdef SGXGEN_DRM
 	int fd;
 	uint32_t vm;			/* VM context handle */
@@ -170,6 +172,7 @@ struct sgx_ctx {
 	uint32_t preterm;		/* SGXGEN_PRETERM530: the 530 vendor stream's pre-terminate DOUTAs */
 	uint32_t empty_rows, term_rows, preterm_rows;	/* their PDS data rows, for the VDM info words */
 	uint32_t pds_empty_p;			/* pixel PDS program: run the empty task */
+	uint32_t empty_p_rows, clear_rows;	/* its and the clear's PDS data rows (4 at 8 words) */
 	uint32_t clear_pds;			/* pixel PDS program: iterate color, copy_fs */
 	uint32_t idx;				/* identity 16-bit index buffer */
 	uint32_t vdm_counter;			/* the DDK's rotating TA-state buffer index */
@@ -182,6 +185,10 @@ struct sgx_ctx {
 
 int sgx_dev_open(struct sgx_dev *d, const char *node, const char *trace);
 void sgx_dev_close(struct sgx_dev *d);
+#ifdef SGXGEN_DRM
+/* The caller owns fd and keeps it open. Do not call sgx_dev_close(). */
+int sgx_dev_open_fd(struct sgx_dev *d, int fd);
+#endif
 
 struct sgx_ctx *sgx_ctx_create(struct sgx_dev *d);
 /* flags: SGX_SURFACE_Y_UP lays rows out bottom first (an EGL pbuffer; a window is

@@ -203,6 +203,14 @@ struct drm_powervr_sgx_dev_query_limits {
 #define DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES _BITUL(1)
 
 /**
+ * DRM_POWERVR_SGX_CAP_NATIVE_TA - Render jobs run the TA on the SGX531's
+ * one-phase control stream with one TA kick: the SGX531, and the SGX535 when
+ * its experimental native path is on. A core without this cap and without a
+ * TA of its own takes host-tiled render jobs.
+ */
+#define DRM_POWERVR_SGX_CAP_NATIVE_TA _BITUL(2)
+
+/**
  * struct drm_powervr_sgx_dev_query_quirks - Hardware fixes userspace has to know
  *
  * Fetched with %DRM_POWERVR_SGX_DEV_QUERY_QUIRKS_GET. A quirk, once reported

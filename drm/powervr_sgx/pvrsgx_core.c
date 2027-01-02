@@ -617,7 +617,7 @@ static const struct pvrsgx_core_family families[] = {
 		/*
 		 * In bring-up: gated (sgx531), and behind allow_unisolated as
 		 * every single-context core. Its microkernel runs 3D transfers
-		 * on the MT8377. TA and native renders are untested.
+		 * and native renders on the MT8377.
 		 */
 		.name = "SGX531",
 		.core = PVRSGX_CORE_SGX531,
@@ -644,7 +644,7 @@ static const struct pvrsgx_core_family families[] = {
 		.tile_w_log2 = 4,
 		.screen_y_shift = 12,
 		.te_aa = 0,
-		.vdm_ctl = 0x1a2,
+		.vdm_ctl = 0xa2,
 		/* Attribute size 2, as the SGX535 (sgx535.md, 2026-12-26). */
 		.pixel_event_cfg = 0x4ffe,
 		.xfer_dms_ctl = 0x06c00000,

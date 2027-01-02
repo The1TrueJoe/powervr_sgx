@@ -1420,6 +1420,7 @@ sgxws_dev_create(int fd, const struct sgxws_dev_options *opts)
       d->kif->dev_destroy(d);
       return NULL;
    }
+   d->native_ta = d->native_ta && d->core->host_tiled;
    /* docs/CORES.md's tiers: a bring-up core only when asked for */
    if (d->core->tier == SGX_TIER_BRINGUP && !opts->bringup) {
       mesa_loge("sgx: PowerVR %s is being brought up: SGX_DEBUG=bringup drives it",

@@ -76,6 +76,8 @@ struct sgxws_dev {
                                      vertex USSE heap */
    uint8_t usse_window_log2;      /* each code base's window (the pixel heap's) */
    bool doutu_offset_bytes;       /* a DOUTU's code offset is in bytes */
+   bool native_ta;                /* host-tiled frames binned by the TA, on the
+                                   * SGX531 stream (SGX_NATIVE_TA, experimental) */
    int verbose;
    struct sgxws_ctx *ht_ctx; /* the host-tiled context, whose idle parameter buffers
                               * sgxws_bo_alloc_heap may release */
@@ -248,6 +250,10 @@ struct sgxws_ctx {
       uint32_t last_tile_x, last_tile_y;
       float bg_depth;
       const struct sgxws_bo *pb;
+      /* binned by the TA (sgxws_dev.native_ta): a render job of one TA kick
+       * of the VDM stream at vdm_base, with c->pixev and c->bg_pds */
+      bool ta;
+      uint32_t vdm_base;
    } ht_job;
    /* an SGX544 frame's job (sgx_frame544.c): one transfer job with the
     * region extension, and the TA extension once the TA stage runs */

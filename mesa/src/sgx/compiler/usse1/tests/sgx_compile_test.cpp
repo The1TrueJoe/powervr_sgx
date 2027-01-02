@@ -2734,6 +2734,9 @@ TEST(sgx_fixed, programs_match_words)
       {"fs_uniform", &p.fs_uniform},
       {"pe_ptoff", &p.pe_ptoff},
       {"pe_emit", &p.pe_emit},
+      {"state_531", &p.state_531},
+      {"close_531", &p.close_531},
+      {"vertex_531", &p.vertex_531},
    };
    unsigned checked = 0;
    for (const struct sgx_fixed_words &g : sgx_fixed_words) {
@@ -2746,15 +2749,24 @@ TEST(sgx_fixed, programs_match_words)
             x = e.prog;
       }
       ASSERT_NE(x, nullptr) << g.name;
-      ASSERT_EQ(x->n, g.n) << g.name;
-      for (unsigned i = 0; i < 2 * g.n; i++)
-         EXPECT_EQ(x->w[i], g.w[i]) << g.name << " word " << i;
+      /* on a mismatch, the assembled words as sgx_fixed_words.h takes them */
+      bool same = x->n == g.n && !memcmp(x->w, g.w, 2 * g.n * sizeof(x->w[0]));
+      if (!same) {
+         char buf[24];
+         std::string words;
+         for (unsigned i = 0; i < 2 * x->n; i++) {
+            snprintf(buf, sizeof(buf), "0x%08x,", x->w[i]);
+            words += buf;
+         }
+         ADD_FAILURE() << g.name << " " << x->n << ": " << words;
+         continue;
+      }
       ASSERT_EQ(x->nreloc, g.nreloc) << g.name;
       for (unsigned i = 0; i < g.nreloc; i++)
          EXPECT_EQ(x->reloc[i], g.reloc[i]) << g.name;
       checked++;
    }
-   EXPECT_EQ(checked, 42u);
+   EXPECT_EQ(checked, 45u);
 }
 
 /* sgx_fixed_progs_load gives what assembling gives, program by program */
@@ -2769,8 +2781,8 @@ TEST(sgx_fixed, load_matches_build)
    for (unsigned i = 0; i < n; i++) {
       const struct sgx_fixed_prog &x = pa[i], &y = pl[i];
       EXPECT_EQ(x.n, y.n) << i;
-      for (unsigned k = 0; k < 2 * x.n; k++)
-         EXPECT_EQ(x.w[k], y.w[k]) << i << " word " << k;
+      EXPECT_TRUE(x.n != y.n || !memcmp(x.w, y.w, 2 * x.n * sizeof(x.w[0])))
+         << i << " (" << (x.name ? x.name : "") << "): its words differ";
       EXPECT_EQ(x.nreloc, y.nreloc) << i;
       for (unsigned k = 0; k < x.nreloc; k++)
          EXPECT_EQ(x.reloc[k], y.reloc[k]) << i;

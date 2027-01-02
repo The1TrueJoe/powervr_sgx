@@ -127,6 +127,32 @@ static const char *const pe_emit[] = {
    NULL,
 };
 
+/* The SGX531 one-phase stream's: no phase, no load through pa0. A state
+ * update emits the words its PDS task DMAs to pa, a vertex its window
+ * position, 1/w and four color bytes. */
+static const char *const state_531[] = {
+   "mov o0, pa0 [rcnt rpt=12]",
+   "emit.t1 o0, #12, #0 [end f3_20]",
+   NULL,
+};
+
+static const char *const close_531[] = {
+   "mov o0, pa0 [skipinv rcnt rpt=2]",
+   "emit.t1 o0, #2, #0 [end f3_20]",
+   NULL,
+};
+
+static const char *const vertex_531[] = {
+   "mov o0, pa0 [rcnt rpt=3]",
+   "mov o3, c3 [rcnt]",
+   "pck.f32.u8 o4, pa3.l2, pa3.l2 [rcnt scale]",
+   "pck.f32.u8 o5, pa3.l1, pa3.l1 [rcnt scale]",
+   "pck.f32.u8 o6, pa3, pa3 [rcnt scale]",
+   "pck.f32.u8 o7, pa3.l3, pa3.l3 [rcnt scale]",
+   "emit.t1 r0, #0, #0 [end f12 f3_20]",
+   NULL,
+};
+
 static bool
 assemble(struct sgx_fixed_prog *p, const char *name, const char *const *lines,
          char *err, size_t size)
@@ -228,7 +254,10 @@ sgx_fixed_progs_build(struct sgx_fixed_progs *p, char *err, size_t size)
                  size) ||
        !assemble(&p->fs_uniform, "fs_uniform", fs_uniform, err, size) ||
        !assemble(&p->pe_ptoff, "pe_ptoff", pe_ptoff, err, size) ||
-       !assemble(&p->pe_emit, "pe_emit", pe_emit, err, size))
+       !assemble(&p->pe_emit, "pe_emit", pe_emit, err, size) ||
+       !assemble(&p->state_531, "state_531", state_531, err, size) ||
+       !assemble(&p->close_531, "close_531", close_531, err, size) ||
+       !assemble(&p->vertex_531, "vertex_531", vertex_531, err, size))
       return false;
    for (unsigned n = 1; n <= 32; n++) {
       if (!state_emit(&p->state_emit[n], n, err, size))
@@ -244,10 +273,11 @@ sgx_fixed_progs_load(struct sgx_fixed_progs *p)
    struct sgx_fixed_prog *const named[] = {
       &p->empty,  &p->clear_vs,       &p->vpgen_vs,   &p->copy_fs,  &p->vs_xy,
       &p->vs_xyz, &p->fs_uniform_sec, &p->fs_uniform, &p->pe_ptoff, &p->pe_emit,
+      &p->state_531, &p->close_531, &p->vertex_531,
    };
    const unsigned nn = sizeof(named) / sizeof(named[0]);
 
-   _Static_assert(sizeof(sgx_fixed_words) / sizeof(sgx_fixed_words[0]) == 10 + 32,
+   _Static_assert(sizeof(sgx_fixed_words) / sizeof(sgx_fixed_words[0]) == 13 + 32,
                   "every fixed program");
    memset(p, 0, sizeof(*p));
    for (unsigned i = 0; i < nn + 32; i++) {

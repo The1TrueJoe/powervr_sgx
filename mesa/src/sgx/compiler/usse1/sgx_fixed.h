@@ -37,6 +37,8 @@ struct sgx_fixed_prog {
 struct sgx_fixed_progs {
    struct sgx_fixed_prog empty, clear_vs, vpgen_vs, copy_fs, vs_xy, vs_xyz,
       fs_uniform_sec, fs_uniform, pe_ptoff, pe_emit;
+   /* the SGX531 one-phase stream's (the SGX535 on its native TA path) */
+   struct sgx_fixed_prog state_531, close_531, vertex_531;
    struct sgx_fixed_prog state_emit[33]; /* [n]: emit n state dwords, 1-32 */
 };
 

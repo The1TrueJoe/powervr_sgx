@@ -300,6 +300,9 @@ void pvrsgx_render_job_done(struct pvrsgx_job *job);
  * the command names one; pvrsgx_render_job_fini() lets it go.
  */
 int pvrsgx_render_vis_init(struct drm_file *file, struct pvrsgx_job *job);
+
+/* Render jobs take the SGX531's one-phase stream (DRM_POWERVR_SGX_CAP_NATIVE_TA). */
+bool pvrsgx_render_native_ta(const struct pvrsgx_device *sdev);
 /* The most samples a pixel an RT dataset may have on this device. */
 u32 pvrsgx_rt_max_samples(const struct pvrsgx_device *sdev);
 

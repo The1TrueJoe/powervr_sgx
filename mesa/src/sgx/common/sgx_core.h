@@ -133,6 +133,10 @@ struct sgx_core {
                                cores that need it for split blocks [HW] */
    unsigned ht_obj_pdstask; /* an object's, at most: a program's pixel size
                                may lower it */
+   unsigned ht_ta_obj_pdstask; /* an object's on the TA route (sgxws_dev.native_ta),
+                               * 0: ht_obj_pdstask [HW] */
+   bool ta_vdm_pds_abs;     /* the VDM takes a PDS program's address absolute,
+                               else from the PDS pixel heap [HW] */
    uint32_t ht_pbe_side;    /* the end-of-tile emit's PBE sideband for
                                BGRA8888 [HW] */
    uint32_t ht_tile_mask;   /* the end-of-tile tile word's mask of
