@@ -7,9 +7,9 @@
  * job draws it. The pixels are checked against what the frame should contain.
  *
  *   powervr_sgx_frame [-v] [-k kicks] [-n frames] [-q depth] [-s WxH] [-c contexts] [-C]
- *                     [-o out.bgra]
+ *                     [-o out.bgra] [-P -F fd [-b first]]
  *
- * -k 2 (default) records the scene as two TA kicks, the stream and then the
+ * -k 2 (default except on SGX531) records the scene as two TA kicks, the stream and then the
  * terminate words; -k 1 as one kick that also renders. -r gives every frame a
  * new render target (RT dataset). -c N draws the frames round robin on N render
  * contexts in the same VM; -C replaces the context after every frame (same VM).
@@ -20,9 +20,15 @@
  * left in them) after every frame; SGXGEN_DUMP_PROGS=1 adds the client's 3D
  * programs.
  *
+ * On SGX531, use -P to check and print each pixel in a square frame and
+ * count bad guard words. -b sets the first frame number for independent
+ * launches. -F borrows a render-node file kept open by a supervisor until
+ * physical power-off. Use fresh targets and keep all published allocations.
+ *
  * Exit 0 when every frame's pixels are right.
  */
 #include <errno.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -118,47 +124,139 @@ static uint32_t px(const struct sgx_surface *s, unsigned x, unsigned y)
 	return s->color.map[y * s->stride + x];
 }
 
+/* The triangle has a horizontal base and slope +/-2. Use doubled
+ * pixel centers so there are no edge ties for sizes divisible by four. */
+static int pixels(const struct sgx_surface *s, unsigned frame, int dx, uint32_t bg, uint32_t fg,
+		  uint32_t guard)
+{
+	unsigned bad = 0, guards = 0, size = s->color.size / 4;
+	const volatile uint32_t *map = s->color.map;
+	int w = s->w;
+
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	printf("FRAME %u VA %08x WIDTH %u STRIDE %u WORDS %u SHIFT %d BG %08x FG %08x GUARD %08x\n",
+	       frame, s->color.va, s->w, s->stride, size, dx, bg, fg, guard);
+	for (unsigned i = 0; i < size; i++) {
+		int x = i % s->stride, y = i / s->stride;
+		uint32_t v = map[i];
+
+		if (x >= w || y >= w) {
+			guards += v != guard;
+			continue;
+		}
+		int dy = 2 * y + 1 - w / 2;
+		int inside = dy < w && 2 * abs(2 * x + 1 - w - 2 * dx) < dy;
+
+		if (x == 0)
+			printf("ROW %u %d", frame, y);
+		printf(" %08x", v);
+		if (x == w - 1)
+			putchar('\n');
+		bad += v != (inside ? fg : bg);
+	}
+	printf("CHECK %u MISMATCH %u GUARDS %u BAD %u\n",
+	       frame, bad, size - s->w * s->h, guards);
+	return bad || guards;
+}
+
+static int number(const char *arg, unsigned max, unsigned *out)
+{
+	char *end;
+	unsigned long n;
+
+	errno = 0;
+	n = strtoul(arg, &end, 0);
+	if (errno || *arg < '0' || *arg > '9' || *end || n > max)
+		return -EINVAL;
+	*out = n;
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	struct sgx_state st = { .front = SGX_CCW };
-	const float clear[4] = { 0, 0, 0.5f, 1 };
+	float clear[4] = { 0, 0, 0.5f, 1 };
 	const float tri[6] = { -0.5f, -0.5f, 0.5f, -0.5f, 0, 0.5f };
 	unsigned w = 256, h = 256, frames = 1, bad = 0;
 	const char *out = NULL;
 	struct sgx_shader *vss[8], *fss[8];
-	struct sgx_surface *ss[8], *s;
+	struct sgx_surface *ss[8], *s = NULL;
 	struct sgx_ctx *cs[8], *c;
 	struct sgx_dev dev;
-	int opt, e, verbose = 0, kicks = 2, fresh = 0, dump = 0, nctx = 1, renew = 0;
-	unsigned depth = 1;
+	int opt, e, verbose = 0, kicks = 0, fresh = 0, dump = 0, nctx = 1, renew = 0;
+	unsigned depth = 1, start = 0, value;
+	int readback = 0, fd = -1;
 
-	while ((opt = getopt(argc, argv, "vDrCc:k:n:q:s:o:")) != -1) {
+	while ((opt = getopt(argc, argv, "vDrCPF:b:c:k:n:q:s:o:")) != -1) {
 		switch (opt) {
-		case 'v': verbose = 1; break;
-		case 'k': kicks = atoi(optarg); break;
-		case 'r': fresh = 1; break;	/* a new RT dataset every frame */
-		case 'D': dump = 1; break;
-		case 'c': nctx = atoi(optarg); break;
-		case 'C': renew = 1; break;	/* a new context every frame */
-		case 'q': depth = (unsigned)strtoul(optarg, NULL, 0); break;
-		case 'n': frames = (unsigned)strtoul(optarg, NULL, 0); break;
-		case 's':
-			if (sscanf(optarg, "%ux%u", &w, &h) != 2)
+		case 'P': readback = 1; break;
+		case 'F':
+			if (number(optarg, INT_MAX, &value))
+				return 2;
+			fd = value;
+			break;
+		case 'b':
+			if (number(optarg, UINT_MAX, &start))
 				return 2;
 			break;
+		case 'v': verbose = 1; break;
+		case 'k':
+			if (number(optarg, 2, &value) || !value)
+				return 2;
+			kicks = value;
+			break;
+		case 'r': fresh = 1; break;	/* a new RT dataset every frame */
+		case 'D': dump = 1; break;
+		case 'c':
+			if (number(optarg, 8, &value) || !value)
+				return 2;
+			nctx = value;
+			break;
+		case 'C': renew = 1; break;	/* a new context every frame */
+		case 'q':
+			if (number(optarg, 64, &depth) || !depth)
+				return 2;
+			break;
+		case 'n':
+			if (number(optarg, UINT_MAX, &frames) || !frames)
+				return 2;
+			break;
+		case 's': {
+			char tail;
+
+			if (sscanf(optarg, "%4ux%4u%c", &w, &h, &tail) != 2 || !w || !h ||
+			    w > 2048 || h > 2048)
+				return 2;
+			break;
+		}
 		case 'o': out = optarg; break;
 		default:
-			fprintf(stderr, "usage: powervr_sgx_frame [-v] [-D] [-r] [-C] [-c contexts] [-k kicks] [-n frames] [-q depth] [-s WxH] [-o out]\n");
+			fprintf(stderr, "usage: powervr_sgx_frame [-v] [-D] [-P -F fd [-b first]] "
+				"[-r] [-C] [-c contexts] [-k kicks] [-n frames] [-q depth] "
+				"[-s WxH] [-o out]\n");
 			return 2;
 		}
 	}
-	if ((e = sgx_dev_open(&dev, NULL, NULL))) {
+	if (optind != argc || readback != (fd >= 0) || (start && !readback))
+		return 2;
+	if (readback) {
+		if (w != h || w < 16 || w % 16 || w > 1024 || frames > 64 ||
+		    start > UINT_MAX - (frames - 1) || renew || depth != 1 || nctx != 1 || kicks == 2)
+			return 2;
+		setvbuf(stdout, NULL, _IOLBF, 0);
+		fresh = 1;
+	}
+	if ((e = readback ? sgx_dev_open_fd(&dev, fd) : sgx_dev_open(&dev, NULL, NULL))) {
 		fprintf(stderr, "powervr_sgx_frame: open: %d\n", e);
 		return 77;
 	}
 	dev.verbose = verbose;
-	if (nctx < 1 || nctx > 8 || depth < 1 || depth > 64)
+	if (!kicks)
+		kicks = dev.sgx531 ? 1 : 2;
+	if (readback != dev.sgx531) {
+		fprintf(stderr, "SGX531 requires -P -F fd with a retained render file\n");
 		return 2;
+	}
 	for (int i = 0; i < nctx; i++) {
 		cs[i] = sgx_ctx_create(&dev);
 		cs[i]->ta_kicks = kicks;
@@ -168,17 +266,29 @@ int main(int argc, char **argv)
 		sgx_ctx_mark(cs[i]);
 	}
 
-	for (unsigned f = 0; f < frames; f++) {
-		int i = f % nctx;
+	for (unsigned n = 0; n < frames; n++) {
+		unsigned f = start + n;
+		int i = n % nctx;
 		/* each frame a different triangle color, so a stale frame cannot pass */
 		struct sgx_draw d = {
 			.prim = SGX_TRIANGLES, .count = 3, .verts = tri, .state = &st,
 			.color = { f & 1 ? 1.0f : 0, 1, 0, 1 },
 		};
 		uint32_t want_tri = f & 1 ? 0xffffff00 : 0xff00ff00, want_bg = 0xff000080;
-		uint32_t center, corner;
+		uint32_t center, corner, guard = 0xa55ac000 | (f & 0x3fff);
+		int dx = 0;
 
-		if (renew && f) {
+		if (readback) {
+			dx = (int)((f % 5 * 3 + 2) % 5) - 2;
+			st.vp_x = dx;
+			st.vp_w = w;
+			st.vp_h = h;
+			want_bg |= (f & 255) << 16;
+			want_tri |= (17 * f) & 255;
+			clear[0] = (f & 255) / 255.0f;
+			d.color[2] = ((17 * f) & 255) / 255.0f;
+		}
+		if (renew && n) {
 			sgx_surface_destroy(cs[i], ss[i]);
 			sgx_ctx_destroy(cs[i]);
 			cs[i] = sgx_ctx_create(&dev);
@@ -187,15 +297,21 @@ int main(int argc, char **argv)
 			vss[i] = sgx_shader_builtin(cs[i], SGX_VS_XY);
 			fss[i] = sgx_shader_builtin(cs[i], SGX_FS_UNIFORM);
 			sgx_ctx_mark(cs[i]);
-		} else if (fresh && f) {
-			sgx_surface_destroy(cs[i], ss[i]);
+		} else if (fresh && n) {
+			if (!readback)
+				sgx_surface_destroy(cs[i], ss[i]);
 			ss[i] = sgx_surface_create(cs[i], w, h, 0);
 		}
 		c = cs[i];
 		s = ss[i];
 		d.vs = vss[i];
 		d.fs = fss[i];
-		memset(s->color.map, 0, s->stride * h * 4);
+		if (readback) {
+			for (unsigned word = 0; word < s->color.size / 4; word++)
+				s->color.map[word] = guard;
+		} else {
+			memset(s->color.map, 0, s->stride * h * 4);
+		}
 		sgx_set_framebuffer(c, s);
 		sgx_clear(c, clear, 1.0f);
 		/* SGXGEN_CLEAR_ONLY (bring-up): the clear alone, so the center wants the clear color */
@@ -210,14 +326,19 @@ int main(int argc, char **argv)
 		corner = px(s, 2, 2);
 		printf("frame %u: render %s, center %08x (want %08x), corner %08x (want %08x)\n", f,
 		       e ? "FAILED" : "done", center, want_tri, corner, want_bg);
-		if (e || center != want_tri || corner != want_bg)
+		int mismatch = readback ? pixels(s, f, dx, want_bg, want_tri, guard) :
+			       center != want_tri || corner != want_bg;
+		if (e || mismatch)
 			bad++;
 		if (dump)
 			dump_rt(s);
-		/* The frame is done (or reset): its programs and data can go. */
-		sgx_ctx_rewind(c);
+		/* In retained mode, even a completed frame keeps all its storage. */
+		if (!readback)
+			sgx_ctx_rewind(c);
 		if (dump)
 			dump_render(f);
+		if (readback && bad)
+			return 1;
 	}
 
 	if (out) {
@@ -228,11 +349,13 @@ int main(int argc, char **argv)
 			fclose(fp);
 		}
 	}
-	for (int i = 0; i < nctx; i++) {
-		sgx_surface_destroy(cs[i], ss[i]);
-		sgx_ctx_destroy(cs[i]);
+	if (!readback) {
+		for (int i = 0; i < nctx; i++) {
+			sgx_surface_destroy(cs[i], ss[i]);
+			sgx_ctx_destroy(cs[i]);
+		}
+		sgx_dev_close(&dev);
 	}
-	sgx_dev_close(&dev);
 	printf("%u/%u frames right\n", frames - bad, frames);
 	return bad ? 1 : 0;
 }
