@@ -365,6 +365,9 @@ struct sgxws_blend {
    /* the alpha side's products trade r0 and r1, so its subtract runs the
     * other way from the color's (SUBTRACT against REVERSE_SUBTRACT) */
    uint8_t atrade;
+   /* glLogicOp on the packed color, PIPE_LOGICOP_* + 1 (0 none; the
+    * host-tiled cores): bitwise ops in place of the blend */
+   uint8_t logicop;
    /* every pixel shaded (past a discard's feedback) stores 1 at
     * sa[SGXWS_VISIBLE_SA] + 4: occlusion queries */
    uint8_t visible;
@@ -874,6 +877,7 @@ struct sgxws_ht_vert {
 };
 void sgxws_ht_vert(struct sgxws_ht_vert *v, const float *xyzw, const float *attr,
                    const float *rgba);
+void sgxws_ht_program_vert(struct sgxws_ht_vert *v, const float *xyzw, float *attr, int fc_set);
 /* sgxws_ht_tri over such vertices, each its color */
 int sgxws_ht_tri_v(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3]);
 int sgxws_ht_clear_tris(struct sgxws_ctx *c, uint32_t argb, float depth, bool color,
@@ -890,7 +894,7 @@ struct sgxws_ht_tex {
     * levels blended */
    bool mips, mip_linear;
    uint8_t wrap_s, wrap_t;
-   uint8_t lod_down; /* eighths of a level below the TPU's LOD (T0 b21-26) */
+   int8_t lod_bias; /* eighths of a level over the TPU's LOD (T0 b21-26) */
 };
 /* its three texture words (T0, T1, T2): a DOUTT's, or an smp's in SA */
 void sgxws_ht_tex_words(const struct sgxws_ht_tex *x, uint32_t t[3]);

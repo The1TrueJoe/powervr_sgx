@@ -64,9 +64,10 @@ and the package inside still says `0.2.0~rc1`.
   0.4.0 is OpenGL 3.2 on the SGX545 and the `.usse` toolchain. A new minor version
   needs a change of that size: a new firmware or uAPI architecture, or a milestone such
   as a new GL version on a supported core.
-- **Patch versions (0.4.1, 0.4.2)** carry fixes, speedups, and new cores. A core that
-  reaches experimental (the SGX535's first frames, the SGX544's OpenGL ES 2.0) ships in
-  the next patch release, and the notes say so.
+- **Patch versions (0.4.1, 0.4.2)** carry fixes, speedups, and cores that reach
+  supported ([CORES.md](CORES.md#experimental-to-supported)): such a core is the
+  headline of the next patch release. Experimental and bring-up work ships in every
+  release, off by default, and the notes list how far each core has come.
 - **1.0.0** comes once the `.usse` format and the uAPI are settled.
 
 ## One command

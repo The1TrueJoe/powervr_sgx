@@ -19,6 +19,10 @@ int pvrsgx_check_transfer(const struct pvrsgx_cmd_core *core,
 #define PVRSGX_ZLS530_BASE_MASK		0xfff00000U
 #define PVRSGX_ZLS530_OFFSET_LIMIT	BIT_ULL(26)
 
+/* SGX531 uses the existing render extension. Only paired planes are supported. */
+#define PVRSGX_ZLS531_STORE		0x00171004
+#define PVRSGX_ZLS531_LDST		0x00177006
+
 /* The BIF_ZLS_REQ_BASE for a checked transfer's ZLS addresses (0: none). */
 static inline u32 pvrsgx_zls530_base(const struct drm_powervr_sgx_ext_sgx530_zls *z)
 {
@@ -30,5 +34,8 @@ static inline u32 pvrsgx_zls530_base(const struct drm_powervr_sgx_ext_sgx530_zls
 		base = z->depth_addr ? z->depth_addr : z->stencil_addr;
 	return base & PVRSGX_ZLS530_BASE_MASK;
 }
+
+/* Shared by host-tiled transfers and native SGX531 renders. */
+u32 pvrsgx_zls530_control(u32 last_x, bool depth, bool stencil, bool load);
 
 #endif /* PVRSGX_CMD_CHECKS_H */

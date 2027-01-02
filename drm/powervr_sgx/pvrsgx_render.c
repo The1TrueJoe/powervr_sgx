@@ -49,6 +49,9 @@
 #define BG_PDS_MIDDLE		0x00030001
 /* Constant TA command words. */
 #define TA_CTL			0x50000000
+#define SGX531_VERTEX_PARTITIONS	(2U << 25)
+#define SGX531_PIXEL_PARTITIONS		(6U << 22)
+#define SGX531_PIXEL_TASK_SIZE		(16U << 25)
 /* 2x in X and in Y, ORed with the core's te_aa */
 #define TE_AA_4X		(BIT(31) | BIT(30))
 /* Tiles are 16 pixels high; a macrotile is 2 x 2 tiles a page, or 4 x 4. */
@@ -738,7 +741,8 @@ static void rtds_init_entry(struct pvrsgx_rt_dataset *s, int i)
 	rd->unk_104 = 1;
 	rd->word8 = kobj_va(s->rd_w8[i]);
 	rd->bg_pds_word = kobj_va(s->rd_w4[i]);
-	rd->unk_13c = 0x07c00000;
+	rd->unk_13c = s->ctx->sdev->family->core == PVRSGX_CORE_SGX531 ?
+		      SGX531_VERTEX_PARTITIONS | SGX531_PIXEL_PARTITIONS : 0x07c00000;
 	kobj_cpu(s->rd_sync[i])[0] = 1;
 	kobj_cpu(s->hwsync[i])[0] = kobj_va(s->hwsync_access[i]);
 	kobj_cpu(s->hwsync_access[i])[0] = 1;
@@ -779,10 +783,24 @@ static void rtds_init(struct pvrsgx_rt_dataset *s)
 	}
 
 	for (int i = 0; i < 2; i++) {
-		/* Background object: screen-space vertices, fixed point offset by 0x1000. */
+		rtds_init_entry(s, i);
 		b = kobj_cpu(s->bgblock[i]);
 		b[5] = f32_one();
 		b[8] = f32_one();
+		if (s->ctx->sdev->family->core == PVRSGX_CORE_SGX531) {
+			/* Three XY/Z pairs. X is high, in sixteenths from 0x4000. It is 16 bits
+			 * wide, so this holds for widths under 3072.
+			 */
+			b[9] = 2;
+			b[11] = 0x40004000;
+			b[12] = f32_one();
+			b[13] = (0x4000 + 16 * w) << 16 | 0x4000;
+			b[14] = f32_one();
+			b[15] = 0x40000000 | (0x4000 + 16 * ALIGN(h, 16));
+			b[16] = f32_one();
+			continue;
+		}
+		/* Background object: screen-space vertices, fixed point offset by 0x1000. */
 		b[10] = 0x202;
 		b[15] = 0x100000;
 		b[16] = 0x1000;
@@ -793,7 +811,6 @@ static void rtds_init(struct pvrsgx_rt_dataset *s)
 		b[20] = (h + 0x1000) * 0x100;
 		b[21] = 0x1000;
 		b[22] = 0x3f80;
-		rtds_init_entry(s, i);
 	}
 }
 
@@ -1108,6 +1125,11 @@ int pvrsgx_render_job_init(struct drm_file *file, struct pvrsgx_job *job,
 	cctx.limits[PVRSGX_CMD_LIMIT_TILES_Y] = rj->rtds->n.yt - 1;
 	cctx.rt_pad_width = rj->rtds->n.xt << core_tile_w_log2(sdev->family);
 	cctx.rt_pad_height = rj->rtds->n.yt * 16;
+	if (sdev->family->core == PVRSGX_CORE_SGX531) {
+		/* The ZLS planes address 32x32 blocks on this core. */
+		cctx.rt_pad_width = ALIGN(cctx.rt_pad_width, 32);
+		cctx.rt_pad_height = ALIGN(cctx.rt_pad_height, 32);
+	}
 	cctx.rt_samples = rj->rtds->samples;
 	cctx.mapped = pvrsgx_cmd_mapped;
 	cctx.priv = vm;
@@ -1252,8 +1274,13 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 	struct pvrsgx_fw_render_details *rd;
 	u32 f, odd, p, rgn_this, rgn_next, entry, *s3d, *done, *b;
 	u32 woff = r->ccb_woff, zls_base = 0;
+	u32 bg_ctl = BG_PDS_MIDDLE, ta_ctl = TA_CTL;
 	u64 pds = pvrsgx_heaps(job->ctx->sdev)->pds_pixel.base;
 
+	if (fam->core == PVRSGX_CORE_SGX531) {
+		bg_ctl |= SGX531_PIXEL_TASK_SIZE;
+		ta_ctl = SGX531_VERTEX_PARTITIONS;
+	}
 	if (first)
 		pb_rearm(job->ctx->sdev, r->pb);
 	WRITE_ONCE(r->sent, true);
@@ -1267,6 +1294,8 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 	entry = kobj_va(s->rtdata) + 0x18 + 0x38 * p;
 	rd = (struct pvrsgx_fw_render_details *)kobj_cpu(s->rd[p]);
 	if (first) {
+		u32 zls = x545->zls_control;
+
 		/* Render details. */
 		if (in->depth_addr || in->stencil_addr) {
 			u64 lo = in->depth_addr ?: in->stencil_addr;
@@ -1281,8 +1310,13 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 		rd->depth_bias_factor = in->depth_bias_factor_f32;
 		rd->region_headers = rgn_this;
 		rd->region_headers_next = rgn_next;
-		rd->zls_ctl = x545->zls_control ? x545->zls_control |
-			      (s->n.zls_xt - 1) << PVRSGX_ZLSCTL_EXTENT_SHIFT : 0;
+		if (!zls)
+			rd->zls_ctl = 0;
+		else if (fam->core == PVRSGX_CORE_SGX531)
+			rd->zls_ctl = pvrsgx_zls530_control(s->n.zls_xt - 1, true, true,
+							    zls == PVRSGX_ZLS531_LDST);
+		else
+			rd->zls_ctl = zls | (s->n.zls_xt - 1) << PVRSGX_ZLSCTL_EXTENT_SHIFT;
 		rd->depth[0] = in->depth_addr ? (u32)in->depth_addr - zls_base : 0;
 		rd->depth[1] = rd->depth[0];
 		rd->stencil[0] = PVRSGX_STENCIL_ON_FLAG |
@@ -1315,7 +1349,7 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 		 */
 		b = kobj_cpu(s->bgblock[p]);
 		b[0] = pds_word(pds, in->bg_pds_secondary_addr, in->bg_pds_secondary_rows);
-		b[1] = BG_PDS_MIDDLE;
+		b[1] = bg_ctl;
 		b[2] = kobj_cpu(s->rd_w4[p])[0];
 
 		/* What the microkernel clears and the client sets before a scene. */
@@ -1332,10 +1366,10 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
 			(last ? PVRSGX_TA_LAST_KICK : 0) |
 			(first && !f ? PVRSGX_TA_INVAL_USE : 0);
 	cmd->bg_pds[0] = pds_word(pds, in->bg_pds_secondary_addr, in->bg_pds_secondary_rows);
-	cmd->bg_pds[1] = BG_PDS_MIDDLE;
+	cmd->bg_pds[1] = bg_ctl;
 	cmd->bg_pds[2] = pds_word(pds, in->bg_pds_primary_addr, in->bg_pds_primary_rows);
-	cmd->ta_ctl[0] = TA_CTL;
-	cmd->ta_ctl[1] = TA_CTL;
+	cmd->ta_ctl[0] = ta_ctl;
+	cmd->ta_ctl[1] = ta_ctl;
 	if (last)
 		cmd->flags_3d = x545->flags_3d | PVRSGX_3D_RENDER | f << PVRSGX_3D_FRAME_SHIFT;
 	cmd->frame = f;
@@ -1445,6 +1479,24 @@ static void render_dump(struct seq_buf *sb, struct pvrsgx_device *sdev, struct p
 	pvrsgx_kobj_dump(sb, "rgn0", s->rgn[0], 0, 0x60);
 	pvrsgx_kobj_dump(sb, "rgn1", s->rgn[1], 0, 0x60);
 	pvrsgx_kobj_dump(sb, "tailptr", s->tailptr, 0, 0x40);
+#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_BRINGUP_PROBES)
+	if (sdev->family->core == PVRSGX_CORE_SGX531) {
+		/* The first region names its list in PB-relative bytes. */
+		u32 off = READ_ONCE(kobj_cpu(s->rgn[p])[1]);
+		u32 bytes = r->pb->pages << PAGE_SHIFT;
+
+		if (!(off & 3) && bytes >= 256 && off <= bytes - 64) {
+			u32 ptr = READ_ONCE(kobj_cpu(r->pb->buf)[off / 4 + 1]);
+
+			pvrsgx_kobj_dump(sb, "tile_list", r->pb->buf, off, 64);
+			/* The list points to an ISP word, in dwords from the PB. */
+			off = (ptr & GENMASK(23, 0)) * 4;
+			if (off < bytes)
+				pvrsgx_kobj_dump(sb, "tile_parameters", r->pb->buf,
+						 off & PAGE_MASK, 256);
+		}
+	}
+#endif
 	pvrsgx_kobj_dump(sb, "ta40", s->ta40, 0, 0x40);
 	pvrsgx_kobj_dump(sb, "ta50", s->ta50, 0, 0x50);
 	pvrsgx_kobj_dump(sb, "ta88[0]", s->ta88[0], 0, 0x88);

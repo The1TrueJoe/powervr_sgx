@@ -95,11 +95,23 @@ u8(float x)
 
 /* ------------------------------------------------------------------ memory */
 
+/* The host tiler's parameter buffers, which each slot keeps, take the general
+ * heap's addresses. When it is full the idle ones are released
+ * (sgxws_ht_trim) and the allocation is tried again. The caller holds the
+ * screen lock. */
 int
 sgxws_bo_alloc_heap(struct sgxws_dev *d, struct sgxws_bo *bo,
                     enum sgx_heap heap, uint32_t attribs, uint32_t size,
                     uint32_t align)
 {
+   if (heap == SGX_HEAP_GENERAL && d->ht_ctx) {
+      int e = d->kif->bo_alloc(d, bo, heap, attribs | SGXWS_ALLOC_RECOVERS, size, align);
+
+      if (e != -ENOMEM)
+         return e;
+      if (sgxws_ht_trim(d->ht_ctx) && d->verbose)
+         mesa_logi("sgx: trimmed idle parameter buffers for %#x bytes", size);
+   }
    return d->kif->bo_alloc(d, bo, heap, attribs, size, align);
 }
 
@@ -210,8 +222,14 @@ int
 sgxws_bo_import(struct sgxws_dev *d, struct sgxws_bo *bo, int dmabuf_fd,
                 uint32_t size)
 {
-   return d->kif->bo_import ? d->kif->bo_import(d, bo, dmabuf_fd, size)
-                            : -ENOTSUP;
+   if (!d->kif->bo_import)
+      return -ENOTSUP;
+   int e = d->kif->bo_import(d, bo, dmabuf_fd, size);
+
+   /* (its addresses may be the general heap's: sgxws_bo_alloc_heap) */
+   if (e == -ENOMEM && d->ht_ctx && sgxws_ht_trim(d->ht_ctx))
+      e = d->kif->bo_import(d, bo, dmabuf_fd, size);
+   return e;
 }
 
 int
@@ -4187,11 +4205,83 @@ blend_const_words(const struct sgxws_blend *b, unsigned color_pa, bool end,
 
 /* the blend's instructions; keep_going drops the end bit of one that would end
  * the program */
+/* the epilogue combines the color with the tile: a blend or a logic op */
+static bool
+blended(const struct sgxws_blend *b)
+{
+   return b && (b->blend || b->logicop);
+}
+
+/* A bitwise op's operands (ISA.md "hw 0a-0e: bitwise"): the color pa<c>,
+ * the tile o0, #0, or the op's own destination */
+enum { BW_S, BW_D, BW_K0, BW_R };
+#define BW_AND (0x0au << 1)
+#define BW_OR  (0x0au << 1 | 1)
+#define BW_XOR (0x0bu << 1)
+
+/* op dst, s1, s2 [skipinv mask=1 (end)], dst o0 or pa<c>.  Banks: pa 2, o 1;
+ * dst l21-27 + h0-1, src1 l7-13 + l30-31, src2 l0-6 + l28-29 (# = 2 + h16) */
+static void
+put_bitwise(uint32_t *w, unsigned *n, unsigned op, bool inv, unsigned s1, unsigned s2,
+            unsigned color_pa, bool to_o, bool end)
+{
+   uint32_t hi = (op >> 1) << 27 | (op & 1) << 3 | 1u << 23 | 1u << 12 |
+                 (inv ? 1u << 11 : 0) | (end ? 1u << 18 : 0) | (to_o ? 1 : 2);
+   uint32_t lo = to_o ? 0 : color_pa << 21;
+
+   if (s1 == BW_R)
+      s1 = to_o ? BW_D : BW_S;
+   if (s2 == BW_R)
+      s2 = to_o ? BW_D : BW_S;
+   lo |= s1 == BW_S ? 2u << 30 | color_pa << 7 : 1u << 30;
+   if (s2 == BW_K0)
+      lo |= 2u << 28, hi |= 1u << 16;
+   else
+      lo |= s2 == BW_S ? 2u << 28 | color_pa : 1u << 28;
+   put(w, n, lo, hi);
+}
+
+/* glLogicOp: each PIPE_LOGICOP_* as one bitwise op on s = pa<c>, d = o0
+ * (inv: src2 inverted); NOR and NAND then invert their result (xor.inv #0) */
+static const struct {
+   uint8_t op, inv, s1, s2, not;
+} logic_ops[16] = {
+   {BW_XOR, 0, BW_D, BW_D, 0}, /* clear: d ^ d */
+   {BW_OR, 0, BW_S, BW_D, 1},  /* nor */
+   {BW_AND, 1, BW_D, BW_S, 0}, /* and inverted: d & ~s */
+   {BW_XOR, 1, BW_S, BW_K0, 0}, /* copy inverted: s ^ ~0 */
+   {BW_AND, 1, BW_S, BW_D, 0}, /* and reverse: s & ~d */
+   {BW_XOR, 1, BW_D, BW_K0, 0}, /* invert */
+   {BW_XOR, 0, BW_S, BW_D, 0}, /* xor */
+   {BW_AND, 0, BW_S, BW_D, 1}, /* nand */
+   {BW_AND, 0, BW_S, BW_D, 0}, /* and */
+   {BW_XOR, 1, BW_S, BW_D, 0}, /* equiv: s ^ ~d */
+   {BW_OR, 0, BW_D, BW_D, 0},  /* noop */
+   {BW_OR, 1, BW_D, BW_S, 0},  /* or inverted: d | ~s */
+   {BW_OR, 0, BW_S, BW_S, 0},  /* copy */
+   {BW_OR, 1, BW_S, BW_D, 0},  /* or reverse: s | ~d */
+   {BW_OR, 0, BW_S, BW_D, 0},  /* or */
+   {BW_XOR, 1, BW_D, BW_D, 0}, /* set: d ^ ~d */
+};
+
+static void
+put_logicop(uint32_t *w, unsigned *n, unsigned func, unsigned color_pa, bool to_o, bool end)
+{
+   const unsigned f = func & 15;
+
+   put_bitwise(w, n, logic_ops[f].op, logic_ops[f].inv, logic_ops[f].s1, logic_ops[f].s2,
+               color_pa, to_o, end && !logic_ops[f].not);
+   if (logic_ops[f].not)
+      put_bitwise(w, n, BW_XOR, true, BW_R, BW_K0, color_pa, to_o, end);
+}
+
 static void
 put_blend(uint32_t *w, unsigned *n, const struct sgxws_blend *b,
           unsigned color_pa, bool end, bool keep_going, bool host_tiled)
 {
-   if (b->constant) {
+   if (b->logicop) {
+      put_logicop(w, n, b->logicop - 1, color_pa, end, end && !keep_going);
+   } else if (b->constant) {
       uint32_t k[BLEND_CONST_INSTS][2];
 
       blend_const_words(b, color_pa, end, host_tiled, k);
@@ -4231,12 +4321,12 @@ sgxws_fs_epilogue(uint32_t *w, const struct sgxws_blend *blend, unsigned color_p
    unsigned n = 0;
    uint32_t b[2];
 
-   if (blend && blend->blend)
+   if (blended(blend))
       put_blend(w, &n, blend, color_pa, !masked, false, host_tiled);
    if (masked) {
       wmask_words(blend->wmask, color_pa, b);
       put(w, &n, b[0], b[1]);
-   } else if (!blend || !blend->blend) {
+   } else if (!blended(blend)) {
       /* mov o0, pa<c> [skipinv end mask=1]; without the mask this mov locks
        * the GPU up */
       put(w, &n, 0xa0000000u | color_pa << 7, 0x28851001u);
@@ -4327,13 +4417,13 @@ upload_fs(struct sgxws_ctx *c, const uint64_t *code, unsigned count,
       /* split: the color's code runs here, only for the pixels that pass */
       if (code1)
          put_code(w, &n, code1, count1);
-      if (blend && blend->blend)
+      if (blended(blend))
          put_blend(w, &n, blend, color_pa, !masked, true, /* without end */
                    c->dev->core->host_tiled);
       if (masked) {
          wmask_words(blend->wmask, color_pa, b);
          put(w, &n, b[0], b[1] & ~(1u << 18));
-      } else if (!blend || !blend->blend) {
+      } else if (!blended(blend)) {
          put(w, &n, 0xa0000000u | color_pa << 7,
              0x28a10001u); /* mov o0, pa<c> [skipinv rcnt] */
       }

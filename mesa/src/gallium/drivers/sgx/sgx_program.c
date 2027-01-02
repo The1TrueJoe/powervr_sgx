@@ -2928,6 +2928,8 @@ ht_finish_fs(struct sgx_context *ctx, struct sgx_pipe_shader *so, const struct s
       so->dep_sa[k] = SGXWS_HT_SA_BASE + so->ht_n_sa + 4 * k;
    for (unsigned j = 0; j < info->n_deps; j++) {
       so->dep_sampler[info->deps[j].state] = info->deps[j].sampler;
+      /* (smp's LOD mode, b40-41) */
+      so->dep_explicit_lod[info->deps[j].state] = (info->deps[j].smp >> 40 & 3) == 2;
       sa[j] = so->dep_sa[info->deps[j].state];
    }
    so->n_deps = info->n_states;
@@ -9653,17 +9655,14 @@ sgx_create_shader_state(struct pipe_context *pctx,
       if (!fixed && so->ht_why)
          fprintf(stderr, "sgx: fragment shader: not run on this core yet (%s)\n",
                  so->ht_why);
-      /* (kept for an NPOT cube's variant, sgx_fs_for_ht) */
-      bool cube = false;
-
-      nir_foreach_uniform_variable (var, ht_fs)
-         cube |= glsl_type_is_sampler(glsl_without_array(var->type)) &&
-                 glsl_get_sampler_dim(glsl_without_array(var->type)) ==
-                    GLSL_SAMPLER_DIM_CUBE;
-      if (cube)
-         so->ht_nir = ht_fs;
-      else
-         ralloc_free(ht_fs);
+      /* The views and mip filters decide the program for depth and
+       * cube reads at draw time (sgx_fs_for_ht), and the samplers a
+       * shadow read's compare. */
+      so->ht_shadow = shadow_units(ht_fs);
+      if (!BITSET_IS_EMPTY(ht_fs->info.textures_used))
+         so->dep_lod_units = dep_lod_units(ht_fs, false);
+      /* (and a polygon stipple's variant) */
+      so->ht_nir = ht_fs;
    }
 
    if ((sgx_drv_debug & SGX_DEBUG_NIR) || (!so->kind && !ctx->warned_shader)) {
@@ -10709,6 +10708,7 @@ fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
    destroy_variant(ctx, *slot);
    if (!(*slot = CALLOC_STRUCT(sgx_pipe_shader)))
       return NULL;
+   (*slot)->id = p_atomic_inc_return(&sgx_shader_ids);
    (*slot)->discard_pa = -1;
    (*slot)->depth_pa = -1;
    tex_key_set(*slot, &k);
@@ -10855,41 +10855,100 @@ sgx_fs_for(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool lines)
 }
 
 struct sgx_pipe_shader *
-sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs)
+sgx_fs_for_ht(struct sgx_context *ctx, struct sgx_pipe_shader *fs, bool tris)
 {
+   const struct pipe_rasterizer_state *rs = ctx->rasterizer ? &ctx->rasterizer->base : NULL;
+   /* filled triangles under a polygon stipple: it's discarded in the
+    * program (sgx_lower_stipple_fs) */
+   const struct sgx_stipple *stipple =
+      tris && rs && rs->poly_stipple_enable && ctx->stipple &&
+            rs->fill_front == PIPE_POLYGON_MODE_FILL && rs->fill_back == PIPE_POLYGON_MODE_FILL
+         ? ctx->stipple
+         : NULL;
+   const uint32_t stipple_id = stipple ? stipple->id : 0;
+   const struct sgx_core *core = sgx_screen(ctx->base.screen)->core;
    struct sgx_pipe_shader **slot;
-   uint32_t m = 0;
+   uint8_t cmp[PIPE_MAX_SAMPLERS] = {0};
+   uint16_t swz[PIPE_MAX_SAMPLERS] = {0};
+   uint32_t m = 0, depth = 0, dep_mip = 0;
+   bool keyed = false;
    unsigned unit;
 
    if (!fs->ht_nir)
       return fs;
    BITSET_FOREACH_SET (unit, fs->ht_nir->info.textures_used, SGX_K_TEXSIZE_UNITS) {
       const struct pipe_sampler_view *v = ctx->views[unit];
+      const struct pipe_sampler_state *s = ctx->samplers[unit];
 
-      if (v && v->target == PIPE_TEXTURE_CUBE && sgx_tex_npot_cube(v->texture))
+      if (!v || !v->texture)
+         continue;
+      if (sgx_tex_depth(v->texture->format))
+         depth |= 1u << unit;
+      /* a shadow read's compare function, and a depth view's swizzle (its
+       * depth mode), are compiled in (lower_shadow_in_shader); fs has
+       * LEQUAL and none */
+      if (s && (fs->ht_shadow >> unit & 1) &&
+          s->compare_mode == PIPE_TEX_COMPARE_R_TO_TEXTURE &&
+          s->compare_func != PIPE_FUNC_LEQUAL)
+         cmp[unit] = s->compare_func + 1;
+      if (((fs->ht_shadow | depth) >> unit & 1) &&
+          (v->swizzle_r != PIPE_SWIZZLE_X || v->swizzle_g != PIPE_SWIZZLE_Y ||
+           v->swizzle_b != PIPE_SWIZZLE_Z || v->swizzle_a != PIPE_SWIZZLE_W))
+         swz[unit] = 0x8000 | v->swizzle_r | v->swizzle_g << 3 | v->swizzle_b << 6 |
+                     v->swizzle_a << 9;
+      keyed |= cmp[unit] || swz[unit];
+      if (v->target != PIPE_TEXTURE_CUBE)
+         continue;
+      /* A mipmapped cube's LOD comes from the program: the sampler's own is
+       * about 0.06 high. Not with a nearest mip filter and differing min and
+       * mag filters, whose turn an explicit LOD would move or whose level it
+       * would cut (sgx_draw530.c). */
+      if (sgx_tex_npot_cube(v->texture))
          m |= 1u << unit;
+      else if (core->ht_explicit_lod_cut && (fs->dep_lod_units >> unit & 1) && s &&
+               s->min_mip_filter != PIPE_TEX_MIPFILTER_NONE &&
+               (s->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR ||
+                s->min_img_filter == s->mag_img_filter) &&
+               v->u.tex.last_level > v->u.tex.first_level)
+         dep_mip |= 1u << unit;
    }
-   if (!m)
+   if (!m && !depth && !dep_mip && !keyed && !stipple_id)
       return fs;
    for (unsigned i = 0; i < ARRAY_SIZE(fs->variants_srgb); i++) {
-      if (fs->variants_srgb[i] && !fs->variants_srgb[i]->failed &&
-          fs->variants_srgb[i]->npot_cube == m)
-         return fs->variants_srgb[i];
+      struct sgx_pipe_shader *v = fs->variants_srgb[i];
+
+      if (v && v->npot_cube == m && v->depth == depth && v->dep_mip == dep_mip &&
+          v->ht_stipple == stipple_id && !memcmp(v->compare, cmp, sizeof(cmp)) &&
+          !memcmp(v->swz, swz, sizeof(swz)))
+         return v->failed ? NULL : v;
    }
    slot = &fs->variants_srgb[fs->next_variant_srgb++ % ARRAY_SIZE(fs->variants_srgb)];
    destroy_variant(ctx, *slot);
-   if (!(*slot = CALLOC_STRUCT(sgx_pipe_shader)))
+   struct sgx_pipe_shader *v = *slot = CALLOC_STRUCT(sgx_pipe_shader);
+   if (!v)
       return NULL;
-   (*slot)->discard_pa = -1;
-   (*slot)->depth_pa = -1;
-   (*slot)->npot_cube = m;
-   (*slot)->ht_compiled = compile_shader(ctx, *slot, fs->ht_nir, NULL, 0, 0, NULL, 0, NULL,
-                                         false, 0, NULL, 0, 0, 0, 0, false, false);
-   if (!(*slot)->ht_compiled) {
-      destroy_variant(ctx, *slot);
-      *slot = NULL;
+   v->id = p_atomic_inc_return(&sgx_shader_ids);
+   v->discard_pa = -1;
+   v->depth_pa = -1;
+   v->npot_cube = m;
+   v->depth = depth;
+   v->dep_mip = dep_mip;
+   memcpy(v->compare, cmp, sizeof(cmp));
+   memcpy(v->swz, swz, sizeof(swz));
+   v->ht_stipple = stipple_id;
+   nir_shader *nir = fs->ht_nir;
+
+   if (stipple) {
+      nir = nir_shader_clone(NULL, fs->ht_nir);
+      sgx_lower_stipple_fs(nir, stipple->rows);
    }
-   return *slot;
+   v->ht_compiled = compile_shader(ctx, v, nir, NULL, 0, 0, keyed ? swz : NULL, 0, NULL, false,
+                                   depth, keyed ? cmp : NULL, 0, 0, dep_mip, 0, false, false);
+   if (nir != fs->ht_nir)
+      ralloc_free(nir);
+   /* kept when it failed: the next draw doesn't compile it again */
+   v->failed = !v->ht_compiled;
+   return v->failed ? NULL : v;
 }
 
 /* the compiled fragment shader's program with its color blended (b), or

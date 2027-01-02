@@ -4,5 +4,5 @@
 # caught. The core is in bring-up, so it will
 # change on purpose: regenerate with
 #   python3 ukernel/golden/check.py sgx531 --write
-sha256 3e71875f6e3bdad286e0241bafb372f861cc8b00c015de40b2e7798856064a5a
-bytes  17176
+sha256 28177227e01761334239925f5c69650a5e6b76017103a30255d39b15124eaf54
+bytes  16848

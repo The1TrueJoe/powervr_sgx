@@ -1709,11 +1709,13 @@ blit_dst_ok(struct pipe_screen *pscreen, const struct sgx_resource *dst,
    if (sgx_drv_debug & SGX_DEBUG_NO_TEX_BLITS)
       return false;
    /* (a host-tiled core's PBE writes rows only: a mipmapped texture's
-    * twiddled level 0 is written on the CPU; and an X8 texture's X byte
+    * twiddled level 0 is written on the CPU, as is one whose rows nothing
+    * rendered into yet, which a sample would read back; and an X8 texture's X byte
     * stays 1 only through a compiled program's epilogue, which u_blitter's
     * noperspective one isn't) */
    if (sgx_screen(pscreen)->core->host_tiled &&
        (sgx_tex_twiddled(&dst->base, dst->base.width0, dst->base.height0) ||
+        (sgx_tex_ht_chain_needed(&dst->base) && !sgxws_bo_valid(&dst->bo)) ||
         !util_format_has_alpha(format)))
       return false;
    return dst->base.target == PIPE_TEXTURE_2D && dst->base.array_size == 1 &&
