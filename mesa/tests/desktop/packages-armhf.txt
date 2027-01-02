@@ -1,0 +1,25 @@
+# The armhf desktop test root (Debian 13 trixie armhf), built by .github/workflows/mesa-armhf-desktop.yml for an
+# OMAP3630 board: 478 MB of RAM, so Xorg and a bare window manager, no Xfce. One package per line.
+# Debian's own Mesa comes along as glvnd's fallback; ours is /opt/sgx from the same workflow.
+xserver-xorg-core
+xinit
+x11-xserver-utils
+x11-utils
+xauth
+xterm
+twm
+fonts-dejavu-core
+mesa-utils
+mesa-utils-bin
+libglvnd0
+libgl1
+libegl1
+libgles2
+libgbm1
+libdrm2
+libudev1
+procps
+passwd
+less
+# piglit's GL tests, against our Mesa through glvnd
+piglit
