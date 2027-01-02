@@ -127,6 +127,8 @@ struct sgx_core {
                                stall the 3D [HW] */
    unsigned ht_obj_pdstask; /* an object's, at most: a program's pixel size
                                may lower it */
+   unsigned ht_ta_obj_pdstask; /* an object's on the TA route (sgxws_dev.native_ta),
+                               * 0: ht_obj_pdstask [HW] */
    uint32_t ht_pbe_side;    /* the end-of-tile emit's PBE sideband for
                                BGRA8888 [HW] */
    uint32_t ht_tile_mask;   /* the end-of-tile tile word's mask of

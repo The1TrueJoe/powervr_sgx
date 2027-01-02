@@ -61,6 +61,15 @@ ht_obj_base(const struct sgxws_ctx *c)
 {
    return HT_OBJ_CTL_BITS | HT_PDSTASK(c->dev->core->ht_obj_pdstask);
 }
+/* the same on the TA route, where a core may take another PDSTASK */
+static uint32_t
+ta_obj_base(const struct sgxws_ctx *c)
+{
+   const struct sgx_core *core = c->dev->core;
+
+   return HT_OBJ_CTL_BITS |
+          HT_PDSTASK(core->ht_ta_obj_pdstask ? core->ht_ta_obj_pdstask : core->ht_obj_pdstask);
+}
 /* the PDSTASK a pixel size takes: the size in fours times PDSTASK at most
  * 256.  Programs over that reset the GPU from about 290 (36 x 8; 20 x 16
  * now and then); PDSTASK over 16 always does (2026-12-07) */
@@ -1305,7 +1314,7 @@ ta_build(struct sgxws_ctx *c, struct sgxws_ht_job *j, const uint32_t clear_pds[3
          .argb = {h->clear_argb, h->clear_argb, h->clear_argb},
       };
       const struct ht_tri *one = &clr;
-      const uint32_t pds[3] = {clear_pds[0], ht_obj_base(c) | 1, clear_pds[2]};
+      const uint32_t pds[3] = {clear_pds[0], ta_obj_base(c) | 1, clear_pds[2]};
 
       ta_state(&t, clear_isp, pds);
       ta_draw(&t, &one, 1);
@@ -1673,7 +1682,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
             iter = k == n_colors;
          }
          tri_pds[3 * i + 0] = clear_pds[0];
-         tri_pds[3 * i + 1] = obj_ctl | (iter ? 2 : 1);
+         tri_pds[3 * i + 1] = ta_obj_base(c) | (iter ? 2 : 1);
          tri_pds[3 * i + 2] = iter ? iter_prim : prims[k];
       }
       e = tri_pds ? ta_build(c, j, clear_pds, tri_pds, &clear_isp) : -ENOMEM;
