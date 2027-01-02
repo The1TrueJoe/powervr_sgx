@@ -1182,6 +1182,15 @@ pds_put_vtx(struct sgxws_ctx *c, const uint32_t *src, unsigned rows, unsigned co
    return va;
 }
 
+/* a VDM word's PDS program address */
+static uint32_t
+ta_pds(const struct sgxws_ctx *c, uint32_t va)
+{
+   if (!c->dev->core->ta_vdm_pds_abs)
+      va -= c->dev->heap_base[SGX_HEAP_PDSPIXEL];
+   return va >> 4;
+}
+
 struct ta_stream {
    struct sgxws_ctx *c;
    uint32_t *vdm;
@@ -1237,7 +1246,7 @@ ta_state(struct ta_stream *t, const struct sgxws_ht_isp *isp, const uint32_t pds
       t->full = true;
       return;
    }
-   ta_word(t, 0x40000000 | va >> 4);
+   ta_word(t, 0x40000000 | ta_pds(c, va));
    ta_word(t, rows << 26 | 0x02022203);
 }
 
@@ -1291,7 +1300,7 @@ ta_draw(struct ta_stream *t, const struct ht_tri *const *tris, unsigned n)
    ta_word(t, ix_va);
    ta_word(t, 7u << 28);
    ta_word(t, 0x003fffff);
-   ta_word(t, va >> 4);
+   ta_word(t, ta_pds(c, va));
    ta_word(t, 2u << 25 | 3 << 23 | 2 << 7 | rows); /* 8 output dwords */
 }
 
@@ -1319,7 +1328,7 @@ ta_close(struct ta_stream *t, bool terminate)
       t->full = true;
       return;
    }
-   ta_word(t, (terminate ? 0x60000000 : 0x40000000) | va >> 4);
+   ta_word(t, (terminate ? 0x60000000 : 0x40000000) | ta_pds(c, va));
    ta_word(t, rows << 26 | (terminate ? 0x02022201 : 0x02024201));
 }
 
@@ -1402,8 +1411,13 @@ ta_build(struct sgxws_ctx *c, struct sgxws_ht_job *j, const uint32_t clear_pds[3
    c->bg_pds[0] = clear_pds[0];
    c->bg_pds[1] = 0;
    c->bg_pds[2] = clear_pds[2];
-   if (c->dev->verbose)
-      mesa_logi("sgx: TA frame: %u triangles, %u VDM words", h->n_tris, t.n);
+   if (c->dev->verbose) {
+      mesa_logi("sgx: TA frame: %u triangles, %u VDM words at 0x%08x", h->n_tris, t.n, start);
+      for (unsigned i = 0; i < t.n; i += 4)
+         mesa_logi("sgx: TA vdm %3u: %08x %08x %08x %08x", i, t.vdm[i],
+                   i + 1 < t.n ? t.vdm[i + 1] : 0, i + 2 < t.n ? t.vdm[i + 2] : 0,
+                   i + 3 < t.n ? t.vdm[i + 3] : 0);
+   }
    return 0;
 }
 
