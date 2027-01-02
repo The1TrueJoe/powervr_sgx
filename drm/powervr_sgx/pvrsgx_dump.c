@@ -46,7 +46,7 @@ MODULE_PARM_DESC(read_ukregs, "Bring-up: dump the SGX530 registers its microkern
 static unsigned int pvrsgx_probe_read[32];
 static int pvrsgx_probe_read_n;
 module_param_array_named(probe_read, pvrsgx_probe_read, uint, &pvrsgx_probe_read_n, 0444);
-MODULE_PARM_DESC(probe_read, "Bring-up (SGX530, with read_ukregs): register offsets to add to the hang dump, read only (default none)");
+MODULE_PARM_DESC(probe_read, "Bring-up (SGX530, SGX535, with read_ukregs): register offsets to add to the hang dump, read only (default none)");
 
 static void dump_ukregs(struct seq_buf *sb, struct pvrsgx_device *sdev)
 {
@@ -57,7 +57,8 @@ static void dump_ukregs(struct seq_buf *sb, struct pvrsgx_device *sdev)
 		0xb10, 0xb1c,
 	};
 
-	if (!pvrsgx_read_ukregs || sdev->family->core != PVRSGX_CORE_SGX530)
+	if (!pvrsgx_read_ukregs || (sdev->family->core != PVRSGX_CORE_SGX530 &&
+				    sdev->family->core != PVRSGX_CORE_SGX535))
 		return;
 	for (int i = 0; i < ARRAY_SIZE(regs); i++)
 		seq_buf_printf(sb, "UK_READ              0x%04x 0x%08x\n", regs[i],
