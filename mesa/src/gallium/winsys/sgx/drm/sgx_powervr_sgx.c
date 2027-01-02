@@ -1066,12 +1066,12 @@ sgx544_render_jobs(const struct psgx_dev *dd)
 }
 
 /* Whether a core's frames are transfer jobs with no RT dataset: a
- * host-tiled core's (sgx_frame530.c), and the SGX544's on a kernel without
+ * host-tiled core's (sgx_frame530.c) unless its TA bins them, and the SGX544's on a kernel without
  * its render job (sgx_frame544.c: the 3D stage alone) */
 static bool
 transfer_frames(const struct psgx_dev *dd)
 {
-   return dd->base.core->host_tiled ||
+   return (dd->base.core->host_tiled && !dd->base.native_ta) ||
           (dd->base.core->usse == SGX_USSE2 && !sgx544_render_jobs(dd));
 }
 
@@ -1824,7 +1824,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
    uint64_t point, t0;
    int e = 0;
 
-   if (c->dev->core->host_tiled)
+   if (c->dev->core->host_tiled && !c->ht_job.ta)
       return psgx_kick_transfer(c, seq);
    if (c->dev->core->usse == SGX_USSE2)
       return psgx_kick_sgx544(c, seq);
@@ -1850,10 +1850,13 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
 
    /* the scene's VDM stream (it ends with the terminate words), then one of
     * the terminate words alone */
-   for (unsigned i = 0; i < TA_KICKS; i++) {
+   /* (a frame the TA bins for a host-tiled core: one kick of its stream) */
+   const unsigned n_kicks = c->ht_job.ta ? 1 : TA_KICKS;
+
+   for (unsigned i = 0; i < n_kicks; i++) {
       kicks[i] = (struct drm_powervr_sgx_cmd_ta_kick){
          .head.size = sizeof(kicks[i]),
-         .vdm_base = c->vdm_start,
+         .vdm_base = c->ht_job.ta ? c->ht_job.vdm_base : c->vdm_start,
       };
       if (i) {
          kicks[i].vdm_base = c->vdm.bo.va + ((c->vdm.used + 3) & ~3u);
@@ -1925,7 +1928,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
                        .count = n_ranges,
                        .array = (uintptr_t)ranges},
       .ta_kicks = {.stride = sizeof(kicks[0]),
-                   .count = TA_KICKS,
+                   .count = n_kicks,
                    .array = (uintptr_t)kicks},
       .rt_dataset_handle = (uint32_t)(uintptr_t)c->rt->k,
    };
@@ -2177,6 +2180,11 @@ sgxws_powervr_sgx_dev_create(int fd, const struct sgxws_dev_options *opts,
    d->usse_window_log2 =
       (uint8_t)heaps[DRM_POWERVR_SGX_HEAP_USSE_PIXEL].usse_window_log2;
    d->doutu_offset_bytes = !!(li.caps & DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES);
+   /* SGX_NATIVE_TA=1: a host-tiled core's frames go through its TA when the
+    * kernel runs the SGX531 stream (the SGX535's sgx535_native; sgx_frame.c
+    * drops it for any other core) */
+   d->native_ta = (li.caps & DRM_POWERVR_SGX_CAP_NATIVE_TA) && getenv("SGX_NATIVE_TA") &&
+                  atoi(getenv("SGX_NATIVE_TA"));
    if ((e = xioctl(fd, DRM_IOCTL_POWERVR_SGX_CREATE_VM_CONTEXT, &vm))) {
       mesa_loge("sgx: CREATE_VM_CONTEXT failed: %d", e);
       goto fail_heaps;

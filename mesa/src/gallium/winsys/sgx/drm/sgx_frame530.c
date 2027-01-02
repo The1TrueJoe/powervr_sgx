@@ -27,6 +27,7 @@
 #include "util/u_math.h"
 
 #include "sgx_frame.h"
+#include "sgx_pds.h"
 
 /* ---- the parameter buffer: one per slot, its base 1 MiB aligned (the 3D
  * request base; streams and objects are offsets from it) */
@@ -233,6 +234,9 @@ struct sgxws_ht {
     * task (its PBE words by DMA, so no temporaries), the ptoff task, the
     * iterated color's pixel task */
    uint32_t nop_use, eot_use, ptoff_use, iter_use, mod_use;
+   /* the TA route's vertex programs (sgxws_dev.native_ta): a state update's,
+    * the stream end's and the vertices' (window position, color) */
+   uint32_t ta_state_use, ta_close_use, ta_vtx_use;
    bool clear;
    uint32_t clear_argb;
    float clear_depth;
@@ -243,6 +247,7 @@ struct sgxws_ht {
    /* the tiles the next triangles may be binned to (sgxws_ht_tile_window) */
    bool win_on;
    uint16_t win[4];
+   bool win_used; /* a triangle of this frame was binned to a window */
    /* the frame's triangles, in draw order (sgxws_ht_tri): the vertex words
     * (x << 16 | y in 16ths of a pixel from 0x4000), depths, colors or the
     * texture (an index into texs, else -1) and its coordinates, and the
@@ -325,6 +330,20 @@ sgxws_ht_init(struct sgxws_ctx *c)
       free(h);
       return -ENOMEM;
    }
+   if (c->dev->native_ta) {
+      const struct sgx_fixed_prog *pr[] = {&c->fixed.state_531, &c->fixed.close_531,
+                                           &c->fixed.vertex_531};
+      uint32_t *use[] = {&h->ta_state_use, &h->ta_close_use, &h->ta_vtx_use};
+
+      sgx_fixed_progs_load(&c->fixed);
+      for (unsigned i = 0; i < 3; i++) {
+         *use[i] = sgxws_usse_upload(c, true, pr[i]->w, pr[i]->n, NULL, 0);
+         if (!*use[i]) {
+            free(h);
+            return -ENOMEM;
+         }
+      }
+   }
    c->ht = h;
    return 0;
 }
@@ -356,6 +375,7 @@ sgxws_ht_begin(struct sgxws_ctx *c)
    c->ht->clear_z = false;
    c->ht->clear_stencil = -1;
    c->ht->n_tris = 0;
+   c->ht->win_used = false;
    c->ht->n_texs = 0;
    c->ht->n_progs = 0;
    c->ht->n_set_data = 0;
@@ -527,6 +547,7 @@ add_tri(struct sgxws_ctx *c, const struct sgxws_ht_vert *const v[3], int *e)
    unsigned ty1 = (unsigned)((MIN2(y1, (float)s->h) - 1e-3f) / HT_TILE_H);
 
    if (h->win_on) {
+      h->win_used = true;
       tx0 = MAX2(tx0, h->win[0]), ty0 = MAX2(ty0, h->win[1]);
       tx1 = MIN2(tx1, h->win[2]), ty1 = MIN2(ty1, h->win[3]);
       if (tx0 > tx1 || ty0 > ty1)
@@ -1040,6 +1061,292 @@ tri_isp(const struct sgxws_ht *h, const struct ht_tri *t)
    return t->tex >= 0 ? tex_isp(t->modulate) : HT_ISP;
 }
 
+/* ------------------------------------------------------------ the TA route
+ *
+ * With sgxws_dev.native_ta, a frame's triangles go through the TA on the
+ * SGX531 stream, the frame tool's native frame (sgx535.md, "The hardware
+ * TA"). Each run of triangles with the same ISP and PDS words gets a 12-word
+ * TA state block. Their window positions, depths and colors go through
+ * ta_vtx_use. Two closing updates end the stream. The TA bins them into the
+ * render's parameter buffer. The objects' pixel programs are the host
+ * path's. A frame this route doesn't take yet is host-tiled. */
+
+#define TA_VTX_DWORDS 4 /* x, y, z, the packed color */
+#define TA_DRAW_TRIS  64
+
+/* DOUTU word 0 of a vertex program */
+static uint32_t
+doutu_vtx(struct sgxws_ctx *c, uint32_t use_va)
+{
+   uint32_t off = use_va - c->dev->heap_base[SGX_HEAP_VTXSHADER];
+   unsigned win = c->dev->usse_window_log2;
+   uint32_t in = off & ((1u << win) - 1);
+
+   return ((off >> win) + c->dev->usse_base_index[1]) |
+          (c->dev->doutu_offset_bytes ? (in & ~7u) << 4 : (in >> 3) << 4);
+}
+
+static uint32_t
+ta_movs(unsigned r1, unsigned r2, const uint8_t sel[4], bool x2, uint8_t cc,
+        enum sgx_pds_dout dest)
+{
+   return sgx_pds_encode(&(struct sgx_pds_instr){
+      .opc = SGX_PDS_OPC_MOVS,
+      .cc = cc,
+      .x2 = x2,
+      .s27 = x2,
+      .dest = dest,
+      .r1 = r1,
+      .r2 = r2,
+      .sel = {sel[0], sel[1], sel[2], sel[3]},
+   });
+}
+
+/* a VDM-launched program (rows of DS0 DS0 DS1 DS1, then its code) into the
+ * frame's PDS vertex ring, 8-word data blocks; 0 when the ring is full */
+static uint32_t
+pds_put_vtx(struct sgxws_ctx *c, const uint32_t *src, unsigned rows, unsigned code_words,
+            uint32_t *rows_out)
+{
+   unsigned out = pds_rows(rows);
+   uint32_t *p, va = sgxws_frame_alloc(c, SGXWS_FRAME_PDS_VTX, (out * 4 + code_words) * 4,
+                                       16, &p);
+
+   if (!va)
+      return 0;
+   memset(p, 0, out * 16);
+   for (unsigned i = 0; i < rows * 4; i++)
+      p[ds_word((i >> 2) * 2 + (i & 1) + (i & 2 ? 0x40 : 0))] = src[i];
+   memcpy(p + out * 4, src + rows * 4, code_words * 4);
+   *rows_out = out;
+   return va;
+}
+
+struct ta_stream {
+   struct sgxws_ctx *c;
+   uint32_t *vdm;
+   unsigned n, max;
+   bool full;
+};
+
+static void
+ta_word(struct ta_stream *t, uint32_t w)
+{
+   if (t->n == t->max) {
+      t->full = true;
+      return;
+   }
+   t->vdm[t->n++] = w;
+}
+
+/* a TA state block: the ISP words, the PDS words, the region clip (16-pixel
+ * tiles), one color set after 1/w, the MTE's */
+static void
+ta_state(struct ta_stream *t, const struct sgxws_ht_isp *isp, const uint32_t pds[3])
+{
+   struct sgxws_ctx *c = t->c;
+   const struct sgxws_rt *s = c->rt;
+   uint32_t *b, blk_va = sgxws_frame_alloc(c, SGXWS_FRAME_GEN, 12 * 4, 16, &b);
+   uint32_t prog[4 * 2 + 3], rows, va;
+   static const uint8_t lohi[4] = {0, 1, 0, 0}, lohi_s2[4] = {0, 1, 2, 0};
+
+   if (!blk_va) {
+      t->full = true;
+      return;
+   }
+   b[0] = 0xd4c3;
+   b[1] = isp->a;
+   b[2] = isp->b;
+   b[3] = pds[0];
+   b[4] = pds[1];
+   b[5] = pds[2];
+   b[6] = 0x80000000 | (s->w - 1) >> 4;
+   b[7] = (s->h - 1) >> 4;
+   b[8] = 0x08001800;
+   b[9] = 0x00010000;
+   b[10] = b[11] = 0;
+   memset(prog, 0, sizeof(prog));
+   prog[0] = blk_va;
+   prog[1] = 11 << 21 | 11; /* 12 dwords to pa0 */
+   prog[4] = doutu_vtx(c, c->ht->ta_state_use) | 0x200000;
+   prog[8] = ta_movs(0, 0, lohi, false, SGX_PDS_CC_ALWAYS, SGX_PDS_DOUTD);
+   prog[9] = ta_movs(1, 0, lohi_s2, false, SGX_PDS_CC_ALWAYS, SGX_PDS_DOUTU);
+   prog[10] = HALT;
+   va = pds_put_vtx(c, prog, 2, 3, &rows);
+   if (!va) {
+      t->full = true;
+      return;
+   }
+   ta_word(t, 0x40000000 | va >> 4);
+   ta_word(t, rows << 26 | 0x02022203);
+}
+
+/* n triangles' vertices, in order: one indexed draw, a vertex a task */
+static void
+ta_draw(struct ta_stream *t, const struct ht_tri *const *tris, unsigned n)
+{
+   struct sgxws_ctx *c = t->c;
+   const unsigned nv = 3 * n;
+   uint32_t *vb, vb_va = sgxws_frame_alloc(c, SGXWS_FRAME_GEN, nv * TA_VTX_DWORDS * 4, 16, &vb);
+   uint32_t *ix, ix_va = sgxws_frame_alloc(c, SGXWS_FRAME_GEN, DIV_ROUND_UP(nv, 2) * 4, 16, &ix);
+   uint32_t prog[4 * 2 + 4], rows, va;
+   static const uint8_t dma[4] = {0, 1, 2, 2}, task[4] = {0, 1, 3, 0};
+
+   if (!vb_va || !ix_va) {
+      t->full = true;
+      return;
+   }
+   for (unsigned i = 0; i < n; i++)
+      for (unsigned k = 0; k < 3; k++) {
+         uint32_t *o = vb + (3 * i + k) * TA_VTX_DWORDS;
+         uint32_t xy = tris[i]->v[k];
+
+         o[0] = fui(((float)(xy >> 16) - 0x4000) / 16.0f);
+         o[1] = fui(((float)(xy & 0xffff) - 0x4000) / 16.0f);
+         o[2] = fui(tris[i]->z[k]);
+         o[3] = tris[i]->argb[k];
+      }
+   for (unsigned i = 0; i < nv; i += 2)
+      ix[i / 2] = (i + 1) << 16 | i;
+   memset(prog, 0, sizeof(prog));
+   prog[0] = vb_va;
+   prog[1] = TA_VTX_DWORDS - 1; /* DOUTD: dwords - 1, to pa0 */
+   prog[2] = TA_VTX_DWORDS * 4; /* ds1[0]: the stride */
+   prog[4] = doutu_vtx(c, c->ht->ta_vtx_use);
+   /* the vertex's address: in0 times the stride, into ds1[0x30] */
+   prog[8] = sgx_pds_encode(&(struct sgx_pds_instr){.opc = SGX_PDS_OPC_MUL16,
+                                                    .cc = SGX_PDS_CC_ALWAYS,
+                                                    .src1 = SGX_PDS_IN(0),
+                                                    .src2 = SGX_PDS_DS1(0),
+                                                    .dst = SGX_PDS_DS1(0x30)});
+   prog[9] = ta_movs(0, 0x18, dma, true, SGX_PDS_CC_ALWAYS, SGX_PDS_DOUTD);
+   prog[10] = ta_movs(1, 0, task, false, SGX_PDS_CC_3, SGX_PDS_DOUTU);
+   prog[11] = HALT;
+   va = pds_put_vtx(c, prog, 2, 4, &rows);
+   if (!va) {
+      t->full = true;
+      return;
+   }
+   ta_word(t, 0x81c00000 | nv); /* triangles */
+   ta_word(t, ix_va);
+   ta_word(t, 7u << 28);
+   ta_word(t, 0x003fffff);
+   ta_word(t, va >> 4);
+   ta_word(t, 2u << 25 | 3 << 23 | 2 << 7 | rows); /* 8 output dwords */
+}
+
+/* the stream's end: a closing update, then the terminate's */
+static void
+ta_close(struct ta_stream *t, bool terminate)
+{
+   struct sgxws_ctx *c = t->c;
+   const struct sgxws_rt *s = c->rt;
+   uint32_t prog[4 * 3 + 4], rows, va;
+   static const uint8_t lohi[4] = {0, 1, 0, 0}, task[4] = {0, 1, 2, 0};
+
+   memset(prog, 0, sizeof(prog));
+   prog[0] = doutu_vtx(c, c->ht->ta_close_use);
+   prog[4] = terminate ? 0x2000 : 0x800;
+   prog[5] = 0;
+   prog[8] = terminate ? ((s->w - 1) >> 4) << 16 | (s->h - 1) >> 4 : 0;
+   prog[9] = 0x100;
+   prog[12] = ta_movs(1, 0, lohi, false, SGX_PDS_CC_ALWAYS, SGX_PDS_DOUTA);
+   prog[13] = ta_movs(2, 0, lohi, false, SGX_PDS_CC_ALWAYS, SGX_PDS_DOUTA);
+   prog[14] = ta_movs(0, 0, task, false, SGX_PDS_CC_ALWAYS, SGX_PDS_DOUTU);
+   prog[15] = HALT;
+   va = pds_put_vtx(c, prog, 3, 4, &rows);
+   if (!va) {
+      t->full = true;
+      return;
+   }
+   ta_word(t, (terminate ? 0x60000000 : 0x40000000) | va >> 4);
+   ta_word(t, rows << 26 | (terminate ? 0x02022201 : 0x02024201));
+}
+
+/* whether the TA route takes this frame: flat or gouraud colored triangles
+ * after a clear, no stencil, no tile window */
+static bool
+ta_takes(const struct sgxws_ht *h)
+{
+   if (!h->clear || h->clear_stencil >= 0 || h->win_used)
+      return false;
+   for (unsigned i = 0; i < h->n_tris; i++) {
+      const struct ht_tri *t = &h->tris[i];
+
+      if (t->tex >= 0 || t->prog >= 0 || (t->isp.a & HT_ISPA_ISPC))
+         return false;
+   }
+   return true;
+}
+
+/* the frame's stream: the clear as a triangle over the target, then the
+ * triangles, a state block at each change of ISP or PDS words. 0, or
+ * -ENOSPC when the frame's rings are full */
+static int
+ta_build(struct sgxws_ctx *c, struct sgxws_ht_job *j, const uint32_t clear_pds[3],
+         const uint32_t *tri_pds, const struct sgxws_ht_isp *clear_isp)
+{
+   struct sgxws_ht *h = c->ht;
+   const struct sgxws_rt *s = c->rt;
+   const unsigned max = 16 + h->n_tris * 8 + DIV_ROUND_UP(h->n_tris, TA_DRAW_TRIS) * 6;
+   struct ta_stream t = {.c = c, .max = max};
+   uint32_t start = sgxws_frame_alloc(c, SGXWS_FRAME_VDM, max * 4, 16, &t.vdm);
+   const struct ht_tri *run[TA_DRAW_TRIS];
+   unsigned n_run = 0;
+
+   if (!start)
+      return -ENOSPC;
+   /* the clear */
+   {
+      struct ht_tri clr = {
+         .v = {0x40004000, (0x4000 + 32 * s->w) << 16 | 0x4000,
+               0x40000000 | (0x4000 + 32 * s->h)},
+         .z = {h->clear_depth, h->clear_depth, h->clear_depth},
+         .argb = {h->clear_argb, h->clear_argb, h->clear_argb},
+      };
+      const struct ht_tri *one = &clr;
+      const uint32_t pds[3] = {clear_pds[0], ht_obj_base(c) | 1, clear_pds[2]};
+
+      ta_state(&t, clear_isp, pds);
+      ta_draw(&t, &one, 1);
+   }
+   const uint32_t *last = NULL;
+   const struct sgxws_ht_isp *last_isp = NULL;
+
+   for (unsigned i = 0; i < h->n_tris && !t.full; i++) {
+      const struct ht_tri *tri = &h->tris[i];
+      const uint32_t *pds = tri_pds + 3 * i;
+
+      if (!last || memcmp(pds, last, 12) || tri->isp.a != last_isp->a ||
+          tri->isp.b != last_isp->b || n_run == TA_DRAW_TRIS) {
+         if (n_run)
+            ta_draw(&t, run, n_run);
+         n_run = 0;
+         if (!last || memcmp(pds, last, 12) || tri->isp.a != last_isp->a ||
+             tri->isp.b != last_isp->b)
+            ta_state(&t, &tri->isp, pds);
+         last = pds;
+         last_isp = &tri->isp;
+      }
+      run[n_run++] = tri;
+   }
+   if (n_run)
+      ta_draw(&t, run, n_run);
+   ta_close(&t, false);
+   ta_close(&t, true);
+   ta_word(&t, 0xc0000000);
+   if (t.full)
+      return -ENOSPC;
+   j->ta = true;
+   j->vdm_base = start;
+   c->bg_pds[0] = clear_pds[0];
+   c->bg_pds[1] = 0;
+   c->bg_pds[2] = clear_pds[2];
+   if (c->dev->verbose)
+      mesa_logi("sgx: TA frame: %u triangles, %u VDM words", h->n_tris, t.n);
+   return 0;
+}
+
 int
 sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
 {
@@ -1056,6 +1363,7 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    unsigned n_colors = 0;
    int e, load = -1;
 
+   j->ta = false;
    if (c->draws != h->n_tris) {
       mesa_logw("sgx: draws the GPU would shade aren't rendered on this core");
       return -ENOTSUP;
@@ -1345,6 +1653,43 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
    }
    w[HT_PBE / 4 + 3] = t->va & ~3u;
    w[HT_PBE / 4 + 4] = (t->stride - 1) >> 1;
+
+   /* the TA route (sgxws_dev.native_ta): the PBE words above, the programs,
+    * and a VDM stream in place of the objects, streams and headers */
+   if (c->dev->native_ta && ta_takes(h)) {
+      struct sgxws_ht_isp clear_isp = {HT_ISPA_CLEAR, HT_ISPB_DEFAULT};
+      uint32_t *tri_pds = malloc(MAX2(h->n_tris, 1) * 3 * sizeof(uint32_t));
+
+      if (!h->clear_z && t->zls_load)
+         clear_isp.a |= 1u << 20;
+      for (unsigned i = 0; tri_pds && i < h->n_tris; i++) {
+         const struct ht_tri *tri = &h->tris[i];
+         bool iter = tri->argb[1] != tri->argb[0] || tri->argb[2] != tri->argb[0];
+         unsigned k = 0;
+
+         if (!iter) {
+            while (k < n_colors && argbs[k] != tri->argb[0])
+               k++;
+            iter = k == n_colors;
+         }
+         tri_pds[3 * i + 0] = clear_pds[0];
+         tri_pds[3 * i + 1] = obj_ctl | (iter ? 2 : 1);
+         tri_pds[3 * i + 2] = iter ? iter_prim : prims[k];
+      }
+      e = tri_pds ? ta_build(c, j, clear_pds, tri_pds, &clear_isp) : -ENOMEM;
+      free(tri_pds);
+      if (!e) {
+         free(cnt), free(at);
+         sgxws_bo_cpu_written(&h->pb[c->slot]);
+         c->pixev = pixel_event(c, base + HT_PBE, tiles == 1, &c->pixev_rows);
+         j->pixel_event = c->pixev;
+         j->pixel_event_rows = c->pixev_rows;
+         j->pb = &h->pb[c->slot];
+         return 0;
+      }
+      /* (a full ring: host-tiled, as the rest of this frame has it) */
+      j->ta = false;
+   }
 
    /* The clear as an object, as the stock driver draws it: one triangle over
     * the whole target, first in every tile's stream.  Tiles where the
