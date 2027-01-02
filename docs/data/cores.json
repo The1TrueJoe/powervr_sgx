@@ -77,7 +77,7 @@
       "platforms": "Allwinner A31 (the port's board); TI OMAP5, AM57xx and Allwinner A83T untried",
       "kernel": "Runs the A31's SGX544MP2 behind `powervr_sgx.sgx544=1` (#695); the OMAP4470's single core comes with #698",
       "microkernel": "Image in the same source, lowered to USSE2 (`ukernel/cores/sgx544`): the one-list TA/3D overlap build the board runs; the in-tree driver doesn't load it yet",
-      "mesa": "OpenGL ES 2.0: the Gallium driver and winsys build the core's frames (`sgx_draw544.c`, `sgx_frame544*.c`) through the compiler's USSE2 backend (#610, #666); OpenGL ES 3.0 pieces behind `SGX_ES3=1`, not reported",
+      "mesa": "OpenGL ES 3.0, reported and on by default: the Gallium driver and winsys build the core's frames (`sgx_draw544.c`, `sgx_frame544*.c`) through the compiler's USSE2 backend (#610, #666), and the compiler and driver fill in what the hardware lacks (`SGX_ES3=0` or `SGX_DEBUG=noes3` for ES 2.0's set)",
       "gating": "`powervr_sgx.sgx544=1`, off by default",
       "tests": "`ukernel/golden/sgx544.sha256`; `ukernel/test_usse2.py`; `meson test --suite sgx` (`sgx2_compiler`, `sgx_tex544`, `sgx_frame544`, `sgx_fprint`, `sgx_drawbench` on a fake device); `mesa/tests/sgx_tri544.c` and the other `*544.c` programs on the board",
       "readme": [
@@ -153,13 +153,13 @@
       "platforms": "An MT8377 tablet (rev 1.1.0); MT6513, MT6573, MT6575 and MT6577 untried",
       "kernel": "Powers, identifies and runs the core; one memory context, so clients aren't isolated",
       "microkernel": "Boots and runs 3D transfers from the open image",
-      "mesa": "None yet",
+      "mesa": "Host-tiled OpenGL ES 2.0 on an MT8377, including 1,473 dEQP-GLES2 fragment operator cases",
       "gating": "`DRM_POWERVR_SGX_OF`, then `powervr_sgx.allow_unisolated=1` and `powervr_sgx.sgx531=1`",
-      "tests": "`ukernel/golden/sgx531.sha256`; `ukernel/test_sgx531.py`; `drm/tests/powervr_sgx_blit.c`",
+      "tests": "`ukernel/golden/sgx531.sha256`; `ukernel/test_sgx531.py`; `mesa/tests/sgx_hwt530.c`; dEQP-GLES2 on rev 1.1.0",
       "readme": [
         {
           "hardware": "MediaTek MT8377, MT6513, MT6573, MT6575, MT6577",
-          "note": "off by default; 3D transfers on an MT8377 tablet ([notes](docs/porting/cores/sgx531.md))"
+          "note": "off by default; host-tiled OpenGL ES 2.0 in part on an MT8377 tablet ([notes](docs/porting/cores/sgx531.md))"
         }
       ]
     },
@@ -415,7 +415,7 @@
     },
     {
       "name": "MediaTek MT8377",
-      "devices": "A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel and 3D transfers",
+      "devices": "A tablet ([#70](https://github.com/The1TrueJoe/powervr_sgx/issues/70)): open microkernel, 3D transfers and host-tiled rendering",
       "core": "sgx531",
       "family": null,
       "tested": true

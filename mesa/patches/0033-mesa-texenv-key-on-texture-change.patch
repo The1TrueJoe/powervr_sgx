@@ -1,0 +1,217 @@
+mesa: look up the texenv program only when its texture inputs change
+
+With the fixed-function fragment path, _mesa_update_state_locked ran
+update_program on every _NEW_TEXTURE_OBJECT or _NEW_TEXTURE_STATE: each
+glBindTexture between draws built the texenv program's key, searched the
+program cache and rebuilt the fixed-function vertex key as well, though
+binding another texture of the same kind leaves both keys as they were.
+ioquake3's opengl1 renderer binds a texture before most draws; on an
+Atom the lookup (update_program, the key and the cache search) was
+1.8% of the process.
+
+The key takes from each enabled unit its texture's target, whether it
+does a shadow comparison, and the packed combiner state. All three are
+derived in update_ff_texture_state, so it now reports when any of them
+changes, comparing the packed state with the unit's last and keeping the
+target and shadow bit in a new _TexEnvSource, and
+_mesa_update_texture_state flags _NEW_FF_FRAG_PROGRAM for it. Which units
+are enabled, texgen and the texture matrices were flagged already. The
+texenv program then revalidates on _NEW_FF_FRAG_PROGRAM and _NEW_BUFFERS
+instead of on any texture change; everything else its key reads (fog,
+lighting, alpha test, point sprites, varying inputs) already raises
+_NEW_FF_FRAG_PROGRAM where it is set.
+
+diff --git a/src/mesa/main/mtypes.h b/src/mesa/main/mtypes.h
+index 5822d53..635fc68 100644
+--- a/src/mesa/main/mtypes.h
++++ b/src/mesa/main/mtypes.h
+@@ -1287,6 +1287,12 @@ struct gl_fixedfunc_texture_unit
+    /** Current compressed TexEnv & Combine state */
+    struct gl_tex_env_combine_packed _CurrentCombinePacked;
+ 
++   /**
++    * The enabled texture's TargetIndex, with bit 4 set for a shadow
++    * comparison, as the texenv program's key last saw them.
++    */
++   GLubyte _TexEnvSource;
++
+    /**
+     * Currently enabled combiner state.  This will point to either
+     * \c Combine or \c _EnvMode.
+diff --git a/src/mesa/main/state.c b/src/mesa/main/state.c
+index e716502..bc0584e 100644
+--- a/src/mesa/main/state.c
++++ b/src/mesa/main/state.c
+@@ -611,10 +611,12 @@ _mesa_update_state_locked( struct gl_context *ctx )
+       /* Determine which states affect fixed-func vertex/fragment program. */
+       GLbitfield prog_flags = _NEW_PROGRAM;
+ 
+-      if (ctx->FragmentProgram._UsesTexEnvProgram) {
+-         prog_flags |= _NEW_BUFFERS | _NEW_TEXTURE_OBJECT |
+-                       _NEW_FF_FRAG_PROGRAM | _NEW_TEXTURE_STATE;
+-      }
++      /* _mesa_update_texture_state() flags _NEW_FF_FRAG_PROGRAM when the
++       * texture state the texenv program's key takes changes, so binding
++       * another texture of the same kind looks up no program.
++       */
++      if (ctx->FragmentProgram._UsesTexEnvProgram)
++         prog_flags |= _NEW_BUFFERS | _NEW_FF_FRAG_PROGRAM;
+ 
+       if (ctx->VertexProgram._UsesTnlProgram)
+          prog_flags |= _NEW_FF_VERT_PROGRAM;
+diff --git a/src/mesa/main/texstate.c b/src/mesa/main/texstate.c
+index 5bed9a9..b0cbeeb 100644
+--- a/src/mesa/main/texstate.c
++++ b/src/mesa/main/texstate.c
+@@ -480,11 +480,15 @@ tex_combine_translate_operand(GLenum operand)
+ }
+ 
+ 
+-static void
++/**
++ * Pack the unit's combiner state; returns whether that changed it.
++ */
++static bool
+ pack_tex_combine(struct gl_fixedfunc_texture_unit *texUnit)
+ {
+    struct gl_tex_env_combine_state *state = texUnit->_CurrentCombine;
+-   struct gl_tex_env_combine_packed *packed = &texUnit->_CurrentCombinePacked;
++   struct gl_tex_env_combine_packed new_packed;
++   struct gl_tex_env_combine_packed *packed = &new_packed;
+ 
+    memset(packed, 0, sizeof *packed);
+ 
+@@ -506,22 +510,47 @@ pack_tex_combine(struct gl_fixedfunc_texture_unit *texUnit)
+       packed->ArgsA[i].Source = tex_combine_translate_source(state->SourceA[i]);
+       packed->ArgsA[i].Operand = tex_combine_translate_operand(state->OperandA[i]);
+    }
++
++   if (memcmp(&texUnit->_CurrentCombinePacked, packed, sizeof *packed) == 0)
++      return false;
++
++   memcpy(&texUnit->_CurrentCombinePacked, packed, sizeof *packed);
++   return true;
+ }
+ 
+ 
+ /**
+  * Examine texture unit's combine/env state to update derived state.
++ *
++ * \return whether anything the texenv program's key takes from the unit
++ * changed: the texture's target, its shadow comparison or the packed
++ * combiner state.
+  */
+-static void
++static bool
+ update_tex_combine(struct gl_context *ctx,
+                    struct gl_texture_unit *texUnit,
+                    struct gl_fixedfunc_texture_unit *fftexUnit)
+ {
++   const struct gl_texture_object *texObj = texUnit->_Current;
++   const struct gl_sampler_object *sampler = texUnit->Sampler ?
++      texUnit->Sampler : &texObj->Sampler;
+    struct gl_tex_env_combine_state *combine;
++   GLubyte source = texObj->TargetIndex;
++   bool changed;
++
++   if (sampler->Attrib.CompareMode == GL_COMPARE_R_TO_TEXTURE) {
++      const GLenum format = _mesa_texture_base_format(texObj);
++
++      if (format == GL_DEPTH_COMPONENT || format == GL_DEPTH_STENCIL_EXT)
++         source |= 0x10;
++   }
++
++   changed = fftexUnit->_TexEnvSource != source;
++   fftexUnit->_TexEnvSource = source;
+ 
+    /* No combiners will apply to this. */
+-   if (texUnit->_Current->Target == GL_TEXTURE_BUFFER)
+-      return;
++   if (texObj->Target == GL_TEXTURE_BUFFER)
++      return changed;
+ 
+    /* Set the texUnit->_CurrentCombine field to point to the user's combiner
+     * state, or the combiner state which is derived from traditional texenv
+@@ -532,7 +561,6 @@ update_tex_combine(struct gl_context *ctx,
+       fftexUnit->_CurrentCombine = & fftexUnit->Combine;
+    }
+    else {
+-      const struct gl_texture_object *texObj = texUnit->_Current;
+       GLenum format = _mesa_base_tex_image(texObj)->_BaseFormat;
+ 
+       if (format == GL_DEPTH_COMPONENT || format == GL_DEPTH_STENCIL_EXT) {
+@@ -573,7 +601,7 @@ update_tex_combine(struct gl_context *ctx,
+    default:
+       combine->_NumArgsRGB = 0;
+       _mesa_problem(ctx, "invalid RGB combine mode in update_texture_state");
+-      return;
++      return changed;
+    }
+ 
+    /* Determine number of source Alpha terms in the combiner function */
+@@ -604,7 +632,7 @@ update_tex_combine(struct gl_context *ctx,
+       break;
+    }
+ 
+-   pack_tex_combine(fftexUnit);
++   return pack_tex_combine(fftexUnit) || changed;
+ }
+ 
+ static void
+@@ -767,10 +795,15 @@ update_program_texture_state(struct gl_context *ctx, struct gl_program **prog,
+    }
+ }
+ 
+-static void
++/**
++ * \return whether the texture state the texenv program's key takes from the
++ * enabled units changed, other than which units are enabled.
++ */
++static bool
+ update_ff_texture_state(struct gl_context *ctx,
+                         BITSET_WORD *enabled_texture_units)
+ {
++   bool texenv_changed = false;
+    int unit;
+ 
+    for (unit = 0; unit < ctx->Const.MaxTextureUnits; unit++) {
+@@ -846,8 +879,11 @@ update_ff_texture_state(struct gl_context *ctx,
+ 
+       ctx->Texture._EnabledCoordUnits |= 1 << unit;
+ 
+-      update_tex_combine(ctx, texUnit, fftexUnit);
++      if (update_tex_combine(ctx, texUnit, fftexUnit))
++         texenv_changed = true;
+    }
++
++   return texenv_changed;
+ }
+ 
+ static void
+@@ -889,6 +925,7 @@ _mesa_update_texture_state(struct gl_context *ctx)
+    int i;
+    int old_max_unit = ctx->Texture._MaxEnabledTexImageUnit;
+    BITSET_DECLARE(enabled_texture_units, MAX_COMBINED_TEXTURE_IMAGE_UNITS);
++   bool texenv_changed = false;
+ 
+    memcpy(prog, ctx->_Shader->CurrentProgram, sizeof(prog));
+ 
+@@ -923,7 +960,7 @@ _mesa_update_texture_state(struct gl_context *ctx)
+    /* Also pull in any textures necessary for fixed function fragment shading.
+     */
+    if (!prog[MESA_SHADER_FRAGMENT])
+-      update_ff_texture_state(ctx, enabled_texture_units);
++      texenv_changed = update_ff_texture_state(ctx, enabled_texture_units);
+ 
+    /* Now, clear out the _Current of any disabled texture units. */
+    for (i = 0; i <= ctx->Texture._MaxEnabledTexImageUnit; i++) {
+@@ -952,6 +989,9 @@ _mesa_update_texture_state(struct gl_context *ctx)
+       new_state |= _NEW_FF_VERT_PROGRAM | _NEW_FF_FRAG_PROGRAM;
+    }
+ 
++   if (texenv_changed)
++      new_state |= _NEW_FF_FRAG_PROGRAM;
++
+    if (old_genflags != ctx->Texture._GenFlags)
+       new_state |= _NEW_TNL_SPACES;
+ 

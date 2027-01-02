@@ -56,6 +56,7 @@
 #define SGX_TRIANGLE_STRIP 3
 
 struct sgx_dev {
+	int sgx531;			/* native one-phase indexed frame path */
 #ifdef SGXGEN_DRM
 	int fd;
 	uint32_t vm;			/* VM context handle */
@@ -182,6 +183,10 @@ struct sgx_ctx {
 
 int sgx_dev_open(struct sgx_dev *d, const char *node, const char *trace);
 void sgx_dev_close(struct sgx_dev *d);
+#ifdef SGXGEN_DRM
+/* The caller owns fd and keeps it open. Do not call sgx_dev_close(). */
+int sgx_dev_open_fd(struct sgx_dev *d, int fd);
+#endif
 
 struct sgx_ctx *sgx_ctx_create(struct sgx_dev *d);
 /* flags: SGX_SURFACE_Y_UP lays rows out bottom first (an EGL pbuffer; a window is

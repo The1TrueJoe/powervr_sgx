@@ -2925,7 +2925,26 @@ VAStatus psb_QuerySurfaceAttributes(VADriverContextP ctx,
 
     //modules have speical formats to support
     if (obj_config->entrypoint == VAEntrypointVLD) { /* decode */
+#ifdef PSB_PORT_PC
+        /*
+         * PORT: measured on Clover Trail. Up to 2048x2048 the pictures match software
+         * decoding; one macroblock wider, or 2304 tall, and they come out wrong with no error.
+         * Chromium drops a driver that gives no maximum.
+         */
+        static const struct { VASurfaceAttribType type; int value; } limits[] = {
+            { VASurfaceAttribMinWidth, 16 },
+            { VASurfaceAttribMinHeight, 16 },
+            { VASurfaceAttribMaxWidth, 2048 },
+            { VASurfaceAttribMaxHeight, 2048 },
+        };
 
+        for (unsigned int k = 0; k < sizeof(limits) / sizeof(limits[0]); k++, i++) {
+            attribs[i].type = limits[k].type;
+            attribs[i].value.type = VAGenericValueTypeInteger;
+            attribs[i].flags = VA_SURFACE_ATTRIB_GETTABLE;
+            attribs[i].value.value.i = limits[k].value;
+        }
+#endif
     } else if (obj_config->entrypoint == VAEntrypointEncSlice ||  /* encode */
                    obj_config->entrypoint == VAEntrypointEncPicture) {
     #ifdef PSBVIDEO_MFLD
@@ -2944,6 +2963,7 @@ VAStatus psb_QuerySurfaceAttributes(VADriverContextP ctx,
 
     if (i > *num_attribs) {
         *num_attribs = i;
+        free(attribs);
         return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
     }
 
@@ -3157,6 +3177,10 @@ static void psb__deinitDRM(VADriverContextP ctx)
     if (wsbmIsInitialized())
         wsbmTakedown();
 
+#ifdef PSB_PORT_PC
+    if (driver_data->drm_fd >= 0)   /* PORT: ours, from psb__initDRI() */
+        close(driver_data->drm_fd);
+#endif
     driver_data->drm_fd = -1;
 }
 

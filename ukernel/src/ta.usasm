@@ -301,7 +301,7 @@ skip_bif_invaldc:
         .if !UK530_NOINV
             invalidate CR_PDS_INV0, INV_DONE_TA
         .endif
-        ; 0xa74's TA-flags field (b27-31) is written below, read-modify-write so
+        ; 0xa74's TA fields (outside TA_A74_KEEP) are written below, read-modify-write so
         ; srvinit's init bits (0x00208200, b9/b15/b21 — TA/ISP config the 3D needs)
         ; are PRESERVED. We used to clear 0xa74 to 0 first, which dropped 0x208200:
         ; the TA still ran but the 3D stalled after the kick (TRIG_3D, lockup_3d, no
@@ -322,6 +322,7 @@ skip_bif_invaldc:
         wdf
         test.xor.eq p0, r5, r11                  ; same PB already loaded -> skip the reload
         (p0) ba skip_pb_fl
+        program 9, TA_BASE                       ; request base first (empty unless the core sets one)
         program 11, TA_PB
         .if !UK530_NOFL
             dpm_freelist 3, CR_DPM_TA_FL, 0x1    ; load the TA free list before the kick
@@ -338,17 +339,12 @@ skip_pb_fl:
         ; TE / macrotile / screen layout from the command tail
         program 9, TA_TE
         zero_regs TA_ZERO                        ; registers this core keeps at 0 for a TA
-        ; 0xa74's TA field (b27-31) = the command's flags word (cmd+0x14), as the DDK
-        ; writes it after the TE registers and before the kick (ddk-ref;
-        ; STATE.md cmd+0x14 = 0x50000000 when kick flag 0x2000000 is clear). Masked
-        ; REPLACE: clear the TA field (mask ~0xf8000000) and OR the flags in, so
-        ; srvinit's init bits (0x208200) survive AND a stale TA field from a previous
-        ; scene is cleared, not accumulated. The DDK's a74 after the TA = 0x50208200.
+        ; Replace the per-core partition field(s) without losing 0x208200.
         ld.a.d r9, r17, #SC_CMD [moe]
         wdf
-        ld.a.d r5, r9, #5 [moe]                  ; cmd+0x14 = TA flags (b27-31)
-        ldr r6, #669                             ; current a74 (srvinit init 0x208200)
-        limm r7, #0x07ffffff                     ; ~0xf8000000: keep all but the TA field
+        ld.a.d r5, r9, #5 [moe]                  ; cmd+0x14 = TA flags
+        ldr r6, #669                             ; current a74
+        limm r7, #TA_A74_KEEP
         wdf
         and r6, r6, r7
         or r5, r5, r6                            ; a74 = (a74 & ~TA-field) | flags

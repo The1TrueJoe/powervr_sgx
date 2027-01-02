@@ -1,0 +1,130 @@
+vbo: the index min/max of a client-array draw in SSE2
+
+A draw from client vertex arrays has its index range found by
+vbo_get_minmax_index_mapped, a pass over every index.  Its 32-bit loop
+takes _mesa_uint_array_min_max on an SSE4.1 CPU, and its 16-bit loop is
+plain C on every CPU; GCC's -O2 vectorizer leaves both scalar, as an
+unsigned min or max needs SSE4.1's pminud or an epilogue its cheap cost
+model won't add.  On an x86 CPU without SSE4.1 (an Atom, which runs
+ioquake3's GL_UNSIGNED_INT client arrays) the pass was 2.7% of the
+process.
+
+With SSE2, which every x86-64 CPU has, both loops go four or eight
+indices at a time: the indices biased by 2^31 (or 2^15) compare signed,
+pcmpgtd with a mask for 32 bits and pminsw/pmaxsw for 16.  The SSE4.1
+path stays first; a primitive-restart pass stays scalar.
+
+--- a/src/mesa/vbo/vbo_minmax_index.c
++++ b/src/mesa/vbo/vbo_minmax_index.c
+@@ -36,6 +36,10 @@
+ #include "util/u_memory.h"
+ #include "pipe/p_state.h"
+ 
++#if defined(__SSE2__)
++#include <emmintrin.h>
++#endif
++
+ struct minmax_cache_key {
+    GLintptr offset;
+    GLuint count;
+@@ -228,6 +232,70 @@ out:
+ }
+ 
+ 
++#if defined(__SSE2__)
++/* SSE2 has no unsigned 32-bit compare (pminud is SSE4.1): the indices biased
++ * by 2^31 compare as signed */
++static void
++minmax_uint_sse2(const GLuint *ind, unsigned count, GLuint *min, GLuint *max)
++{
++   const __m128i bias = _mm_set1_epi32(INT32_MIN);
++   __m128i vmin = _mm_set1_epi32(INT32_MAX), vmax = _mm_set1_epi32(INT32_MIN);
++   int32_t lo[4], hi[4];
++   GLuint mn = ~0u, mx = 0;
++   unsigned i = 0;
++
++   for (; i + 4 <= count; i += 4) {
++      __m128i v = _mm_xor_si128(_mm_loadu_si128((const __m128i *)(ind + i)), bias);
++      __m128i lt = _mm_cmplt_epi32(v, vmin), gt = _mm_cmpgt_epi32(v, vmax);
++
++      vmin = _mm_or_si128(_mm_and_si128(lt, v), _mm_andnot_si128(lt, vmin));
++      vmax = _mm_or_si128(_mm_and_si128(gt, v), _mm_andnot_si128(gt, vmax));
++   }
++   _mm_storeu_si128((__m128i *)lo, vmin);
++   _mm_storeu_si128((__m128i *)hi, vmax);
++   for (unsigned k = 0; k < 4; k++) {
++      mn = MIN2(mn, (GLuint)lo[k] ^ 0x80000000u);
++      mx = MAX2(mx, (GLuint)hi[k] ^ 0x80000000u);
++   }
++   for (; i < count; i++) {
++      mn = MIN2(mn, ind[i]);
++      mx = MAX2(mx, ind[i]);
++   }
++   *min = mn;
++   *max = mx;
++}
++
++/* the same for 16-bit indices, whose signed min and max SSE2 has */
++static void
++minmax_ushort_sse2(const GLushort *ind, unsigned count, GLuint *min, GLuint *max)
++{
++   const __m128i bias = _mm_set1_epi16(INT16_MIN);
++   __m128i vmin = _mm_set1_epi16(INT16_MAX), vmax = _mm_set1_epi16(INT16_MIN);
++   int16_t lo[8], hi[8];
++   GLuint mn = ~0u, mx = 0;
++   unsigned i = 0;
++
++   for (; i + 8 <= count; i += 8) {
++      __m128i v = _mm_xor_si128(_mm_loadu_si128((const __m128i *)(ind + i)), bias);
++
++      vmin = _mm_min_epi16(vmin, v);
++      vmax = _mm_max_epi16(vmax, v);
++   }
++   _mm_storeu_si128((__m128i *)lo, vmin);
++   _mm_storeu_si128((__m128i *)hi, vmax);
++   for (unsigned k = 0; k < 8 && count >= 8; k++) {
++      mn = MIN2(mn, (GLuint)(uint16_t)(lo[k] ^ INT16_MIN));
++      mx = MAX2(mx, (GLuint)(uint16_t)(hi[k] ^ INT16_MIN));
++   }
++   for (; i < count; i++) {
++      mn = MIN2(mn, ind[i]);
++      mx = MAX2(mx, ind[i]);
++   }
++   *min = mn;
++   *max = mx;
++}
++#endif
++
+ void
+ vbo_get_minmax_index_mapped(unsigned count, unsigned index_size,
+                             unsigned restartIndex, bool restart,
+@@ -254,10 +322,14 @@ vbo_get_minmax_index_mapped(unsigned count, unsigned index_size,
+          }
+          else
+ #endif
++#if defined(__SSE2__)
++            minmax_uint_sse2(ui_indices, count, &min_ui, &max_ui);
++#else
+             for (unsigned i = 0; i < count; i++) {
+                if (ui_indices[i] > max_ui) max_ui = ui_indices[i];
+                if (ui_indices[i] < min_ui) min_ui = ui_indices[i];
+             }
++#endif
+       }
+       *min_index = min_ui;
+       *max_index = max_ui;
+@@ -276,10 +348,14 @@ vbo_get_minmax_index_mapped(unsigned count, unsigned index_size,
+          }
+       }
+       else {
++#if defined(__SSE2__)
++         minmax_ushort_sse2(us_indices, count, &min_us, &max_us);
++#else
+          for (unsigned i = 0; i < count; i++) {
+             if (us_indices[i] > max_us) max_us = us_indices[i];
+             if (us_indices[i] < min_us) min_us = us_indices[i];
+          }
++#endif
+       }
+       *min_index = min_us;
+       *max_index = max_us;

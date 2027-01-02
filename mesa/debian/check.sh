@@ -20,8 +20,8 @@ fail() { echo "check.sh: $*" >&2; exit 1; }
 test -e "$L/dri/gma500_dri.so" || fail "no gma500_dri.so"
 test "$(sed -n 's/.*"library_path" *: *"\([^"]*\)".*/\1/p' "$J")" = "$L/libEGL_sgx.so.0" || fail "$J"
 test -e "$L/libEGL_sgx.so.0" || fail "no libEGL_sgx.so.0"
-for f in libGLX_sgx.so.0 dri/gma500_dri.so dri/ce5300_dri.so dri/simpledrm_dri.so \
-	gbm/gma500_gbm.so gbm/ce5300_gbm.so gbm/simpledrm_gbm.so; do
+for f in libGLX_sgx.so.0 dri/gma500_dri.so dri/ce5300_dri.so dri/simpledrm_dri.so dri/vkms_dri.so \
+	gbm/gma500_gbm.so gbm/ce5300_gbm.so gbm/simpledrm_gbm.so gbm/vkms_gbm.so; do
 	test -e "/usr/lib/$T/$f" || fail "/usr/lib/$T/$f does not lead into $L"
 	readlink "/usr/lib/$T/$f" | grep -q "^$L/" || fail "/usr/lib/$T/$f is not ours"
 done

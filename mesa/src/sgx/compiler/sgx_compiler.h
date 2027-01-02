@@ -712,9 +712,9 @@ struct sgx_sample_info {
     * driver's state addresses that plane */
    uint8_t plane;
    /* dependent: its texture state block, 0 .. n_dep_states - 1. Dependent
-    * samples that read a unit the same way (sampler, f16, fetch, plane)
-    * share one; the driver puts block k's four words in SA after the
-    * constants, at 4k on */
+    * samples that read a unit the same way (sampler, f16, fetch, plane;
+    * explicit LOD with sgx_core.ht_explicit_lod_cut) share one; the driver puts
+    * block k's four words in SA after the constants, at 4k on */
    uint8_t state;
    /* dependent: the state is the program's, its 4 words in r<state_r> on
     * (a texture_handle source), not the block above */

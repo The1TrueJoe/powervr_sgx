@@ -106,19 +106,19 @@ struct sgx544_tex_fmt {
 
 /* The format's description; false if the sampler has no word for it. */
 bool sgx544_tex_format(enum pipe_format format, struct sgx544_tex_fmt *out);
-/* a texture's format as it is stored: sgx544_tex_format's, but for an sRGB 8888 texture with SGX_ES3 that
+/* a texture's format as it is stored: sgx544_tex_format's, but for an sRGB 8888 texture with the ES 3.0 pieces on that
  * is never a render target, display or shared buffer, whose texels are kept decoded as half floats */
 bool sgx544_tex_res_format(const struct pipe_resource *prsc, struct sgx544_tex_fmt *out);
 /* whether prsc is stored decoded (sgx544_tex_res_format) */
 bool sgx544_tex_srgb_half(const struct pipe_resource *prsc);
-/* SGX_ES3's switch for the above, set with the screen */
+/* the ES 3.0 pieces' switch for the above, set with the screen */
 void sgx544_tex_set_srgb_half(bool on);
 /* An R8 or RG8 texture the SGX544 may render into, with its ES 3.0 pieces (ARB_texture_rg): stored
  * as B, G, R, A words, blue 0 and alpha opaque, as its BGRA8888 targets are, the draws writing red
  * (and green) alone (sgx_draw.c target_mask); sampled as such a word, whose missing channels then
  * read 0 and 1 as GL's do. Not a shared, displayed or array one */
 bool sgx544_tex_rt8(const struct pipe_resource *prsc);
-/* SGX_ES3's switch for sgx544_tex_rt8, set with the screen */
+/* the ES 3.0 pieces' switch for sgx544_tex_rt8, set with the screen */
 void sgx544_tex_set_rt8(bool on);
 /* the format a sampler view of prsc reads as stored: an sRGB texture kept decoded reads as half
  * floats, an sgx544_tex_rt8 one as its BGRA8888 word, the rest as the view's own */
@@ -138,7 +138,7 @@ bool sgx544_tex_raw_is_color(enum pipe_format format);
 bool sgx544_tex_is_z24(enum pipe_format format);
 /* whether a program must read the format's texels as F32: the float ones, and 10-bit unorm */
 bool sgx544_tex_is_float(enum pipe_format format);
-/* a format only OpenGL ES 3.0 asks for, offered with SGX_ES3 alone (sgx_screen.c) */
+/* a format only OpenGL ES 3.0 asks for, offered with the ES 3.0 pieces on (sgx_screen.c) */
 bool sgx544_tex_is_es3(enum pipe_format format);
 /* A render target of 32-bit words, one a channel: the pixel program hands the end-of-tile task the
  * channel's word as it is (the compiler's rt_packed), which it stores unchanged, and a target of

@@ -384,6 +384,35 @@ static void test_sgx530(void)
 		  "the SGX530 transfer extensions");
 }
 
+static void test_sgx531_render(void)
+{
+	const struct pvrsgx_cmd_core *c = &pvrsgx_cmd_core_sgx531;
+	struct pvrsgx_cmd_render_all r = { 0 };
+
+	EXPECT_EQ(pvrsgx_check_render(c, &r, 1), 0, "no ZLS");
+	r.sgx545_render.zls_control = PVRSGX_ZLS531_STORE;
+	r.base.depth_addr = 0x01000010;
+	EXPECT_EQ(pvrsgx_check_render(c, &r, 1), -EINVAL, "missing stencil");
+	r.base.stencil_addr = 0x01400000;
+	EXPECT_EQ(pvrsgx_check_render(c, &r, 1), 0, "store both planes");
+	r.sgx545_render.zls_control = PVRSGX_ZLS531_LDST;
+	EXPECT_EQ(pvrsgx_check_render(c, &r, 1), 0, "load and store both planes");
+	r.base.depth_addr = 0;
+	EXPECT_EQ(pvrsgx_check_render(c, &r, 1), -EINVAL, "missing depth");
+	r.base.depth_addr = 0x01000004;
+	EXPECT_EQ(pvrsgx_check_render(c, &r, 1), -EINVAL, "unaligned depth");
+	r.base.depth_addr = 0x01000010;
+	r.base.stencil_addr = 0x01400004;
+	EXPECT_EQ(pvrsgx_check_render(c, &r, 1), -EINVAL, "unaligned stencil");
+	r.base.stencil_addr = 0x04fffff0;
+	EXPECT_EQ(pvrsgx_check_render(c, &r, 1), 0, "last aligned offset");
+	r.base.stencil_addr += 16;
+	EXPECT_EQ(pvrsgx_check_render(c, &r, 1), -EINVAL, "offset exceeds 26 bits");
+	r.base.stencil_addr = 0x01400000;
+	r.sgx545_render.zls_control = 4;
+	EXPECT_EQ(pvrsgx_check_render(c, &r, 1), -EINVAL, "unsupported control");
+}
+
 /* The SGX544 in bring-up: a transfer as the SGX545's, a render with its own extension. */
 static void test_sgx544(void)
 {
@@ -573,6 +602,10 @@ static void test_sgx530_zls(void)
 		.last_tile_y = 3,
 	};
 
+	EXPECT_EQ(pvrsgx_zls530_control(3, 1, 1, 0), 0x3d9, "store both planes");
+	EXPECT_EQ(pvrsgx_zls530_control(3, 1, 1, 1), 0x3ff, "also reload both planes");
+	EXPECT_EQ(pvrsgx_zls530_control(49, 1, 0, 1), 0x317d, "800 pixels, depth only");
+	EXPECT_EQ(pvrsgx_zls530_control(0, 0, 1, 1), 0x8b, "one tile, stencil only");
 	EXPECT_EQ(submit_transfer(c530, &t), 0, "a host-tiled transfer with ZLS");
 	EXPECT_EQ(submit_transfer(core545, &t), -EOPNOTSUPP, "the SGX545 refuses it");
 	/* 4 x 4 tiles: 2 x 2 blocks, 16 KiB of depth and 4 KiB of stencil */
@@ -743,6 +776,7 @@ int main(void)
 	test_sgx530();
 	test_sgx530_transfer();
 	test_sgx530_zls();
+	test_sgx531_render();
 	test_sgx544();
 	test_sgx544_render();
 	test_sgx544_transfer_regions();

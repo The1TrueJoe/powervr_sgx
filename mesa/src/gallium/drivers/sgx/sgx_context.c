@@ -281,6 +281,13 @@ stats_report(struct sgx_context *ctx, bool last)
       fprintf(stderr, "sgx stats: uniform arrays copied to memory: %u (%llu KiB), %u waits for room\n",
               ctx->stats.umem_copies, (unsigned long long)(ctx->stats.umem_bytes >> 10),
               ctx->stats.umem_waits);
+   if (ctx->stats.vconv_ring_draws || ctx->stats.vconv_gathers || ctx->stats.vconv_variants)
+      fprintf(stderr, "sgx stats: GPU vertex conversion: %u draws' client arrays in the ring (%llu KiB, "
+                      "%u waits for room), %u draws gathered on the CPU; %u raw-format vertex program "
+                      "variants, %u refused\n",
+              ctx->stats.vconv_ring_draws, (unsigned long long)(ctx->stats.vconv_ring_bytes >> 10),
+              ctx->stats.vconv_ring_waits, ctx->stats.vconv_gathers, ctx->stats.vconv_variants,
+              ctx->stats.vconv_refusals);
    fprintf(stderr,
            "sgx stats: USSE programs copied to the code heaps: %u pixel (%llu KiB), %u vertex "
            "(%llu KiB); %.1f / %.1f a frame\n",
@@ -396,6 +403,7 @@ sgx_context_destroy(struct pipe_context *pctx)
    if (ctx->capture_fs544)
       pctx->delete_fs_state(pctx, ctx->capture_fs544);
    sgx_umem_fini(ctx);
+   sgx_vring_fini(ctx);
    /* the last window's, however short (a test that runs under 2 s) */
    if (ctx->stats.on)
       stats_report(ctx, true);
@@ -595,6 +603,8 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
 
    screen->warmed |= ctx->hw != NULL;
    ctx->sample_mask = ~0u; /* every sample, GL_SAMPLE_COVERAGE off */
+   /* the GPU vertex conversion (sgx_vconv.h): the SGX544's hooks; no other core has its own yet */
+   ctx->vconv_core = screen->core->usse == SGX_USSE2 ? &sgx_vconv_usse2 : NULL;
    if (ctx->hw) {
       sgxws_prog_builtin(ctx->hw, SGXWS_VS_XY, &ctx->vs_xy);
       sgxws_prog_builtin(ctx->hw, SGXWS_VS_XYZ, &ctx->vs_xyz);

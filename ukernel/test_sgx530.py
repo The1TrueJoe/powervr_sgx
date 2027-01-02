@@ -241,7 +241,7 @@ def test_brn28889(code, man):
     print("  BRN_28889: BIF invalidate, then the data invalidate a tick later  OK")
 
 
-def test_first_ta(code, man):
+def test_first_ta(code, man, seed=None):
     """a scene's first TA kick: the TA reset is b3, the job's PD goes into
     DIR_LIST_BASE0 with an INVALDC, and no bank register is touched"""
     u, mem, regs = machine(code)
@@ -258,6 +258,8 @@ def test_first_ta(code, man):
     mem.wr(ccb + 4 * C.CMDTA_PB, pb)
     mem.wr(ccb + 4 * C.CMDTA_RTENTRY, rtentry)
     mem.wr(rtentry + 4 * C.RT_DATA, 0x3200c000)
+    if seed is not None:
+        seed(mem, regs, ccb, pb)
     queue(mem, C.CMD_TA, data1=ctx)
     reads = [0]
 
@@ -281,6 +283,7 @@ def test_first_ta(code, man):
     check_absent(regs, "the first TA kick")
     print(f"  first TA kick: TA reset {C.SOFT_RESET_TA:#x}, PD table slot -> DIR_LIST_BASE0 + INVALDC, "
           f"{'BIF drained before MADD, ' if C.FIX_HW_BRN_28889 else ''}TA kicked  OK")
+    return regs.log
 
 
 def test_render_complete(code, man):

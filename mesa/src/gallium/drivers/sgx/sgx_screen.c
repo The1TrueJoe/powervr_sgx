@@ -199,6 +199,8 @@ static const struct debug_named_value sgx_drv_debug2_options[] = {
     "new template of two probe compiles and a compile), not one class for all of them"},
    {"nobeginsame", SGX_DEBUG2_NO_BEGIN_SAME,
     "a draw into the frame being recorded works out its target again, as one that begins a frame does, rather than taking the last draw's"},
+   {"noplanelanes", SGX_DEBUG2_NO_PLANE_LANES,
+    "SGX545: each pass of a draw into a planar color buffer (RG16F, RGBA16F, the 32-bit-a-channel formats) is a render of its own, as before, its later passes testing depth EQUAL and writing neither, rather than each later plane recording into a frame of its own beside plane 0's"},
    {"nosecreuse", SGX_DEBUG2_NO_SEC_REUSE,
     "every draw builds its vertex secondary block and its constants' DMA programs anew, as before, rather than taking the last draw's when their inputs are the same"},
    {"noringcap", SGX_DEBUG2_NO_RING_CAP,
@@ -217,7 +219,7 @@ static const struct debug_named_value sgx_drv_debug2_options[] = {
    {"texcopyinplace", SGX_DEBUG2_TEX_COPY_INPLACE,
     "SGX544: a changed texture's sampled copy is rewritten in place, as before, though queued renders may still read it (wrong pictures), not given fresh memory while they do"},
    {"nolazyrows", SGX_DEBUG2_NO_LAZY_ROWS,
-    "SGX544: a texture that is sampled from a copy gets its own buffer (rows) when it is made, as before, not when a render or a sampler first needs it"},
+    "SGX544, and a host-tiled core's mipmapped render target: a texture that is sampled from a copy gets its own buffer (rows) when it is made, as before, not when a render or a sampler first needs it"},
    {"norowscopies", SGX_DEBUG2_NO_ROWS_COPIES,
     "SGX544: a write to a texture all of whose own buffers renders read waits for them, and a spare is brought up to date where the write goes too"},
    {"nodepmarks", SGX_DEBUG2_NO_DEP_MARKS,
@@ -228,25 +230,27 @@ static const struct debug_named_value sgx_drv_debug2_options[] = {
     "SGX544: a program that holds a texture's address in its words is compiled again for a new one, as before, not only those words written"},
    {"samplepaths", SGX_DEBUG2_SAMPLE_PATHS,
     "SGX544: print the path each render target or linear buffer is sampled by (in place, with its layout, or through a twiddled CPU copy, and why), once a resource and path; a line to stderr on the draw path, so not by default: a write to a log on slow storage can block the frame for seconds"},
+   {"noes3", SGX_DEBUG2_NO_ES3,
+    "SGX544: OpenGL ES 2.0's feature set, as before ES 3.0 was on by default: no native integers unless SGX_NATIVE_INTS or nativeints asks, no GLSL ES 3.00, uniform blocks, 2D arrays, ES 3.0 texture formats, gl_InstanceID or transform feedback (as SGX_ES3=0)"},
    DEBUG_NAMED_VALUE_END};
 
 DEBUG_GET_ONCE_FLAGS_OPTION(sgx_drv_debug2, "SGX_DEBUG", sgx_drv_debug2_options, 0)
-/* SGX_ES3=1, a USSE2 core: its OpenGL ES 3.0 pieces (sgx_es3_544): GLSL ES 3.00, uniform
- * blocks (sgx_program.c usse2_push_blocks), 2D arrays, the ES 3.0 texture formats, gl_VertexID
- * and gl_InstanceID, transform feedback, several color buffers. Off by default: the core reports
- * OpenGL ES 2.0, and these are for tests with MESA_GLES_VERSION_OVERRIDE=3.0 */
-DEBUG_GET_ONCE_BOOL_OPTION(sgx_es3, "SGX_ES3", false)
+/* A USSE2 core's OpenGL ES 3.0 pieces (sgx_es3_544): GLSL ES 3.00, uniform blocks
+ * (sgx_program.c usse2_push_blocks), 2D arrays, the ES 3.0 texture formats, gl_VertexID and
+ * gl_InstanceID, transform feedback, several color buffers. On by default; SGX_ES3=0 or
+ * SGX_DEBUG=noes3: ES 2.0's feature set, as the core had before */
+DEBUG_GET_ONCE_BOOL_OPTION(sgx_es3, "SGX_ES3", true)
 
 static bool
 sgx_es3_wanted(void)
 {
-   return debug_get_option_sgx_es3();
+   return debug_get_option_sgx_es3() && !(sgx_drv_debug2 & SGX_DEBUG2_NO_ES3);
 }
 
 /* the USSE2 native integers. 0: none, and the state tracker is told so (ES 2.0's float path);
  * 1: every program has them (as SGX_DEBUG=nativeints); AUTO: the programs that need them have
  * them, the others run their integers as floats (sgx_program.c float_ints). Unset: AUTO with the
- * ES 3.0 pieces (SGX_ES3=1), 0 without them */
+ * ES 3.0 pieces, 0 without them (SGX_ES3=0, noes3) */
 #define SGX_NATIVE_INTS_OFF   0
 #define SGX_NATIVE_INTS_AUTO  (-1)
 #define SGX_NATIVE_INTS_UNSET (-2)
@@ -312,6 +316,12 @@ sgx_es3_544(const struct sgx_core *f)
 {
    return f->usse == SGX_USSE2 && sgx_es3_wanted() && sgx_usse2_ints();
 }
+
+/* the GLSL feature level the state tracker wants before it offers what GLSL ES 3.00 needs of the
+ * API (sgx_init_screen_caps) */
+#define SGX544_ES3_GLSL_LEVEL  130
+/* the switch that leaves a USSE2 core's level at 1.20, and so its ES contexts at 2.0 */
+#define SGX544_ES3_VERSION_ENV "SGX_ES3_VERSION"
 
 /* a USSE2 core's color buffers: a pass each (sgx_draw544_vbo) with its ES 3.0 pieces, unless
  * SGX_DEBUG=nomrt; one otherwise */
@@ -419,7 +429,11 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
        * allocates them; a projected or plain read of a whole varying is then
        * sampled by the PDS before the shader runs, not by the shader.  A
        * host-tiled core has five sets: 9, so st packs them (with no
-       * transform feedback to make it) */
+       * transform feedback to make it). st packs them with transform
+       * feedback on too, unless the screen sets max_unpacked_varyings
+       * (mesa/patches/0028): the SGX544 does, below, so its varyings stay
+       * unpacked beside transform feedback. The SGX545 leaves it at 0 and
+       * packs with transform feedback on, as it always has */
       caps->max_tex_indirections = f->host_tiled ? 9 : 8;
       caps->max_control_flow_depth = 32;
       /* ISA.md: 16 attributes, 10 texture coordinate sets on the SGX545 */
@@ -493,7 +507,7 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
       else if (s == MESA_SHADER_VERTEX && f->usse == SGX_USSE2 &&
                !(sgx_drv_debug & SGX_DEBUG_NO_VTF))
          caps->max_texture_samplers = caps->max_sampler_views = f->samplers;
-      /* the SGX530's: the draw module samples them on the CPU
+      /* host-tiled draws sample vertex textures in the draw module
        * (sgx_draw530_vtf) */
       if (s == MESA_SHADER_VERTEX && f->host_tiled && sgx_draw530_vtf())
          caps->max_texture_samplers = caps->max_sampler_views = f->samplers;
@@ -539,6 +553,13 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       caps->max_varyings_es = 16;
    if (sgx_bigvary() && sgx_vary_mem(f))
       caps->max_varyings = 16;
+   /* The SGX544's varyings stay unpacked beside transform feedback (max_tex_indirections) in a
+    * program of up to its pixel task's eight sets; the linker packs a larger one
+    * (mesa/patches/0028), which then fits more varyings in the eight. Packed, glmark2
+    * jellyfish's texture coordinate shared a set with another varying and was read by the
+    * shader: 20 words and two samples a pixel instead of 13 and one */
+   if (f->usse == SGX_USSE2 && !f->host_tiled)
+      caps->max_unpacked_varyings = SGXWS_544_PIXEL_ITERS_MAX;
    /* blending is shader code (STATE.md section 3): any equation per channel */
    caps->blend_equation_separate = true;
    /* no separate stencil surface: st combines a depth-only and a stencil-only
@@ -704,6 +725,17 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
       : sgx_core_ubos(f) && sgx_tbo() ? 140
       : sgx_glsl130()            ? 130
                                  : 120;
+   /* A USSE2 core's ES 3.0 pieces: GLSL 1.30 for the core and ES profiles alone, which is where
+    * the state tracker turns on what GLSL ES 3.00 needs of the API (native integers,
+    * OES_depth_texture_cube_map, ARB_ES3_compatibility); the compatibility profile keeps 1.20, so
+    * desktop OpenGL stays 2.1. It is the last piece Mesa needs to compute OpenGL ES 3.0 itself
+    * (main/version.c compute_version_es2), and then every ES context is a 3.0 one, a request for
+    * 2.0 too, with ES 3.0's sampling rules (seamless cube maps, magnification up to a LOD of 0).
+    * SGX_ES3_VERSION=0 keeps 1.20: ES 2.0 contexts as before, ES 3.0 only with
+    * MESA_GLES_VERSION_OVERRIDE=3.0 */
+   if (sgx_es3_544(f) && debug_get_bool_option(SGX544_ES3_VERSION_ENV, true) &&
+       caps->glsl_feature_level < SGX544_ES3_GLSL_LEVEL)
+      caps->glsl_feature_level = SGX544_ES3_GLSL_LEVEL;
    caps->essl_feature_level = sgx_glsl130() || sgx_es3_544(f) ? 300 : 100;
    caps->max_viewports = 1;
    /* EXT_clip_control (ARB_clip_control): both clip depth ranges, [-1,1] and
@@ -1261,7 +1293,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config,
    /* the winsys refused a core without a description */
    screen->core =
       sgx_core_lookup(screen->info->core_id, screen->info->core_revision);
-   /* a host-tiled core (the SGX530, SGX535): ES 2.0's float path, no GLSL 1.30 or
+   /* a host-tiled core (the SGX530, SGX531, SGX535): ES 2.0's float path, no GLSL 1.30 or
     * color buffer float (its host-tiled path is proven only there) */
    if (screen->core->host_tiled)
       sgx_drv_debug |= SGX_DEBUG_NO_GLSL130 | SGX_DEBUG_NO_CBF;

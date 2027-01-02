@@ -39,9 +39,12 @@
 | 0027 | gallivm: fmad, an fmul then an fadd |
 | 0027 | st/mesa: render targets smaller than the largest texture (`max_render_target_size`) |
 | 0028 | gallivm: a no-integer shader's bcsel becomes an fcsel, which its own rules turn back into a select, not an flrp it has no code for |
+| 0028 | st/mesa, glsl: varyings unpacked beside transform feedback for a driver with few texture indirections, up to its `max_unpacked_varyings` slots |
 | 0029 | gallivm: a sampler bit for c = 0.5, the min/mag switch-over GL ES 2.0 requires (the SGX530's vertex textures) |
 | 0030 | gallivm: a non-seamless cube map keeps its wrap modes |
 | 0031 | mesa: GL_EXT_separate_depth_stencil where st combines a depth-only and a stencil-only attachment (depth_stencil_combine) |
+| 0032 | vbo: the index min/max of a client-array draw in SSE2 (32-bit indices without SSE4.1, and 16-bit) |
+| 0033 | mesa: look up the texenv program only when its texture inputs change (not on every texture bind) |
 
 ## Why 0013 is core and not the driver's
 

@@ -47,6 +47,20 @@
 /* SGX_SPLIT_VFETCH=0: a draw past the index limit gathers every vertex on the CPU (draw_split), as
  * before, not a plain list's pieces drawn as ranges of their own with the vertex DMA */
 DEBUG_GET_ONCE_BOOL_OPTION(sgx_split_vfetch, "SGX_SPLIT_VFETCH", true)
+/*
+ * The GPU vertex conversion (sgx_vconv.h; SGX_GPU_VCONV=0: as before). Here, the SGX544's part: a
+ * client array's attributes are DMAed from the vertex ring as a buffer's device copy is, and an
+ * attribute in a raw format the vertex program unpacks (sgx_vconv_usse2) as its one dword. The
+ * CPU's gather, for what the DMA doesn't take, gathers such an attribute's dword as it is too.
+ * Before, any client array or color of bytes in a draw had all its attributes gathered into vec4
+ * floats a vertex at a time (OpenArena's draws: the gather ~14% of the CPU on a one-core
+ * SGX544).
+ */
+/* a raw attribute's dword: its four bytes (VCONV_RAW_BYTES); a missing element's (0, 0, 0, 1) as
+ * unorm bytes, alpha in byte 3 for RGBA and BGRA alike */
+#define VCONV_RAW_BYTES        4u
+#define VCONV_RAW_DEFAULT_WORD 0xff000000u
+
 /* the vertices of a line and of a triangle in a flat draw's list (draw_flat) */
 #define SGX544_FLAT_LINE_VERTS     2u
 #define SGX544_FLAT_TRIANGLE_VERTS 3u
@@ -82,8 +96,14 @@ fetch(const struct sgx_context *ctx, unsigned k, unsigned el, unsigned v, float 
    const uint8_t *base;
    unsigned id;
 
+   const uint8_t raw = sgx_vconv_attr_raw(ctx->vs, el);
+
    out[0] = out[1] = out[2] = 0.0f;
    out[3] = 1.0f;
+   if (raw) {
+      out[0] = uif(VCONV_RAW_DEFAULT_WORD);
+      out[3] = 0.0f;
+   }
    if (id_attr(ctx, k, v, &id)) {
       out[0] = ctx->vs->vertex_id_int ? uif(id) : (float)id;
       return;
@@ -101,23 +121,32 @@ fetch(const struct sgx_context *ctx, unsigned k, unsigned el, unsigned v, float 
                ? (size_t)(ctx->base_instance + ctx->instance / ve->instance_divisor) *
                     ve->src_stride
                : (size_t)v * ve->src_stride);
+   if (raw) {
+      memcpy(out, base, VCONV_RAW_BYTES); /* (the program unpacks it) */
+      return;
+   }
    util_format_unpack_rgba(ve->src_format, out, base, 1);
 }
 
 /* the default vfetch: attribute k from vertex base on, as a DMA from where its buffer's bytes
- * are (its buffer and the bytes from vertex base to vertex last: *res, *off, *bytes); false
- * for what the CPU gathers (a client array, a format the vertex program doesn't read as is,
- * an instanced or missing attribute) */
+ * are (its buffer and the bytes from vertex base to vertex last: *res, *off, *bytes); with the GPU
+ * vertex conversion a client array's bytes too (*res NULL, *user where they start, *bytes of them,
+ * for the vertex ring: sgx_vconv_ring_copies), and an attribute in a raw format the program unpacks as
+ * its one dword. False for what the CPU gathers (a client array without it, a format the vertex
+ * program doesn't read as is, an instanced or missing attribute) */
 static bool
 vfetch_attr(const struct sgx_context *ctx, unsigned k, unsigned base, unsigned last,
-            struct sgxws_fetch *f, struct sgx_resource **res, uint32_t *off, uint32_t *bytes)
+            struct sgxws_fetch *f, struct sgx_resource **res, uint32_t *off, uint32_t *bytes,
+            const uint8_t **user)
 {
    const struct pipe_vertex_element *ve;
    const struct pipe_vertex_buffer *vb;
    const struct util_format_description *desc;
+   const uint8_t raw = sgx_vconv_attr_raw(ctx->vs, k);
    uint64_t start, end;
-   unsigned id;
+   unsigned id, dwords;
 
+   *user = NULL;
    if (id_attr(ctx, k, base, &id))
       return false;
    if (!ctx->velems || k >= ctx->velems->num_elements)
@@ -127,27 +156,46 @@ vfetch_attr(const struct sgx_context *ctx, unsigned k, unsigned base, unsigned l
       return false;
    vb = &ctx->vertex_buffers[ve->vertex_buffer_index];
    desc = util_format_description(ve->src_format);
-   if (vb->is_user_buffer || !vb->buffer.resource || !desc ||
-       desc->layout != UTIL_FORMAT_LAYOUT_PLAIN ||
-       util_format_get_first_non_void_channel(ve->src_format) < 0 ||
-       !util_format_is_float(ve->src_format) ||
-       desc->block.bits != desc->nr_channels * VFETCH_F32_BYTES * VFETCH_BITS_PER_BYTE ||
-       desc->nr_channels > VEC4_DWORDS || ve->src_stride > VFETCH_STRIDE_MAX ||
-       ve->src_stride % VFETCH_ALIGN_BYTES)
+   const bool ring = vb->is_user_buffer && vb->buffer.user && sgx_vconv_on(ctx);
+
+   if ((vb->is_user_buffer && !ring) || (!vb->is_user_buffer && !vb->buffer.resource) || !desc ||
+       ve->src_stride > VFETCH_STRIDE_MAX || ve->src_stride % VFETCH_ALIGN_BYTES)
       return false;
-   for (unsigned c = 0; c < desc->nr_channels; c++)
-      if (desc->swizzle[c] != PIPE_SWIZZLE_X + c)
+   if (raw) {
+      if (!ctx->vconv_core || ctx->vconv_core->raw_format(ve->src_format) != raw)
          return false;
-   *res = sgx_resource(vb->buffer.resource);
+      dwords = 1;
+   } else {
+      if (desc->layout != UTIL_FORMAT_LAYOUT_PLAIN ||
+          util_format_get_first_non_void_channel(ve->src_format) < 0 ||
+          !util_format_is_float(ve->src_format) ||
+          desc->block.bits != desc->nr_channels * VFETCH_F32_BYTES * VFETCH_BITS_PER_BYTE ||
+          desc->nr_channels > VEC4_DWORDS)
+         return false;
+      for (unsigned c = 0; c < desc->nr_channels; c++)
+         if (desc->swizzle[c] != PIPE_SWIZZLE_X + c)
+            return false;
+      dwords = desc->nr_channels;
+   }
    start = (uint64_t)vb->buffer_offset + ve->src_offset + (uint64_t)base * ve->src_stride;
-   end = start + (uint64_t)(last - base) * ve->src_stride + desc->nr_channels * VFETCH_F32_BYTES;
-   if (start % VFETCH_ALIGN_BYTES || end > (*res)->base.width0 || !(*res)->data)
-      return false;
-   *off = (uint32_t)start;
+   end = start + (uint64_t)(last - base) * ve->src_stride + dwords * VFETCH_F32_BYTES;
+   if (ring) {
+      /* (copied: aligned in the ring, so only the stride counts; its range a buffer's own) */
+      if (end - start > SGX_VRING_CHUNK_BYTES)
+         return false;
+      *res = NULL;
+      *user = (const uint8_t *)vb->buffer.user + start;
+      *off = 0;
+   } else {
+      *res = sgx_resource(vb->buffer.resource);
+      if (start % VFETCH_ALIGN_BYTES || end > (*res)->base.width0 || !(*res)->data)
+         return false;
+      *off = (uint32_t)start;
+   }
    *bytes = (uint32_t)(end - start);
    *f = (struct sgxws_fetch){
-      .stride = ve->src_stride, .dwords = desc->nr_channels, .reg = VEC4_DWORDS * k,
-      .defaults = desc->nr_channels < VEC4_DWORDS,
+      .stride = ve->src_stride, .dwords = dwords, .reg = VEC4_DWORDS * k,
+      .defaults = !raw && dwords < VEC4_DWORDS,
    };
    return true;
 }
@@ -578,6 +626,11 @@ struct draw_vfetch {
    struct sgx_resource *res[PIPE_MAX_ATTRIBS], *ib;
    uint32_t off[PIPE_MAX_ATTRIBS], bytes[PIPE_MAX_ATTRIBS];
    unsigned ib_start, ib_count;
+   /* the GPU vertex conversion: client arrays' bytes (where each attribute's start, NULL for one
+    * from a buffer; bytes[k] of them), copied into the vertex ring's chunks ring_chunks (a bit
+    * each), which the draw's kick reads */
+   const uint8_t *user[PIPE_MAX_ATTRIBS];
+   uint64_t ring_chunks;
 };
 
 /* the units whose textures a draw with fs reads: those of its iterated samples (sample544) and of
@@ -637,6 +690,231 @@ mark_sampled(struct sgx_context *ctx, mesa_shader_stage stage, unsigned u)
    if (sgx_drv_debug2 & SGX_DEBUG2_NO_DEP_MARKS)
       r->use_seq = seq;
 }
+/* ---- SGX_TSKIP: the draw's change-tracking signature (sgx_tskip.h) ----
+ * What the draw renders from, never its vertex data: its programs, its uniform values, its
+ * buffers' and textures' identities and write counts, its render state. An input that can't
+ * be followed that way (user arrays, a buffer mapped for writes, a shared texture another
+ * process writes) marks it unknown: changed every frame. */
+
+/* a uniform block compared by its contents up to this many bytes, else by its write count */
+#define TSKIP_UBO_CONTENT_BYTES_MAX 1024u
+#define TSKIP_U32_BYTES             4u
+#define TSKIP_PTR_BITS              32u
+
+static bool
+tskip_on(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      const char *e = getenv(SGXWS_TSKIP_ENV);
+
+      on = e && *e;
+   }
+   return on;
+}
+
+static void
+tskip_put(struct sgx_context *ctx, uint32_t v)
+{
+   if (ctx->tskip_words < SGXWS_TSKIP_SIG_WORDS_MAX)
+      ctx->tskip_sig[ctx->tskip_words++] = v;
+   else
+      ctx->tskip_sig[SGXWS_TSKIP_SIG_FLAGS_WORD] |= SGXWS_TSKIP_SIG_UNKNOWN_FLAG;
+}
+
+static void
+tskip_unknown(struct sgx_context *ctx)
+{
+   ctx->tskip_sig[SGXWS_TSKIP_SIG_FLAGS_WORD] |= SGXWS_TSKIP_SIG_UNKNOWN_FLAG;
+}
+
+static void
+tskip_ptr(struct sgx_context *ctx, const void *p)
+{
+   uint64_t u = (uintptr_t)p;
+
+   tskip_put(ctx, (uint32_t)u);
+   tskip_put(ctx, (uint32_t)(u >> TSKIP_PTR_BITS));
+}
+
+static void
+tskip_bytes(struct sgx_context *ctx, const void *p, size_t bytes)
+{
+   const uint8_t *b = p;
+   size_t whole = bytes / TSKIP_U32_BYTES;
+
+   tskip_put(ctx, (uint32_t)bytes);
+   if (ctx->tskip_words + whole + 1 > SGXWS_TSKIP_SIG_WORDS_MAX) {
+      tskip_unknown(ctx);
+      return;
+   }
+   memcpy(ctx->tskip_sig + ctx->tskip_words, b, whole * TSKIP_U32_BYTES);
+   ctx->tskip_words += whole;
+   if (bytes % TSKIP_U32_BYTES) {
+      uint32_t last = 0;
+
+      memcpy(&last, b + whole * TSKIP_U32_BYTES, bytes % TSKIP_U32_BYTES);
+      tskip_put(ctx, last);
+   }
+}
+
+/* a buffer: its identity and write count, or unknown */
+static void
+tskip_buffer(struct sgx_context *ctx, struct pipe_resource *p, bool user)
+{
+   struct sgx_resource *res = p ? sgx_resource(p) : NULL;
+
+   if (user || !res || res->write_maps)
+      tskip_unknown(ctx);
+   tskip_put(ctx, res ? res->uid : 0);
+   tskip_put(ctx, res ? res->gen : 0);
+}
+
+/* a stage's constants: the uniform values themselves; its blocks by contents or count */
+static void
+tskip_constants(struct sgx_context *ctx, mesa_shader_stage stage)
+{
+   const struct pipe_constant_buffer *cb = &ctx->constants[stage];
+   const uint8_t *data = cb->user_buffer;
+
+   if (!data && cb->buffer)
+      data = (const uint8_t *)sgx_resource(cb->buffer)->data + cb->buffer_offset;
+   tskip_bytes(ctx, data, data ? cb->buffer_size : 0);
+   for (unsigned i = 0; i < SGX_MAX_UBOS; i++) {
+      const struct pipe_constant_buffer *u = &ctx->ubos[stage][i];
+      const uint8_t *d = u->user_buffer;
+
+      if (!d && !u->buffer)
+         continue;
+      tskip_put(ctx, i);
+      if (!d && u->buffer_size > TSKIP_UBO_CONTENT_BYTES_MAX) {
+         tskip_buffer(ctx, u->buffer, false);
+         tskip_put(ctx, u->buffer_offset);
+         tskip_put(ctx, u->buffer_size);
+         continue;
+      }
+      if (!d)
+         d = (const uint8_t *)sgx_resource(u->buffer)->data + u->buffer_offset;
+      tskip_bytes(ctx, d, u->buffer_size);
+   }
+}
+
+/* the views a stage samples: each texture's identity and write counts, its sampler */
+static void
+tskip_views(struct sgx_context *ctx, struct pipe_sampler_view *const *views,
+            struct pipe_sampler_state *const *samplers, unsigned n)
+{
+   for (unsigned i = 0; i < n; i++) {
+      struct pipe_sampler_view *v = views[i];
+      struct sgx_resource *res = v && v->texture ? sgx_resource(v->texture) : NULL;
+
+      if (!v)
+         continue;
+      tskip_put(ctx, i);
+      tskip_ptr(ctx, v);
+      tskip_ptr(ctx, res);
+      tskip_ptr(ctx, samplers[i]);
+      if (!res)
+         continue;
+      /* another process's buffer is written where no count sees it; a buffer texture's
+       * buffer by its own count */
+      if (res->shared || res->write_maps)
+         tskip_unknown(ctx);
+      tskip_put(ctx, res->uid);
+      tskip_put(ctx, res->gen);
+      tskip_put(ctx, res->write_gen544);
+      tskip_put(ctx, res->level0_gen);
+      tskip_put(ctx, res->rendered);
+   }
+}
+
+/* The part every draw of the call shares: programs, uniforms, state, buffers, textures */
+static void
+tskip_base(struct sgx_context *ctx, const struct pipe_draw_info *info)
+{
+   uint64_t t0 = os_time_get_nano();
+
+   ctx->tskip_words = 0;
+   tskip_put(ctx, 0); /* the flags */
+   tskip_ptr(ctx, ctx->vs);
+   tskip_ptr(ctx, ctx->fs);
+   tskip_put(ctx, ctx->vs->prog.code);
+   tskip_put(ctx, ctx->fs->prog.code);
+   tskip_put(ctx, ctx->fs->prog.sec);
+   tskip_put(ctx, info->mode);
+   tskip_put(ctx, info->index_size);
+   tskip_put(ctx, info->primitive_restart ? info->restart_index : 0);
+   tskip_put(ctx, info->start_instance);
+   tskip_put(ctx, info->instance_count);
+   if (info->index_size)
+      tskip_buffer(ctx, info->has_user_indices ? NULL : info->index.resource,
+                   info->has_user_indices);
+   tskip_constants(ctx, MESA_SHADER_VERTEX);
+   tskip_constants(ctx, MESA_SHADER_FRAGMENT);
+   /* the vertex buffers the elements read */
+   tskip_ptr(ctx, ctx->velems);
+   for (unsigned k = 0; ctx->velems && k < ctx->velems->num_elements; k++) {
+      const struct pipe_vertex_element *ve = &ctx->velems->elements[k];
+      const struct pipe_vertex_buffer *vb;
+
+      if (ve->vertex_buffer_index >= ctx->num_vertex_buffers) {
+         tskip_unknown(ctx);
+         continue;
+      }
+      vb = &ctx->vertex_buffers[ve->vertex_buffer_index];
+      tskip_buffer(ctx, vb->is_user_buffer ? NULL : vb->buffer.resource, vb->is_user_buffer);
+      tskip_put(ctx, vb->buffer_offset);
+   }
+   tskip_views(ctx, ctx->views, ctx->samplers, ctx->n_views);
+   tskip_views(ctx, ctx->vs_views, ctx->vs_samplers, ctx->n_vs_views);
+   /* the state objects (immutable once made) and the values set beside them */
+   tskip_ptr(ctx, ctx->blend);
+   tskip_ptr(ctx, ctx->dsa);
+   tskip_ptr(ctx, ctx->rasterizer);
+   tskip_bytes(ctx, &ctx->blend_color, sizeof(ctx->blend_color));
+   tskip_bytes(ctx, &ctx->stencil_ref, sizeof(ctx->stencil_ref));
+   tskip_put(ctx, ctx->sample_mask);
+   ctx->tskip_base_words = ctx->tskip_words;
+   ctx->tskip_ns += os_time_get_nano() - t0;
+}
+
+/* One draw of the call (an instance's range) on top of the base */
+static void
+tskip_range(struct sgx_context *ctx, unsigned instance,
+            const struct pipe_draw_start_count_bias *dr)
+{
+   ctx->tskip_words = ctx->tskip_base_words;
+   tskip_put(ctx, instance);
+   tskip_put(ctx, dr->start);
+   tskip_put(ctx, dr->count);
+   tskip_put(ctx, (uint32_t)dr->index_bias);
+   ctx->tskip_dr_words = ctx->tskip_words;
+}
+
+/* A piece the range is drawn as: what reached the winsys (the render state, its vertex
+ * DMAs and texture words), on the draw @d it is handed on with */
+static void
+tskip_piece(struct sgx_context *ctx, struct sgxws_draw *d, const struct sgxws_state *st,
+            const struct draw_vfetch *vf)
+{
+   uint64_t t0 = os_time_get_nano();
+
+   ctx->tskip_words = ctx->tskip_dr_words;
+   tskip_put(ctx, d->count);
+   tskip_put(ctx, d->n_indices);
+   tskip_put(ctx, d->idx_va);
+   tskip_bytes(ctx, st, sizeof(*st));
+   for (unsigned k = 0; vf && k < vf->attrs; k++)
+      tskip_bytes(ctx, &vf->f[k], sizeof(vf->f[k]));
+   if (d->tex)
+      tskip_bytes(ctx, d->tex, d->fs->n_sample544 * sizeof(*d->tex));
+   d->tskip_sig = ctx->tskip_sig;
+   d->tskip_words = ctx->tskip_words;
+   d->tskip_ns = ctx->tskip_ns + (os_time_get_nano() - t0);
+   ctx->tskip_ns = 0;
+}
+
 /* A draw of gathered vertices (verts, n_verts of them, and indices), or with vf set the
  * vertex DMAs it describes (verts NULL; indices too when vf->ib is set) */
 static void
@@ -677,6 +955,8 @@ draw_submit(struct sgx_context *ctx, const uint32_t *verts, unsigned n_verts,
    }
    /* the buffers' device copies (a buffer mapped for writes: the draw's bytes again) */
    for (unsigned k = 0; begun && vf && k < vf->attrs; k++) {
+      if (!vf->res[k])
+         continue; /* (a client array's: its copy in the vertex ring, sgx_vconv_ring_copies) */
       if (!sgx_buffer_vbo(ctx, vf->res[k], vf->off[k], vf->bytes[k])) {
          begun = false;
          break;
@@ -711,7 +991,7 @@ draw_submit(struct sgx_context *ctx, const uint32_t *verts, unsigned n_verts,
          .sa_fprint = sa_fprint,
       };
 
-      memset(&st, 0, sizeof(st));
+      memset(&st, 0, sizeof(st)); /* no stray padding in SGX_TSKIP's signature */
       sgx_draw_build_state(ctx, &st);
       /* glPolygonOffset, per draw on this core, in whole numbers (sgx544_ispb) */
       if (ctx->rasterizer) {
@@ -738,6 +1018,8 @@ draw_submit(struct sgx_context *ctx, const uint32_t *verts, unsigned n_verts,
          st.depth_write = false;
       /* an occlusion query's draw: its result word (sgx_state.c) */
       st.vis = sgx_vis_draw(ctx, fs->discards544);
+      if (tskip_on())
+         tskip_piece(ctx, &d, &st, vf);
       if (sgxws_draw(ctx->hw, &d)) {
          SGX_DBG(DRAW, "SGX544: the draw wasn't recorded\n");
       } else {
@@ -747,9 +1029,11 @@ draw_submit(struct sgx_context *ctx, const uint32_t *verts, unsigned n_verts,
           * submitted the frame and started the next (zc_draw_resident) */
          if (vf) {
             for (unsigned k = 0; k < vf->attrs; k++)
-               vf->res[k]->vbo_seq = sgxws_next_seq(ctx->hw);
+               if (vf->res[k])
+                  vf->res[k]->vbo_seq = sgxws_next_seq(ctx->hw);
             if (vf->ib)
                vf->ib->vbo_seq = sgxws_next_seq(ctx->hw);
+            sgx_vring_mark(ctx, vf->ring_chunks);
             ctx->stats.zc_draws++;
          }
          u_foreach_bit (u, units)
@@ -947,16 +1231,38 @@ draw_one(struct sgx_context *ctx, const struct pipe_draw_info *info,
    /* (an attribute of fewer than four components has a second DMA, of the rest: a draw past the DMAs there
     * are is copied) */
    unsigned dmas = 0;
+   /* (the vertex buffer of each client array: its attributes are one copy, sgx_vconv_ring_copies) */
+   const void *vb_of[PIPE_MAX_ATTRIBS];
+   bool user = false;
    for (unsigned k = 0; vfetch && k < attrs; k++) {
       vfetch = vfetch_attr(ctx, k, vf.ib ? 0 : first, first + n_verts - 1,
-                           &vf.f[k], &vf.res[k], &vf.off[k], &vf.bytes[k]);
+                           &vf.f[k], &vf.res[k], &vf.off[k], &vf.bytes[k], &vf.user[k]);
+      /* (a client array is read from vertex 0 with in-place indices: GL gives it only from the
+       * lowest index on, so below that it is the CPU's gather) */
+      if (vfetch && vf.user[k] && vf.ib && first)
+         vfetch = false;
       dmas += vfetch ? 1 + (vf.f[k].defaults && vf.f[k].dwords < VEC4_DWORDS) : 0;
       vfetch = vfetch && dmas <= SGXWS_544_FETCHES_MAX;
+      if (vfetch && vf.user[k]) {
+         vb_of[k] = ctx->vertex_buffers[ctx->velems->elements[k].vertex_buffer_index].buffer.user;
+         user = true;
+      }
+   }
+   /* the client arrays' bytes, copied once each into the vertex ring */
+   if (vfetch && user) {
+      uint32_t va[PIPE_MAX_ATTRIBS];
+
+      vfetch = sgx_vconv_ring_copies(ctx, vf.attrs, vf.user, vf.bytes, vb_of, VFETCH_ALIGN_BYTES, va,
+                                     &vf.ring_chunks);
+      for (unsigned k = 0; vfetch && k < vf.attrs; k++)
+         if (vf.user[k])
+            vf.f[k].va = va[k];
    }
    if (!vfetch)
       vf.ib = NULL;
 
    if (!vfetch) {
+      ctx->stats.vconv_gathers++;
       verts = malloc((size_t)n_verts * attrs * VEC4_DWORDS * sizeof(float));
       if (!verts)
          goto out;
@@ -1381,6 +1687,20 @@ capture_draws(struct sgx_context *ctx, const struct pipe_draw_info *info,
    ctx->xfb_prims_written += total / per;
 }
 
+/* the elements the GPU vertex conversion leaves alone (sgx_vconv_bind's skip_elems): gl_VertexID's
+ * and gl_InstanceID's, which the draw feeds itself */
+static uint32_t
+vconv_skip_elems(const struct sgx_context *ctx)
+{
+   const struct sgx_pipe_shader *vs = ctx->vs;
+   uint32_t skip = 0;
+
+   for (unsigned e = 0; e < SGX_VCONV_FMT_ATTRS; e++)
+      if (e + 1 == vs->vertex_id_slot || e + 1 == vs->instance_id_slot544)
+         skip |= BITFIELD_BIT(e);
+   return skip;
+}
+
 /* one color buffer's pass of a draw (ctx->rt_index, sgx_draw544_vbo) */
 static void
 draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
@@ -1444,6 +1764,11 @@ draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
     * program hands the TA clip coordinates; the TA's viewport group maps
     * them (sgx544-a31.md round 36) */
    uint64_t ht = (sgx_drv_debug2 & SGX_DEBUG2_HOST_TIME) ? os_time_get_nano() : 0;
+   /* the GPU vertex conversion: the bound vertex program's variant for the elements' raw formats,
+    * ctx->vs until the draw is recorded */
+   struct sgx_pipe_shader *const bound_vs = ctx->vs;
+
+   ctx->vs = sgx_vconv_bind(ctx, bound_vs, vconv_skip_elems(ctx));
    /* the pixel program is the bound one's variant for the draw's shape (its texture words but
     * the bases, blend state and flags: sgx_usse2_specialize_fs), ctx->fs until the draw is
     * recorded, and the vertex program is made for its varyings */
@@ -1463,6 +1788,17 @@ draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
       ctx->fs = fs;
    bool made = fs && sgx_usse2_specialize(ctx, ctx->vs);
 
+   if (!made && ctx->vs != bound_vs) {
+      /* (a raw-format variant that can't be made: the bound program from now on, as before) */
+      sgx_vconv_refuse(ctx, bound_vs);
+      ctx->vs = bound_vs;
+      ctx->fs = bound_fs;
+      fs = sgx_usse2_specialize_fs(ctx, bound_fs);
+      if (fs)
+         ctx->fs = fs;
+      made = fs && sgx_usse2_specialize(ctx, ctx->vs);
+   }
+
    if (ht) {
       uint64_t now = os_time_get_nano();
 
@@ -1473,6 +1809,7 @@ draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
       SGX_DBG(DRAW, "SGX544: a program could not be made for this draw's values: not "
                     "drawn\n");
       ctx->fs = bound_fs;
+      ctx->vs = bound_vs;
       return;
    }
    /* a line drawn by a discarding program locked the SGX545's 3D up (STATE.md "Lines and
@@ -1484,6 +1821,7 @@ draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
                          "not drawn\n");
       ctx->warned_prim = true;
       ctx->fs = bound_fs;
+      ctx->vs = bound_vs;
       return;
    }
    /* the pixel program's hoisted uniform expressions, for this draw's values */
@@ -1493,6 +1831,7 @@ draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
       sgxws_host_time_add(ctx->hw, SGXWS_HOST_PHASE_DRAW_TEXTURES, os_time_get_nano() - ht);
    if (!made) {
       ctx->fs = bound_fs;
+      ctx->vs = bound_vs;
       return;
    }
    {
@@ -1504,12 +1843,16 @@ draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
    /* Instancing: one draw per instance, as the SGX545's (sgx_draw_vbo): its instanced elements
     * gathered on the CPU for it (fetch), the same programs (gl_InstanceID is an
     * input as well, id_attr) */
+   if (tskip_on())
+      tskip_base(ctx, info);
    ctx->base_instance = info->start_instance;
    for (unsigned inst = 0; inst < info->instance_count; inst++) {
       ctx->instance = inst;
       for (unsigned i = 0; i < num_draws; i++) {
          const struct pipe_draw_start_count_bias *dr = &draws[i];
 
+         if (tskip_on())
+            tskip_range(ctx, inst, dr);
          if (draw_flat(ctx, info, dr, tex, tex_fprint, sa_fprint))
             continue;
          if (info->mode == MESA_PRIM_TRIANGLE_STRIP || info->mode == MESA_PRIM_TRIANGLE_FAN ||
@@ -1532,6 +1875,7 @@ draw544_pass(struct sgx_context *ctx, const struct pipe_draw_info *info,
    }
    ctx->instance = ctx->base_instance = 0;
    ctx->fs = bound_fs;
+   ctx->vs = bound_vs;
 }
 
 /* whether a pixel shader writes color buffer t (gl_FragColor writes them all) */
