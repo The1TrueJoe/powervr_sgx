@@ -58,7 +58,7 @@ jobs:
         run: |
           set -eux
           mkdir -p fw
-          UK_TEMP_BANK=r UK_NOPHAS=1 UK_WAITLOG=1 python3 ukernel/build.py sgx535 fw/uk535.bin fw/uk535.json
+          UK_TEMP_OFFSET=12 UK_WAITLOG=1 python3 ukernel/build.py sgx535 fw/uk535.bin fw/uk535.json
           python3 drm/tools/mkukfw.py fw/uk535.bin -o fw/sgx535.usse \
             --manifest fw/uk535.json --core-rev 0 --build-id "ukernel-$(git rev-parse --short HEAD)"
           python3 drm/tools/mkukfw.py --check fw/sgx535.usse

@@ -86,10 +86,12 @@ def program(core="sgx545", env=None):
     p = asm.assemble(SOURCE, defines=defines(env), prelude=[core_file(core)])
     # UK_TEMP_BANK (bring-up): the working registers' bank in place of the core's
     bank = (env if env is not None else os.environ).get("UK_TEMP_BANK") or p.symbols.get("TEMP_BANK", "r")
+    # UK_TEMP_OFFSET (bring-up): r<n> becomes <bank><n + offset>
+    off = int((env if env is not None else os.environ).get("UK_TEMP_OFFSET", "0"))
     if bank != "r":                             # the working registers r<n> in another bank
         for it in p.items:
             if it.text:
-                it.text = re.sub(r"\br(\d+)\b", lambda m: bank + m.group(1), it.text)
+                it.text = re.sub(r"\br(\d+)\b", lambda m: bank + str(int(m.group(1)) + off), it.text)
     return p
 
 
