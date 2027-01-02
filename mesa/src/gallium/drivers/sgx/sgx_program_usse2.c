@@ -868,7 +868,7 @@ lower_int_samples(nir_shader *nir, const uint8_t kind[SGX_SPEC_TEX_UNITS], const
 }
 
 /*
- * Transform feedback on a USSE2 core (SGX_ES3). A capture is a pass of its own (sgx_draw544.c
+ * Transform feedback on a USSE2 core (the ES 3.0 pieces). A capture is a pass of its own (sgx_draw544.c
  * capture_draws) with this program made of the vertex shader: each vertex stores its captured outputs
  * at addresses the draw gives it, an input with the vertex's place in each buffer, so neither the
  * order the vertices run in nor one that runs twice matters. It has no other outputs: every vertex

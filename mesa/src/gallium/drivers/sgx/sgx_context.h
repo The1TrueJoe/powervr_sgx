@@ -20,7 +20,7 @@
 
 /* The SGX544's color buffers: its end-of-tile task stores one target, so a draw into several
  * is a pass a buffer, as the SGX545's (sgx_draw544_vbo, sgx_usse2_mrt_variant): ES 3.0's 4.
- * SGX_DEBUG=nomrt, or without SGX_ES3=1: one */
+ * SGX_DEBUG=nomrt or noes3, or SGX_ES3=0: one */
 #define SGX544_RENDER_TARGETS_MAX 4u
 
 struct sgx_resource;
@@ -522,7 +522,7 @@ struct sgx_pipe_shader {
    bool reads_instance_id;
    /* vertex, USSE2: gl_InstanceID's attribute slot + 1 (0: not read), of vertex_id_int's kind */
    unsigned instance_id_slot544;
-   /* vertex, USSE2, SGX_ES3: a program with transform feedback. capture_nir544 is st's NIR as it
+   /* vertex, USSE2, the ES 3.0 pieces: a program with transform feedback. capture_nir544 is st's NIR as it
     * came, capture544 the programs made of it at the first capture (sgx_capture544), a list by
     * capture_next544, each of some of the captured outputs. In those, capture_slot544 is the
     * attribute slot + 1 of the vertex's address in each buffer, and the slots before it are the
