@@ -203,8 +203,9 @@ written): 0x01004008 17; 0x02004004 17, 18; 0x01008004 16, 16; 0x04010010 16, 16
 macrotile end and the count follows the words: with 1 in each field it stops after one tile,
 with 2 after two, with 4 or 16 after 16. No value lets a second block start.
 
-Against the host-tiled path on this core (a dEQP colour clear at 128x128 through Mesa completes; the
+Against the host-tiled path on this core (a dEQP color clear at 128x128 through Mesa completes; the
 probe registers read after it, and after a native stall):
+
 - The region headers the TE writes are the host's format. 64 contiguous 12-byte entries in four
   16-tile blocks, each block's last with b28, the frame's last with b31, lists at 0x40 steps, each
   list `0x44a8ffff`, the object's dword offset, `0xc0000000` (all four list pages dumped and valid).
@@ -218,7 +219,7 @@ probe registers read after it, and after a native stall):
   16 to 17 tiles, as before.
 - The 3D's 0x63c at 0, 1 or 2 at 128x128: 16 to 19 tiles.
 
-**Alternate route (labelled as one; the root cause stays open).** The host binner lays out
+**Alternate route (labeled as one; the root cause stays open).** The host binner lays out
 region headers the same way (up to four macrotiles, b28 on each block's last header, b31 on
 the frame's last, one 3D job), so the stall is not a layout the ISP can't take. Setting b31 on the
 last header of the first block (done by the microkernel before the 3D start, `UK530_HDRLAST`) makes
@@ -237,7 +238,7 @@ header between the TA and the 3D start (1: the TE's block order with the 4x4 num
 still stops at 16 to 18 tiles with the same event status (six runs of each, a third of them a
 page fault at address 0 with no tiles, as without the patch). Not the numbering.
 
-**Per-pass variants (all labelled as alternate routes, none works).** Second pass after waiting for
+**Per-pass variants (all labeled as alternate routes, none works).** Second pass after waiting for
 the DPM 3D free event, with an ISP reset, with 0x63c = 2 for the partial pass, with only the region
 base and the block end changed for the later passes: pass 1 ends at 16 tiles every time and the
 second pass never starts (the event status stays at 0x8), or the run ends in a page fault at address
