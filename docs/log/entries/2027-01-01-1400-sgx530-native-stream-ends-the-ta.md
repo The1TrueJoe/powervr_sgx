@@ -299,3 +299,21 @@ first macroblock was the objects' PDS task setup: the SGX531's word 0x20030001 (
 3D that runs more than one macroblock don't work together on this core either. The register
 probes above were looking at the consequence, not the cause. Credit: the SGX535 session found
 the word.
+
+## TA_KICK_LAST clears the fault at address 0 (C)
+
+With 0x04038001 about one run in three still faulted at address 0 in the first event task (heartbeat 0),
+at 15 s and 60 s between runs alike. The SGX535 session found the cause on its core: `do_ta`'s event task
+keeps running after the TA kick, and the TA's vertex tasks write the same working registers, so it
+loads through a vertex word. `TA_KICK_LAST` (the kick handler advances the CCB and starts the TA as its last
+act, then ends) is the fix there. On the SGX530 as `UK530_VAR=kicklast`, with `SGXGEN_PIXCTL=0x04038001`,
+a fresh module load per run, the default flow otherwise:
+
+| frame | runs | result |
+|---|---|---|
+| 128x128 clear-only | 9 | 64 of 64 tiles, 0 mismatches, no fault, every run |
+| 128x128 with the triangle | 3 | 0 mismatches, every run |
+| 256x256 clear-only | 3 | 256 of 256 tiles, 0 mismatches, every run |
+
+So 15 of 15 without a fault, where the image without it faulted in about a third. Credit: the SGX535 session.
+
