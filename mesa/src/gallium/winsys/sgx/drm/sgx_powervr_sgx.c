@@ -177,6 +177,9 @@ kick_point(uint32_t seq)
 
 struct psgx_ctx {
    uint32_t handle;
+   uint32_t xhandle;            /* the TA route's transfer context, for the frames
+                                   its TA doesn't take (0: none) */
+   uint64_t last[2];            /* the TA route's last point on handle, xhandle */
    uint32_t gen;                /* kernel contexts made after resets */
    uint64_t point[PSGX_POINTS]; /* by kick_point() */
 };
@@ -1082,16 +1085,56 @@ transfer_frames(const struct psgx_dev *dd)
           (dd->base.core->usse == SGX_USSE2 && !sgx544_render_jobs(dd));
 }
 
+/* Whether a context's host-tiled frames split between a render context (TA
+ * frames) and a transfer context (the rest) */
+static bool
+ta_route(const struct psgx_dev *dd)
+{
+   return dd->base.core->host_tiled && dd->base.native_ta;
+}
+
+/* the context a host-tiled transfer frame goes to */
+static uint32_t
+ht_handle(const struct psgx_ctx *k)
+{
+   return k->xhandle ? k->xhandle : k->handle;
+}
+
+/* On the TA route, a wait for the context's last job on its other kernel
+ * context (frames run in order across the two); records this one's point */
+static void
+ta_route_order(struct psgx_ctx *k, struct psgx_dev *dd, bool xfer, uint64_t point,
+               struct drm_powervr_sgx_sync_op *ops, unsigned *n_ops)
+{
+   if (!k->xhandle)
+      return;
+   if (k->last[!xfer])
+      ops[(*n_ops)++] = (struct drm_powervr_sgx_sync_op){
+         .handle = dd->timeline,
+         .flags = DRM_POWERVR_SGX_SYNC_OP_FLAG_HANDLE_TYPE_TIMELINE_SYNCOBJ |
+                  DRM_POWERVR_SGX_SYNC_OP_FLAG_WAIT,
+         .value = k->last[!xfer],
+      };
+   k->last[xfer] = point;
+}
+
 static int
 psgx_ctx_init(struct sgxws_ctx *c)
 {
+   struct psgx_dev *dd = ddev(c->dev);
    struct psgx_ctx *k = calloc(1, sizeof(*k));
    int e;
 
    if (!k)
       return -ENOMEM;
-   if ((e = create_context(ddev(c->dev), c->priority, transfer_frames(ddev(c->dev)),
-                           &k->handle))) {
+   if ((e = create_context(dd, c->priority, transfer_frames(dd), &k->handle))) {
+      free(k);
+      return e;
+   }
+   if (ta_route(dd) && (e = create_context(dd, c->priority, true, &k->xhandle))) {
+      struct drm_powervr_sgx_ioctl_destroy_context_args d = {.handle = k->handle};
+
+      xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_DESTROY_CONTEXT, &d);
       free(k);
       return e;
    }
@@ -1131,6 +1174,16 @@ replace_context(struct sgxws_ctx *c)
       return;
    }
    k->handle = handle;
+   if (k->xhandle) {
+      d.handle = k->xhandle;
+      xioctl(dd->fd, DRM_IOCTL_POWERVR_SGX_DESTROY_CONTEXT, &d);
+      if (create_context(dd, c->priority, true, &k->xhandle)) {
+         k->xhandle = 0;
+         dd->lost = true;
+         c->reset = SGXWS_RESET_LOST;
+         return;
+      }
+   }
    k->gen++;
 }
 
@@ -1175,6 +1228,11 @@ psgx_ctx_fini(struct sgxws_ctx *c)
 
    if (e)
       mesa_loge("sgx: DESTROY_CONTEXT failed: %d", e);
+   if (k->xhandle) {
+      a.handle = k->xhandle;
+      if ((e = xioctl(ddev(c->dev)->fd, DRM_IOCTL_POWERVR_SGX_DESTROY_CONTEXT, &a)))
+         mesa_loge("sgx: DESTROY_CONTEXT failed: %d", e);
+   }
    free(k);
 }
 
@@ -1435,7 +1493,7 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
    };
    struct shared_use sh[ARRAY_SIZE(c->use) + 2];
    struct drm_powervr_sgx_cache_range ranges[ARRAY_SIZE(sh) + 1];
-   struct drm_powervr_sgx_sync_op ops[3];
+   struct drm_powervr_sgx_sync_op ops[4];
    unsigned n_sh = 0, n_ops = 0, n_ranges;
    uint64_t point;
    int e = 0;
@@ -1483,16 +1541,17 @@ psgx_kick_transfer(struct sgxws_ctx *c, uint32_t seq)
                   DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
       };
    }
+   ta_route_order(k, dd, true, point, ops, &n_ops);
    if (dd->lost) {
       e = -EIO;
-   } else if ((e = ht_submit(dd, k->handle, &xfer, &ext, j->n_parts, j->part_stride, ops,
+   } else if ((e = ht_submit(dd, ht_handle(k), &xfer, &ext, j->n_parts, j->part_stride, ops,
                              n_ops, ranges, n_ranges))) {
       if (e == -ECANCELED) {
          /* the context was reset: this frame never ran whole, so it goes
           * again on a new one (each frame redraws its target whole) */
          replace_context(c);
          if (!dd->lost)
-            e = ht_submit(dd, k->handle, &xfer, &ext, j->n_parts, j->part_stride, ops,
+            e = ht_submit(dd, ht_handle(k), &xfer, &ext, j->n_parts, j->part_stride, ops,
                           n_ops, ranges, n_ranges);
       }
       if (!e || e == -ECANCELED) {
@@ -1731,7 +1790,7 @@ ht_resubmit(struct psgx_dev *dd, uint64_t point)
 
    struct sgxws_ctx *c = first->c;
    struct psgx_ctx *k = c->k;
-   struct drm_powervr_sgx_ioctl_get_context_state_args st = {.handle = k->handle};
+   struct drm_powervr_sgx_ioctl_get_context_state_args st = {.handle = ht_handle(k)};
 
    /* lost: its context was reset, now or already (a later frame's submit
     * replaced it) */
@@ -1773,7 +1832,7 @@ ht_resubmit(struct psgx_dev *dd, uint64_t point)
             };
          }
          dd->point = np;
-         if (ht_submit(dd, k->handle, &sv->xfer, &sv->ext, sv->n_parts, sv->part_stride, ops,
+         if (ht_submit(dd, ht_handle(k), &sv->xfer, &sv->ext, sv->n_parts, sv->part_stride, ops,
                        n_ops, sv->ranges, sv->n_ranges)) {
             drmSyncobjTimelineSignal(dd->fd, &dd->timeline, &np, 1);
             mesa_loge("sgx: a frame lost to the reset couldn't go again");
@@ -1822,7 +1881,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
    struct drm_powervr_sgx_cmd_ta_kick kicks[TA_KICKS];
    struct shared_use sh[ARRAY_SIZE(c->use) + 1];
    struct drm_powervr_sgx_cache_range ranges[ARRAY_SIZE(sh) + 1];
-   struct drm_powervr_sgx_sync_op ops[3];
+   struct drm_powervr_sgx_sync_op ops[4];
    struct drm_powervr_sgx_job job;
    struct drm_powervr_sgx_ioctl_submit_jobs_args sj = {
       .jobs = {.stride = sizeof(job), .count = 1, .array = (uintptr_t)&job},
@@ -1924,6 +1983,7 @@ psgx_kick(struct sgxws_ctx *c, uint32_t seq)
                   DRM_POWERVR_SGX_SYNC_OP_FLAG_SIGNAL,
       };
    }
+   ta_route_order(k, dd, false, point, ops, &n_ops);
    job = (struct drm_powervr_sgx_job){
       .type = DRM_POWERVR_SGX_JOB_TYPE_RENDER,
       .context_handle = k->handle,
