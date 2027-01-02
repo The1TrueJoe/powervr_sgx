@@ -126,7 +126,9 @@ static int pvrsgx_ioctl_dev_query(struct drm_device *drm, void *data, struct drm
 			.va_bits = sdev->family->va_bits,
 			.caps = DRM_POWERVR_SGX_CAP_BACKWARD_BLITS |
 				(sdev->family->features & PVRSGX_FEATURE_DOUTU_OFFSET_BYTES ?
-				 DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES : 0),
+				 DRM_POWERVR_SGX_CAP_DOUTU_OFFSET_BYTES : 0) |
+				(pvrsgx_render_native_ta(sdev) ?
+				 DRM_POWERVR_SGX_CAP_NATIVE_TA : 0),
 			.max_layers = 1,
 		};
 

@@ -636,6 +636,11 @@ static bool native_ta(const struct pvrsgx_core_family *fam)
 	       (fam->core == PVRSGX_CORE_SGX535 && pvrsgx_sgx535_native);
 }
 
+bool pvrsgx_render_native_ta(const struct pvrsgx_device *sdev)
+{
+	return native_ta(sdev->family);
+}
+
 static u32 core_tile_w_log2(const struct pvrsgx_core_family *f)
 {
 	if (pvrsgx_ta_revert & PVRSGX_TA_REVERT_TILE32_FLAG)
