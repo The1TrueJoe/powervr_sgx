@@ -66,6 +66,10 @@
 ; shader's offset and the tile width didn't move (C, 2026-12-25). As on the SGX530, the
 ; transfer advances its CCB first and starts the 3D last.
         XFER_KICK_LAST = 1
+; The TA's vertex tasks overwrite the working registers (pa) of the event task that
+; started them: after the kick the rest of do_ta's task loaded through a vertex word
+; (-0.12f, 0x43000000) (2027-01-02). The TA starts last, as the 3D does above.
+        TA_KICK_LAST = 1
 ; The microkernel read the kernel CCB's offsets through its data cache after a transfer
 ; completed, took a command the host hadn't written, and left the read offset one past
 ; the write offset (C, 2026-12-25): it invalidates the cache before those reads.
